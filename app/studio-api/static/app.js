@@ -883,6 +883,41 @@ async function ghostwriteChapter(action) {
   }
 }
 
+async function ghostwriteBatched() {
+  if (!currentFilePath) return toast("Select a chapter first");
+  const segs = parseInt(prompt("How many sequential segments should LiteLLM ghostwrite? (2–8, ~500 words each)", "4") || "0", 10);
+  if (!segs || segs < 2) return;
+  const btn = document.getElementById("gwBatchBtn");
+  btn.disabled = true; btn.textContent = `Batching ${segs}x...`;
+  toast(`Running ${segs}-segment deep ghostwrite via LiteLLM (auto-saves after every segment)...`);
+  try {
+    await saveCurrentFile();
+    const ed = document.getElementById("editorBody");
+    lastEditorSnapshot = ed.value;
+    const res = await api("/api/ai/ghostwrite-batched", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        chapter_path: currentFilePath,
+        segments: segs,
+        direction: document.getElementById("ghostDirection")?.value || "",
+        heat_level: parseInt(document.getElementById("metaHeat")?.value || "1", 10),
+        model: document.getElementById("aiModel")?.value || "smart",
+        skill_ids: workflowStageSkills.stage_4_author || Array.from(selectedSkillIds),
+        include_research: document.getElementById("aiIncludeResearch")?.checked ?? true,
+      }),
+    });
+    ed.value = res.body;
+    ed.scrollTop = ed.scrollHeight;
+    renderLint(res.lint);
+    toast(`Done! ${res.segments_completed} segments (+${res.total_added_words} words) saved.`);
+  } catch (e) {
+    toast("Batched ghostwrite error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "🔥 Deep Batched (4x)";
+  }
+}
+
 async function undoLastGhostwrite() {
   if (lastEditorSnapshot === null) return toast("Nothing to undo");
   document.getElementById("editorBody").value = lastEditorSnapshot;

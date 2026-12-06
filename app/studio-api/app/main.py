@@ -1089,7 +1089,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
 
     selected_model = req.model
     if not selected_model or selected_model == "smart":
-        selected_model = "creative" if (req.heat_level >= 3 or req.action in {"paragraphs", "full_scene", "rewrite_ending"}) else "chat-large"
+        selected_model = "author-deep" if (req.heat_level >= 3 or req.action in {"paragraphs", "full_scene", "rewrite_ending"}) else "planner-deep"
 
     all_skills = {s["id"]: s for s in discover_skills()}
     skill_blocks = [
@@ -1162,6 +1162,69 @@ async def ai_ghostwrite(req: GhostwriteReq):
             }
     except Exception as e:
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
+
+
+class BatchedGhostwriteReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    segments: int = 4
+    direction: str = ""
+    heat_level: int = 1
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+    include_research: bool = True
+
+
+@app.post("/api/ai/ghostwrite-batched")
+async def ai_ghostwrite_batched(req: BatchedGhostwriteReq):
+    """Runs deep segmented/batched ghostwriting (N sequential passes), saving to disk after every segment so big models maintain depth without context exhaustion."""
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    num_segments = max(2, min(req.segments, 8))
+    segment_results = []
+    total_added_words = 0
+
+    for seg_idx in range(1, num_segments + 1):
+        seg_dir = (
+            f"Segment {seg_idx} of {num_segments} for this chapter. "
+            + (f"Overall direction: {req.direction}. " if req.direction.strip() else "")
+            + (
+                "Open the chapter cleanly and establish atmosphere/tension." if seg_idx == 1
+                else "Escalate conflict, deepen character subtext, and advance the next scene beat." if seg_idx < num_segments
+                else "Bring this chapter to a sharp, memorable closing hook or cliffhanger."
+            )
+        )
+        res = await ai_ghostwrite(
+            GhostwriteReq(
+                series_id=req.series_id,
+                chapter_path=req.chapter_path,
+                action="paragraphs",
+                direction=seg_dir,
+                heat_level=req.heat_level,
+                model=req.model or "author-deep",
+                skill_ids=req.skill_ids,
+                include_research=req.include_research,
+            )
+        )
+        # Append & persist after EVERY segment so progress is never lost
+        raw = target.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        new_body = (body.rstrip() + "\n\n" + res["prose"]).lstrip()
+        target.write_text(dump_frontmatter(meta, new_body), encoding="utf-8")
+        wc = res["lint"]["word_count"]
+        total_added_words += wc
+        segment_results.append({"segment": seg_idx, "words": wc, "model": res["model_used"]})
+
+    final_raw = target.read_text(encoding="utf-8", errors="ignore")
+    _, final_body = parse_frontmatter(final_raw)
+    return {
+        "segments_completed": num_segments,
+        "total_added_words": total_added_words,
+        "segments": segment_results,
+        "body": final_body,
+        "lint": lint_prose(final_body),
+    }
 
 
 # ---------------------------------------------------------------------------
