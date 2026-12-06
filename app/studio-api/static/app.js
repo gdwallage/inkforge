@@ -72,14 +72,82 @@ const VIEW_TITLES = {
 };
 
 const WORKFLOW_STAGES = [
-  { num: "0", view: "research", skillKey: null, title: "Setup & External Research", desc: "Ingest & sync /srv/media books, audiobooks & adult movies, Whisper transcripts, pgvector embeddings & Substack." },
-  { num: "1", view: "idea", skillKey: "stage_1_idea", title: "Idea & Series Concept", desc: "Series Bible, premise, themes, UK voice & style guide." },
-  { num: "2", view: "world", skillKey: "stage_2_world", title: "World & Collateral", desc: "Characters, Nested Locations (places inside places) & Relationships/History." },
-  { num: "3", view: "plotlines", skillKey: "stage_3_plan", title: "Plot & Architecture", desc: "Cross-cutting Plotlines & Threads spanning Books vertically and World horizontally." },
-  { num: "4", view: "authoring", skillKey: "stage_4_author", title: "Detail Authoring", desc: "Draft chapters with POV, Heat Level (0–5) smart routing, full collateral & Research RAG." },
-  { num: "5", view: "editorial", skillKey: "stage_5_edit", title: "Editorial & Continuity", desc: "De-AI polish (sepia / humanizer / sloptrim), UK voice checks & continuity audits." },
-  { num: "6", view: "review", skillKey: "stage_6_review", title: "Reader Review", desc: "Simulated beta reader critiques by persona, saved directly into kb/reviews/." },
-  { num: "7", view: "publish", skillKey: null, title: "Publish & Archive", desc: "Public Reader (books.wallage.org.uk + EPUB + RSS), Substack Formatter & Private GitHub sync." },
+  {
+    num: "0", view: "research", skillKey: null,
+    title: "Setup, Research & Uploads",
+    desc: "Upload TXT/PDF/DOCX biographies & articles, sync /srv/media books/audiobooks/videos, Whisper transcripts, pgvector RAG & Substack.",
+    subs: [
+      { label: "📄 Uploads & Augment", fn: "openAugmentModal('library')" },
+      { label: "⚡ Full Sync", fn: "goView('research');openResearchPage('sync')" },
+      { label: "🎙️ Transcripts", fn: "goView('research');openResearchPage('queue')" },
+      { label: "🔎 RAG Search", fn: "goView('research');openResearchPage('search')" },
+      { label: "📰 Substack", fn: "goView('research');openResearchPage('substack')" },
+      { label: "🧩 Skills", fn: "openSkillsModal()" },
+    ],
+  },
+  {
+    num: "1", view: "idea", skillKey: "stage_1_idea",
+    title: "Idea, Concept & Ground Rules",
+    desc: "Series Plan & Seeder, Book High-Level Outlines, Mandatory Ground Rules (English law, private citizen limits) & Voice Guide.",
+    subs: [
+      { label: "📖 Series Plan", fn: "goView('idea');loadIdeaDoc('bible')" },
+      { label: "📘 Book Plan", fn: "goView('idea');loadIdeaDoc('book')" },
+      { label: "⚖️ Ground Rules", fn: "goView('idea');loadIdeaDoc('rules')" },
+      { label: "🎭 Voice Guide", fn: "goView('idea');loadIdeaDoc('voice')" },
+    ],
+  },
+  {
+    num: "2", view: "world", skillKey: "stage_2_world",
+    title: "World & Collateral",
+    desc: "Build deep Story World collateral for your AI Ghostwriter.",
+    subs: [
+      { label: "👤 Characters", fn: "goView('characters')" },
+      { label: "📍 Nested Locations", fn: "goView('locations')" },
+      { label: "🔗 Relationships", fn: "goView('relationships')" },
+    ],
+  },
+  {
+    num: "3", view: "plotlines", skillKey: "stage_3_plan",
+    title: "Plot & Architecture",
+    desc: "Cross-cutting Plotlines & Threads spanning Books vertically and Characters/Locations horizontally.",
+    subs: [
+      { label: "🧵 Plotlines & Threads", fn: "goView('plotlines')" },
+      { label: "📑 AI Plan Chapters", fn: "goView('authoring')" },
+    ],
+  },
+  {
+    num: "4", view: "authoring", skillKey: "stage_4_author",
+    title: "Detail Authoring (Ghostwriter)",
+    desc: "Draft chapters paragraph-by-paragraph or in 4x deep batches via LiteLLM with Heat Level (0–5) routing.",
+    subs: [
+      { label: "✍️ Manuscript & Ghostwriter", fn: "goView('authoring')" },
+    ],
+  },
+  {
+    num: "5", view: "editorial", skillKey: "stage_5_edit",
+    title: "Editorial & Continuity",
+    desc: "De-AI polish (sepia / humanizer / sloptrim), UK voice checks & continuity/Ground Rules audits.",
+    subs: [
+      { label: "✨ De-AI & Continuity", fn: "goView('editorial')" },
+    ],
+  },
+  {
+    num: "6", view: "review", skillKey: "stage_6_review",
+    title: "Reader Review",
+    desc: "Simulated beta reader critiques by persona, saved directly into kb/reviews/.",
+    subs: [
+      { label: "👁️ Beta Reader Personas", fn: "goView('review')" },
+    ],
+  },
+  {
+    num: "7", view: "publish", skillKey: null,
+    title: "Publish & Version Control",
+    desc: "Public Reader (books.wallage.org.uk + EPUB + RSS), Substack Formatter & per-series Private GitHub.",
+    subs: [
+      { label: "🌐 Public Reader & EPUB", fn: "goView('publish')" },
+      { label: "🔒 Series GitHub", fn: "goView('publish')" },
+    ],
+  },
 ];
 
 function goView(v) {
@@ -228,17 +296,25 @@ function renderPipelineView() {
     const skCount = st.skillKey ? (workflowStageSkills[st.skillKey] || []).length : 0;
     const skBtn = st.skillKey
       ? `<button class="btn sm" onclick="event.stopPropagation();openSkillsModal('${st.skillKey}')">🧩 ${skCount} skills</button>`
-      : `<span class="pill">Setup / Release</span>`;
-    return `<div class="stage-card" onclick="goView('${st.view}')">
-      <div class="stage-num">${st.num}</div>
-      <div class="item-main">
-        <div class="item-title">${esc(st.title)}</div>
-        <div class="item-sub" style="white-space:normal;">${esc(st.desc)}</div>
+      : "";
+    const subsHtml = (st.subs || []).map(sub =>
+      `<button class="page-tab" style="padding:5px 10px;font-size:0.76rem;" onclick="event.stopPropagation();${sub.fn}">${esc(sub.label)}</button>`
+    ).join("");
+    return `<div class="stage-card" style="flex-direction:column;align-items:stretch;gap:10px;" onclick="goView('${st.view}')">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
+          <div class="stage-num">${st.num}</div>
+          <div class="item-main">
+            <div class="item-title">${esc(st.title)}</div>
+            <div class="item-sub" style="white-space:normal;">${esc(st.desc)}</div>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${skBtn}
+          <span class="item-chev">›</span>
+        </div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
-        ${skBtn}
-        <span class="item-chev">›</span>
-      </div>
+      ${subsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;padding-left:46px;">${subsHtml}</div>` : ""}
     </div>`;
   }).join("");
 }

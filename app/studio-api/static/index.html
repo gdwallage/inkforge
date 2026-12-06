@@ -13,11 +13,9 @@
   <div class="mobile-topbar">
     <button class="btn sm" onclick="toggleMobileRail()">☰</button>
     <div class="mobile-brand">
-      <strong id="mobileSectionTitle">Workflow Planner</strong>
+      <strong id="mobileSectionTitle">Readiness Dashboard</strong>
     </div>
     <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← Back</button>
-    <button class="btn primary sm" onclick="openAugmentModal()" title="Large Input / File Upload Augment">📥</button>
-    <button class="btn sm" onclick="openSkillsModal()">🧩</button>
   </div>
   <div id="railBackdrop" class="rail-backdrop" onclick="toggleMobileRail(false)"></div>
 
@@ -29,19 +27,17 @@
     </div>
 
     <nav class="rail-nav">
-      <div class="rail-section-label">Book Workflow</div>
+      <div class="rail-section-label">Book Workflow (0 → 7)</div>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
-      <button class="rail-btn" data-view="pipeline">🗺️ Workflow Planner</button>
-      <button class="rail-btn" data-view="idea">1 · Idea & Concept</button>
+      <button class="rail-btn" data-view="pipeline">🗺️ Workflow & Sub-Flows</button>
+      <button class="rail-btn" data-view="research">0 · Research & Uploads</button>
+      <button class="rail-btn" data-view="idea">1 · Idea & Ground Rules</button>
       <button class="rail-btn" data-view="world">2 · World & Collateral</button>
       <button class="rail-btn" data-view="plotlines">3 · Plot & Beats</button>
       <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
       <button class="rail-btn" data-view="editorial">5 · Editorial & Polish</button>
       <button class="rail-btn" data-view="review">6 · Reader Review</button>
       <button class="rail-btn" data-view="publish">7 · Publish & GitHub</button>
-
-      <div class="rail-section-label">Task 0 · Setup</div>
-      <button class="rail-btn" data-view="research">0 · Research & Setup</button>
     </nav>
 
     <div class="rail-footer">
@@ -68,7 +64,6 @@
         <select id="bookSelect" class="ctx-select" onchange="onBookChange(this.value)"></select>
         <button class="btn sm" onclick="promptNewBook()" title="Create a new book in this series">+ Book</button>
       </div>
-      <button class="btn primary sm" style="margin-left:auto;" onclick="openAugmentModal()" title="Paste huge notes or upload .docx/.pdf/.epub/.md/.txt to design or augment books">📥 Augment / Upload</button>
     </div>
 
     <!-- READINESS & BUILD DASHBOARD (% + RAG) -->
