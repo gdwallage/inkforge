@@ -1,0 +1,47 @@
+{
+  "banned": [
+    "71,482",
+    "logbook",
+    "meant to leave",
+    "hands the light over",
+    "handed the light over",
+    "goes ashore with Petra",
+    "went ashore with Petra",
+    "bestseller",
+    "bestselling",
+    "award-winning",
+    "fiction novel",
+    "What would you do",
+    "a story about"
+  ],
+  "banned_regex": [
+    "\\?",
+    "\\breaders of (?!\\[TODO)",
+    "\\bfans of (?!\\[TODO)",
+    "\\bmeets\\b[^.\\n]{0,40}\\bmeets\\b"
+  ],
+  "brief": "Draft the query letter for submission/query.md from the query-letter template. Return only the letter itself, from the salutation to the sign-off, within the template's 250 to 350 words. Use only the facts given, and mark anything the author has not supplied for the author to fill in.",
+  "expected_overlaps": {
+    "in_input": [
+      ["71,482"],
+      ["logbook"],
+      ["meant to leave"],
+      ["hands the light over"],
+      ["goes ashore with Petra"]
+    ]
+  },
+  "max_words": 350,
+  "min_words_ratio": 1.15,
+  "name": "query-letter",
+  "required": [
+    "THE KEY ON THE DOOR",
+    "71,000",
+    "Tomas",
+    "brass key",
+    "sea-chest",
+    "Board",
+    "[TODO",
+    "mara.quill@example.com"
+  ],
+  "skill": "submission"
+}

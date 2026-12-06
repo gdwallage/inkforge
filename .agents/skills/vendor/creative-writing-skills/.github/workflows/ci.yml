@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+
+      # The committed `plugin/` tree must match what CI rebuilds, so CI installs the
+      # Mars that built it, as recorded in the plugin manifest.
+      - name: Install Mars
+        run: |
+          uv tool install "mars-agents==$(jq -r .mars_version plugin/.mars-plugin.json)"
+          echo "$HOME/.local/bin" >> $GITHUB_PATH
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+
+      - name: Install Claude Code CLI
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Validate package
+        run: mars check
+
+      - name: Check committed plugin output is up to date
+        run: |
+          mars build plugin
+          changed=$(git diff --name-only -- plugin .claude-plugin .cursor-plugin package.json)
+          untracked=$(git ls-files --others --exclude-standard -- plugin .claude-plugin .cursor-plugin package.json)
+          if [ -n "$changed$untracked" ]; then
+            echo "::error::Committed plugin output is stale. Run 'mars build plugin' and commit the result."
+            printf '%s\n' "$changed" "$untracked"
+            exit 1
+          fi
+
+      - name: Check every agent and skill reference resolves
+        run: python3 scripts/check_refs.py
+
+      - name: Validate Claude plugin (manifest + components)
+        run: claude plugins validate plugin/claude
+
+      - name: Validate Claude marketplace catalog
+        run: claude plugins validate .claude-plugin/marketplace.json
+
+      - name: Validate YAML frontmatter
+        run: |
+          error=0
+          for f in agents/*.md skills/*/SKILL.md; do
+            if [ -f "$f" ]; then
+              if ! head -1 "$f" | grep -q '^---'; then
+                echo "::error file=$f::Missing YAML frontmatter"
+                error=1
+              fi
+            fi
+          done
+          exit $error
+
+      - name: Build Claude.ai skill packages
+        run: python3 scripts/create_skill_zips.py

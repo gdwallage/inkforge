@@ -1,0 +1,119 @@
+import os
+import re
+import yaml
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+WORKSPACE_DIR = Path(os.getenv("WORKSPACE_DIR", "/workspace"))
+BOOKS_DIR = WORKSPACE_DIR / "books"
+SKILLS_DIR = WORKSPACE_DIR / ".agents" / "skills"
+PUBLISHED_DIR = WORKSPACE_DIR / "published"
+MEDIA_DIR = Path(os.getenv("MEDIA_DIR", "/srv/media"))
+
+
+def parse_frontmatter(raw: str) -> Tuple[Dict[str, Any], str]:
+    if raw.startswith("---"):
+        parts = raw.split("---", 2)
+        if len(parts) >= 3:
+            try:
+                meta = yaml.safe_load(parts[1]) or {}
+                if not isinstance(meta, dict):
+                    meta = {}
+                return meta, parts[2].lstrip("\n")
+            except Exception:
+                return {}, raw
+    return {}, raw
+
+
+def dump_frontmatter(meta: Dict[str, Any], body: str) -> str:
+    if not meta:
+        return body
+    fm = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{fm}\n---\n\n{body.lstrip()}"
+
+
+def word_count(text: str) -> int:
+    # Strip HTML comments before counting words
+    cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    return len(re.findall(r"\b[\w'-]+\b", cleaned))
+
+
+def safe_subpath(base: Path, rel: str) -> Path:
+    resolved = (base / rel).resolve()
+    base_res = base.resolve()
+    if resolved != base_res and base_res not in resolved.parents:
+        raise ValueError("Invalid path traversal")
+    return resolved
+
+
+def discover_skills() -> List[Dict[str, Any]]:
+    skills: List[Dict[str, Any]] = []
+    if not SKILLS_DIR.exists():
+        return skills
+
+    for skill_file in sorted(SKILLS_DIR.rglob("SKILL.md")):
+        rel = skill_file.relative_to(SKILLS_DIR).as_posix()
+        raw = skill_file.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        is_vendor = rel.startswith("vendor/")
+        parts = rel.split("/")
+        source = parts[1] if is_vendor and len(parts) > 2 else "custom"
+        name = meta.get("name") or skill_file.parent.name
+        desc = meta.get("description") or ""
+        skills.append({
+            "id": rel,
+            "name": name,
+            "description": desc,
+            "source": source,
+            "custom": not is_vendor,
+            "path": rel,
+            "content": raw,
+            "body": body,
+        })
+    return skills
+
+
+# Lightweight built-in AI-slop & Americanism linter (inspired by sloptrim + uk-midlands-realism)
+SLOP_PATTERNS = [
+    (r"\btestament to\b", "AI cliché: 'testament to'"),
+    (r"\btapestry of\b", "AI cliché: 'tapestry of'"),
+    (r"\bsent shivers down (her|his|their) spine\b", "AI cliché: 'shivers down spine'"),
+    (r"\bunspoken understanding\b", "AI cliché: 'unspoken understanding'"),
+    (r"\blittle did (she|he|they) know\b", "AI cliché: 'little did they know'"),
+    (r"\beyes widened\b", "Overused beat: 'eyes widened'"),
+    (r"\blet out a breath (she|he|they) didn'?t know\b", "AI cliché: 'breath didn't know holding'"),
+    (r"\bdelve(d|s|ing)?\b", "AI tell: 'delve'"),
+    (r"\bmoreover\b|\bfurthermore\b", "Stiff academic transition"),
+    (r"\ba symphony of\b|\ba crescendo of\b", "AI cliché: musical metaphor"),
+]
+
+US_PATTERNS = [
+    (r"\bsidewalk\b", "US term: use 'pavement'"),
+    (r"\battorney\b", "US term: use 'solicitor' or 'barrister'"),
+    (r"\bcell ?phone\b", "US term: use 'mobile'"),
+    (r"\bfaucet\b", "US term: use 'tap'"),
+    (r"\bapartment\b", "US term: use 'flat'"),
+    (r"\btrash can\b|\bgarbage\b", "US term: use 'bin' / 'rubbish'"),
+    (r"\bER\b", "US term: use 'A&E'"),
+    (r"\bHOA\b", "US term: UK cul-de-sacs don't have HOAs"),
+    (r"\bparking lot\b", "US term: use 'car park'"),
+    (r"\bcolor\b|\bbehavior\b|\brealize\b|\borganize\b", "US spelling: prefer British -our/-ise"),
+]
+
+
+def lint_prose(text: str) -> Dict[str, Any]:
+    findings = []
+    for pattern, label in SLOP_PATTERNS:
+        for m in re.finditer(pattern, text, flags=re.IGNORECASE):
+            findings.append({"category": "slop", "match": m.group(0), "note": label})
+    for pattern, label in US_PATTERNS:
+        for m in re.finditer(pattern, text):
+            findings.append({"category": "uk-voice", "match": m.group(0), "note": label})
+    wc = max(word_count(text), 1)
+    score = max(0, 100 - len(findings) * 6)
+    return {
+        "word_count": wc,
+        "quality_score": score,
+        "finding_count": len(findings),
+        "findings": findings[:50],
+    }

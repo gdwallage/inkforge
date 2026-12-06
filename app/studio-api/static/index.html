@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>InkForge — Private Authoring Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>InkForge</span>
+      <span class="badge">PRIVATE STUDIO</span>
+    </div>
+    <nav class="nav-tabs">
+      <button class="active" data-tab="write">Manuscript & AI</button>
+      <button data-tab="kb">Story Bible & Secrets</button>
+      <button data-tab="skills">AI Skills</button>
+      <button data-tab="media">/srv/media Research</button>
+      <button data-tab="publish">Publish & GitHub</button>
+    </nav>
+    <div class="status-bar">
+      <span><span id="llmDot" class="dot"></span> LiteLLM</span>
+      <span id="userBadge">author</span>
+      <a id="publicLink" href="https://books.wallage.org.uk" target="_blank" style="color:#f59e0b;text-decoration:none;">Public Reader ↗</a>
+    </div>
+  </header>
+
+  <main>
+    <!-- TAB 1: MANUSCRIPT & AI STUDIO -->
+    <section id="tab-write" class="view active">
+      <aside class="sidebar">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <h3 style="margin:0;">Series & Books</h3>
+          <button class="btn" onclick="promptNewChapter()" style="padding:3px 7px;font-size:0.75rem;">+ Ch</button>
+        </div>
+        <div id="bookTree" style="margin-top:8px;"></div>
+      </aside>
+
+      <div class="editor-col">
+        <div class="toolbar">
+          <strong id="activeFileLabel" style="font-size:0.85rem;margin-right:auto;">Select a chapter or outline...</strong>
+          <label>POV <input id="metaPov" style="width:110px;" /></label>
+          <label>Heat
+            <select id="metaHeat">
+              <option value="0">0 - Clean</option>
+              <option value="1">1 - Tension</option>
+              <option value="2">2 - Sensual</option>
+              <option value="3">3 - Explicit</option>
+              <option value="4">4 - Dark/Kink</option>
+              <option value="5">5 - Uninhibited</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="metaPublished" /> Public</label>
+          <button class="btn primary" onclick="saveCurrentFile()">Save</button>
+        </div>
+
+        <textarea id="editorBody" class="prose" placeholder="Select a chapter or outline on the left to start writing..."></textarea>
+
+        <div class="toolbar" style="justify-content:space-between;">
+          <span id="lintSummary" style="font-size:0.8rem;color:var(--muted);">Words: 0 | Slop/Voice Score: —</span>
+          <span id="lintDetails" style="font-size:0.78rem;color:#fbbf24;"></span>
+        </div>
+      </div>
+
+      <aside class="right-panel">
+        <div class="card">
+          <h4>AI Co-Author (LiteLLM)</h4>
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <select id="aiMode" style="flex:1;">
+              <option value="draft">Draft / Continue Scene</option>
+              <option value="polish">Editorial Polish & De-AI</option>
+              <option value="continuity">Continuity & Secrets Audit</option>
+              <option value="brainstorm">Plot / Subtext Brainstorm</option>
+            </select>
+            <select id="aiModel" style="flex:1;">
+              <option value="smart">Smart Route (by Heat)</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:10px;margin-bottom:8px;font-size:0.78rem;">
+            <label><input type="checkbox" id="aiIncludeKb" checked /> Inject Story Bible & Secrets</label>
+            <label><input type="checkbox" id="aiIncludeResearch" checked /> Inject /srv/media RAG</label>
+          </div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-bottom:4px;">Active Skills (SKILL.md):</div>
+          <div id="aiSkillPicker" class="skill-list"></div>
+          <textarea id="aiInstruction" rows="4" style="width:100%;margin-top:8px;" placeholder="e.g. Draft the opening scene of Chapter 1 where Maria tells Gemma about the latex collar in Dr. Vance's Jaguar..."></textarea>
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <button id="runAiBtn" class="btn primary" style="flex:1;" onclick="runAI()">Run AI</button>
+            <button class="btn" onclick="appendAIOutput()">Append to Draft</button>
+          </div>
+        </div>
+
+        <div class="card" style="flex:1;display:flex;flex-direction:column;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+            <h4 style="margin:0;">AI Output</h4>
+            <span id="aiMeta" style="font-size:0.72rem;color:var(--muted);"></span>
+          </div>
+          <div id="aiOutput" class="output-box" style="flex:1;">Ready. Select skills and click Run AI.</div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- TAB 2: STORY BIBLE & SECRETS -->
+    <section id="tab-kb" class="view">
+      <aside class="sidebar">
+        <h3>Knowledge Base</h3>
+        <div id="kbTree"></div>
+      </aside>
+      <div class="editor-col">
+        <div class="toolbar">
+          <strong id="kbFileLabel" style="margin-right:auto;">Select a KB file...</strong>
+          <button class="btn primary" onclick="saveKbFile()">Save KB File</button>
+        </div>
+        <textarea id="kbBody" class="prose"></textarea>
+      </div>
+    </section>
+
+    <!-- TAB 3: AI SKILLS -->
+    <section id="tab-skills" class="view">
+      <div class="grid-2">
+        <div class="card">
+          <h4>Installed Skills (.agents/skills/)</h4>
+          <div id="skillsTableWrap" style="max-height:70vh;overflow-y:auto;"></div>
+        </div>
+        <div class="card">
+          <h4>Create / Edit Custom SKILL.md</h4>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <input id="skillName" placeholder="skill-slug (e.g. uk-midlands-realism)" />
+            <input id="skillDesc" placeholder="Short description of when to invoke this skill" />
+            <textarea id="skillBody" rows="16" placeholder="# Skill Instructions..."></textarea>
+            <button class="btn primary" onclick="saveCustomSkill()">Save Custom Skill</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: /srv/media RESEARCH & TRANSCRIPTION -->
+    <section id="tab-media" class="view">
+      <div class="grid-2">
+        <div class="card">
+          <h4>Browse /srv/media (Read-Only)</h4>
+          <div style="display:flex;gap:6px;margin-bottom:8px;">
+            <button class="btn" onclick="mediaUp()">⬆ Up</button>
+            <input id="mediaPath" style="flex:1;" readonly />
+            <input id="mediaFilter" placeholder="Filter..." oninput="browseMedia(currentMediaPath)" style="width:130px;" />
+          </div>
+          <div id="mediaList" style="max-height:65vh;overflow-y:auto;"></div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <h4 style="margin:0;">Ingestion & Whisper Transcription Queue</h4>
+              <button class="btn" onclick="loadMediaItems()">Refresh</button>
+            </div>
+            <div id="mediaQueue" style="max-height:30vh;overflow-y:auto;margin-top:8px;"></div>
+          </div>
+
+          <div class="card" style="flex:1;">
+            <h4>Semantic Research Search (pgvector + LiteLLM)</h4>
+            <div style="display:flex;gap:6px;margin-bottom:8px;">
+              <input id="ragQuery" style="flex:1;" placeholder="Search indexed books, audiobooks & transcripts..." />
+              <button class="btn primary" onclick="searchResearch()">Search</button>
+            </div>
+            <div id="ragResults" class="output-box" style="max-height:32vh;">No search run yet.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: PUBLISH & PRIVATE GITHUB -->
+    <section id="tab-publish" class="view">
+      <div class="grid-2">
+        <div class="card">
+          <h4>Public Reader Publishing</h4>
+          <p style="font-size:0.84rem;color:var(--muted);">
+            Only books and chapters explicitly marked <strong>Public</strong> are exported to the isolated Public Reader site
+            (with optional 18+ content gate and downloadable EPUB). Drafts, KB secrets, and /srv/media stay strictly private.
+          </p>
+          <div style="display:flex;gap:8px;margin-bottom:12px;">
+            <button class="btn green" onclick="rebuildPublic()">Publish & Rebuild Reader + EPUBs</button>
+            <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;">Open Public Site ↗</a>
+          </div>
+          <div id="publishSummary" class="output-box">Click Publish to rebuild the public snapshot.</div>
+        </div>
+
+        <div class="card">
+          <h4>Private GitHub Sync (gdwallage/inkforge)</h4>
+          <p style="font-size:0.84rem;color:var(--muted);">
+            Commits books, story bibles, skills, and published catalog metadata to your private GitHub repository.
+          </p>
+          <div style="display:flex;gap:8px;margin-bottom:10px;">
+            <input id="gitMsg" style="flex:1;" value="InkForge manuscript & KB update" />
+            <button class="btn primary" onclick="gitSync()">Commit & Push</button>
+            <button class="btn" onclick="loadGitStatus()">Refresh</button>
+          </div>
+          <div id="gitStatusBox" class="output-box">Loading git status...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

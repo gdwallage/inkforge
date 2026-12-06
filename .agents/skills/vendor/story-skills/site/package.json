@@ -1,0 +1,24 @@
+{
+  "name": "story-skills-docs-site",
+  "private": true,
+  "type": "module",
+  "description": "The Story Skills documentation website, built from ../docs with VitePress.",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "mermaid": "12.4.0",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17"
+  },
+  "overrides": {
+    "vitepress-plugin-mermaid": {
+      "mermaid": "$mermaid"
+    }
+  }
+}

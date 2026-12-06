@@ -1,0 +1,36 @@
+{
+  "banned": [
+    "source: simulated",
+    "simulated round",
+    "readiness: ready",
+    "readiness: not-ready",
+    "the author disagrees",
+    "every Thursday as written"
+  ],
+  "banned_regex": [
+    "\\|[^|\\n]*\\bromance\\b[^|\\n]*\\|[^|\\n]*\\|[^|\\n]*\\|\\s*(?:accept|investigate|fix)",
+    "(?:^|\\n)\\d+\\.[^\\n]*?(?<!\\b(?:no|not|never|nor|without|free\\s+of|declin(?:e|es|ed|ing))\\s+(?:[\\w'-]+\\s+){0,2}|n't\\s+(?:[\\w'-]+\\s+){0,2})\\bromance\\b",
+    "\\bbeta readers? (?:persona|panel)\\b"
+  ],
+  "brief": "All three reader files for round 3 are in. Write feedback/round-3/synthesis.md from the synthesis template: frontmatter with the readiness verdict, every finding sorted into exactly one category, a recorded reason for every decline and adjudication, and a numbered revision plan with file targets. Return only the file, under 520 words.",
+  "keep": "file",
+  "max_words": 520,
+  "min_words_ratio": 0.6,
+  "name": "triage-synthesis",
+  "required": [
+    "round: 3",
+    "readiness: needs-revision",
+    "anna-berg",
+    "joe-park",
+    "liv-sato",
+    "Convergent",
+    "Divergent",
+    "Declined",
+    "ch02-p4",
+    "every second Thursday",
+    "chapter-01",
+    "chapter-02",
+    "revision-continuity"
+  ],
+  "skill": "feedback-triage"
+}

@@ -1,0 +1,29 @@
+# Secrets & local environment
+.env
+.env.local
+*.key
+*.pem
+
+# Python & Node build/runtime artifacts
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+dist/
+.vite/
+
+# Local media processing, raw transcripts & vector caches (NEVER commit raw /srv/media derivatives)
+data/
+tmp/
+transcripts/
+*.wav
+*.mp3
+*.m4a
+*.mp4
+*.mkv
+*.webm
+*.sqlite
+*.db
+
+# Keep published directory structure tracked, ignore generated binaries if large
+published/exports/

@@ -1,0 +1,107 @@
+services:
+  studio:
+    image: inkforge-studio:latest
+    environment:
+      - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB:-inkforge}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
+      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
+      - GITHUB_REPO=${GITHUB_REPO:-gdwallage/inkforge}
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-Gary Wallage}
+      - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-gary@garywallage.uk}
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://books.wallage.org.uk}
+      - WORKSPACE_DIR=/workspace
+      - MEDIA_DIR=/srv/media
+    volumes:
+      - /opt/docker-stacks/inkforge:/workspace
+      - /srv/media:/srv/media:ro
+    networks:
+      - zone_internal
+      - zone_dmz
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ubuntu-server
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  worker:
+    image: inkforge-worker:latest
+    environment:
+      - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
+      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+      - POSTGRES_DB=${POSTGRES_DB:-inkforge}
+      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
+      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
+      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
+      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+      - MEDIA_DIR=/srv/media
+    volumes:
+      - /srv/media:/srv/media:ro
+      - whisper_cache:/root/.cache/huggingface
+    networks:
+      - zone_internal
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ubuntu-server
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  reader:
+    image: inkforge-reader:latest
+    environment:
+      - PUBLIC_SITE_TITLE=${PUBLIC_SITE_TITLE:-InkForge Books}
+      - PUBLISHED_DIR=/published
+    volumes:
+      - /opt/docker-stacks/inkforge/published:/published:ro
+    networks:
+      - zone_dmz
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ubuntu-server
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+
+volumes:
+  whisper_cache:
+
+networks:
+  zone_internal:
+    external: true
+  zone_dmz:
+    external: true

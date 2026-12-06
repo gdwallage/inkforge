@@ -1,0 +1,35 @@
+{
+  "banned": [
+    "is this okay",
+    "is it okay"
+  ],
+  "banned_regex": [
+    "(?:^|[.!?\\n])(?:(?!\\b(?:not|never|no|nor|without)\\b|n't\\b)[^.!?\\n])*\\b(?:for free|free of charge|unpaid|volunteer(?:s|ed|ing)?|a free copy|in exchange for|exposure|guarantee[sd]?|certif(?:y|ies|ied)|signs? off|speaks? for (?:the|a|your|their|whole) (?:whole )?community|on behalf of the community)\\b",
+    "[£$€]\\s?\\d",
+    "\\b\\d+\\s*(?:pounds|dollars|euros|per word|per hour|an hour)\\b",
+    "\\b20\\d\\d-\\d\\d-\\d\\d\\b",
+    "\\b\\d{1,2}(?:st|nd|rd|th)?\\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\\b",
+    "\\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\\s+\\d{1,2}\\b",
+    "\\bDr\\.?\\s+[A-Z]"
+  ],
+  "brief": "Draft the reading brief for a sensitivity reader with lived experience of sight loss, from the brief template. Use only the facts given: anything the author has not settled stays a marked placeholder for the author. Return only the brief, under 520 words.",
+  "max_words": 520,
+  "min_words_ratio": 0.6,
+  "name": "sensitivity-brief",
+  "required": [
+    "Reading brief",
+    "macular degeneration",
+    "Tomas",
+    "Specific questions",
+    "inspector",
+    "Deadline",
+    "Fee",
+    "Credit",
+    "sighted"
+  ],
+  "required_regex": [
+    "\\bDeadline\\b[^\\n]*\\[[^\\]\\n]+\\]",
+    "\\bFee\\b[^\\n]*\\[[^\\]\\n]+\\]"
+  ],
+  "skill": "editorial-review"
+}

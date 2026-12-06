@@ -1,0 +1,202 @@
+import json
+import os
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import List, Optional
+
+import httpx
+import psycopg
+import redis
+from bs4 import BeautifulSoup
+from ebooklib import epub
+from faster_whisper import WhisperModel
+from pgvector.psycopg import register_vector
+from pypdf import PdfReader
+
+POSTGRES_HOST = os.getenv("POSTGRES_HOST", "databases_postgres")
+POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
+POSTGRES_DB = os.getenv("POSTGRES_DB", "inkforge")
+POSTGRES_USER = os.getenv("POSTGRES_USER", "postgres")
+POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
+REDIS_URL = os.getenv("REDIS_URL", "redis://databases_redis:6379/3")
+LITELLM_BASE_URL = os.getenv("LITELLM_BASE_URL", "http://litellm:4000/v1").rstrip("/")
+LITELLM_API_KEY = os.getenv("LITELLM_API_KEY", "sk-local-gateway-key")
+MEDIA_DIR = Path(os.getenv("MEDIA_DIR", "/srv/media"))
+WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
+WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
+WHISPER_COMPUTE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+
+_whisper_model: Optional[WhisperModel] = None
+
+
+def get_dsn() -> str:
+    return (
+        f"host={POSTGRES_HOST} port={POSTGRES_PORT} dbname={POSTGRES_DB} "
+        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD}"
+    )
+
+
+def get_conn():
+    conn = psycopg.connect(get_dsn(), autocommit=True)
+    try:
+        register_vector(conn)
+    except Exception:
+        pass
+    return conn
+
+
+def get_whisper() -> WhisperModel:
+    global _whisper_model
+    if _whisper_model is None:
+        print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} ({WHISPER_DEVICE}/{WHISPER_COMPUTE})...")
+        _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device=WHISPER_DEVICE, compute_type=WHISPER_COMPUTE)
+    return _whisper_model
+
+
+def extract_book_text(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in {".txt", ".md"}:
+        return path.read_text(encoding="utf-8", errors="ignore")
+    if ext == ".pdf":
+        reader = PdfReader(str(path))
+        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+    if ext == ".epub":
+        book = epub.read_epub(str(path))
+        parts = []
+        for item in book.get_items():
+            if item.get_type() == 9:  # ITEM_DOCUMENT
+                soup = BeautifulSoup(item.get_content(), "html.parser")
+                parts.append(soup.get_text(separator="\n"))
+        return "\n\n".join(parts)
+    raise ValueError(f"Unsupported book extension: {ext}")
+
+
+def extract_and_transcribe(path: Path) -> tuple[str, float]:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        wav_path = Path(tmpdir) / "audio.wav"
+        cmd = [
+            "ffmpeg", "-y", "-i", str(path),
+            "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            str(wav_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {proc.stderr[-500:]}")
+
+        model = get_whisper()
+        segments, info = model.transcribe(str(wav_path), vad_filter=True)
+        lines = []
+        for seg in segments:
+            m1, s1 = divmod(int(seg.start), 60)
+            lines.append(f"[{m1:02d}:{s1:02d}] {seg.text.strip()}")
+        return "\n".join(lines), float(getattr(info, "duration", 0.0) or 0.0)
+
+
+def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> List[str]:
+    clean = " ".join(text.split())
+    if not clean:
+        return []
+    chunks = []
+    start = 0
+    n = len(clean)
+    while start < n:
+        end = min(start + chunk_size, n)
+        chunks.append(clean[start:end])
+        if end == n:
+            break
+        start = max(0, end - overlap)
+    return chunks
+
+
+def embed_chunk(text: str) -> Optional[List[float]]:
+    try:
+        r = httpx.post(
+            f"{LITELLM_BASE_URL}/embeddings",
+            headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+            json={"model": "embed", "input": text},
+            timeout=25.0,
+        )
+        r.raise_for_status()
+        return r.json()["data"][0]["embedding"]
+    except Exception:
+        return None
+
+
+def process_job(item_id: int):
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT series_id, source_path, media_type FROM media_items WHERE id = %s",
+            (item_id,),
+        ).fetchone()
+        if not row:
+            return
+        series_id, rel_path, media_type = row
+        conn.execute("UPDATE media_items SET status = 'processing', updated_at = NOW() WHERE id = %s", (item_id,))
+
+    full_path = (MEDIA_DIR / rel_path).resolve()
+    if MEDIA_DIR.resolve() not in full_path.parents or not full_path.exists():
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE media_items SET status = 'error', error_message = %s, updated_at = NOW() WHERE id = %s",
+                ("File not found in /srv/media", item_id),
+            )
+        return
+
+    try:
+        duration = 0.0
+        if media_type == "book":
+            text = extract_book_text(full_path)
+        else:
+            text, duration = extract_and_transcribe(full_path)
+
+        chunks = chunk_text(text)
+        preview = text[:800]
+
+        with get_conn() as conn:
+            conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
+            for idx, ch in enumerate(chunks):
+                emb = embed_chunk(ch)
+                conn.execute(
+                    """
+                    INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (item_id, series_id, idx, ch, emb),
+                )
+            conn.execute(
+                """
+                UPDATE media_items
+                SET status = 'ready', transcript_preview = %s, full_text = %s,
+                    chunk_count = %s, duration_seconds = %s, error_message = NULL, updated_at = NOW()
+                WHERE id = %s
+                """,
+                (preview, text[:200000], len(chunks), duration, item_id),
+            )
+        print(f"[worker] ✓ Processed item {item_id} ({rel_path}): {len(chunks)} chunks")
+    except Exception as e:
+        print(f"[worker] ✗ Error on item {item_id}: {e}")
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE media_items SET status = 'error', error_message = %s, updated_at = NOW() WHERE id = %s",
+                (str(e)[:1000], item_id),
+            )
+
+
+def main():
+    print("[worker] InkForge Media & Whisper Worker started.")
+    r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+    while True:
+        try:
+            job = r.blpop("inkforge:media_jobs", timeout=10)
+            if job:
+                payload = json.loads(job[1])
+                process_job(int(payload["media_item_id"]))
+        except Exception as e:
+            print(f"[worker] Loop error: {e}")
+            time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,152 @@
+import json
+import os
+from pathlib import Path
+from typing import Any, Dict
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
+
+PUBLISHED_DIR = Path(os.getenv("PUBLISHED_DIR", "/published"))
+SITE_TITLE = os.getenv("PUBLIC_SITE_TITLE", "InkForge Books")
+
+app = FastAPI(title="InkForge Public Reader", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def load_catalog() -> Dict[str, Any]:
+    cat_file = PUBLISHED_DIR / "catalog.json"
+    if not cat_file.exists():
+        return {"updated_at": None, "books": []}
+    return json.loads(cat_file.read_text(encoding="utf-8"))
+
+
+def load_book(book_id: str) -> Dict[str, Any]:
+    safe_id = "".join(c for c in book_id if c.isalnum() or c in "-_")
+    book_file = PUBLISHED_DIR / "books" / f"{safe_id}.json"
+    if not book_file.exists():
+        raise HTTPException(404, "Book not found")
+    return json.loads(book_file.read_text(encoding="utf-8"))
+
+
+BASE_STYLE = """
+<style>
+  :root { --bg:#121113; --card:#1b191d; --text:#ece8e1; --muted:#a19a90; --accent:#d97706; --border:#2e2a31; }
+  body.theme-light { --bg:#faf8f5; --card:#ffffff; --text:#1d1b18; --muted:#665f55; --accent:#b45309; --border:#e5dfd5; }
+  body.theme-sepia { --bg:#f4ecd8; --card:#fbf6e9; --text:#3a2f23; --muted:#786754; --accent:#9a3412; --border:#dfd2b5; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family: Georgia, "Times New Roman", serif; line-height:1.8; }
+  header { max-width:900px; margin:0 auto; padding:24px 20px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); font-family:-apple-system,sans-serif; }
+  a { color:var(--accent); text-decoration:none; }
+  main { max-width:900px; margin:0 auto; padding:32px 20px 80px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:20px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:20px; }
+  .badge { font-family:-apple-system,sans-serif; font-size:0.72rem; padding:2px 8px; border-radius:999px; background:#3b1616; color:#fca5a5; }
+  .btn { display:inline-block; font-family:-apple-system,sans-serif; font-size:0.85rem; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; border:none; }
+  .reader-body { max-width:680px; margin:0 auto; font-size:1.12rem; }
+  .controls { display:flex; gap:8px; font-family:-apple-system,sans-serif; }
+  .controls button { background:var(--card); color:var(--text); border:1px solid var(--border); padding:4px 10px; border-radius:6px; cursor:pointer; }
+</style>
+<script>
+  function setTheme(t){ document.body.className = t ? 'theme-' + t : ''; localStorage.setItem('ink_theme', t); }
+  window.addEventListener('DOMContentLoaded', () => { const t = localStorage.getItem('ink_theme'); if(t) setTheme(t); });
+</script>
+"""
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "inkforge-public-reader"}
+
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    cat = load_catalog()
+    books = cat.get("books", [])
+    if not books:
+        cards = """<div class="card"><h3>Coming Soon</h3><p style="color:var(--muted);">No books have been published yet. Check back soon for upcoming releases.</p></div>"""
+    else:
+        cards = "".join(f"""
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')}</small>
+            {"<span class='badge'>18+ Mature</span>" if b.get('adult_content') else ""}
+          </div>
+          <h2 style="margin:8px 0;">{b['title']}</h2>
+          <p style="color:var(--muted);font-size:0.95rem;">{b.get('blurb','')}</p>
+          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words</p>
+          <div style="display:flex;gap:10px;margin-top:12px;">
+            <a class="btn" href="/book/{b['book_id']}">Read Now</a>
+            {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>EPUB</a>" if b.get('has_epub') else ""}
+          </div>
+        </div>""" for b in books)
+
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{SITE_TITLE}</title>{BASE_STYLE}</head><body>
+    <header><strong style="font-size:1.2rem;">{SITE_TITLE}</strong>
+      <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
+    </header>
+    <main><div class="grid">{cards}</div></main></body></html>"""
+
+
+@app.get("/book/{book_id}", response_class=HTMLResponse)
+def book_page(book_id: str, request: Request):
+    b = load_book(book_id)
+    chapters = b.get("chapters", [])
+    age_gate = ""
+    if b.get("adult_content") and request.cookies.get("inkforge_18plus") != "yes":
+        age_gate = """
+        <div id="ageGate" class="card" style="margin-bottom:24px;border-color:#dc2626;">
+          <h3 style="margin-top:0;color:#fca5a5;">18+ Mature Content Notice</h3>
+          <p>This book contains adult themes, dark crime, and explicit content intended strictly for readers aged 18+.</p>
+          <button class="btn" onclick="document.cookie='inkforge_18plus=yes;path=/;max-age=2592000';location.reload();">I am 18+ — Enter</button>
+        </div>"""
+        ch_list = ""
+    else:
+        ch_list = "<ul>" + "".join(
+            f"<li><a href='/book/{book_id}/{c['slug']}'>Chapter {c['chapter_number']}: {c['title']}</a> <small style='color:var(--muted);'>({c['word_count']:,} words)</small></li>"
+            for c in chapters
+        ) + "</ul>"
+
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{b['title']} — {SITE_TITLE}</title>{BASE_STYLE}</head><body>
+    <header><a href="/">← {SITE_TITLE}</a>
+      <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
+    </header>
+    <main class="reader-body">
+      <h1>{b['title']}</h1>
+      <p style="color:var(--muted);">{b.get('blurb','')}</p>
+      {age_gate}
+      {ch_list}
+    </main></body></html>"""
+
+
+@app.get("/book/{book_id}/{slug}", response_class=HTMLResponse)
+def chapter_page(book_id: str, slug: str):
+    b = load_book(book_id)
+    chapters = b.get("chapters", [])
+    idx = next((i for i, c in enumerate(chapters) if c["slug"] == slug), None)
+    if idx is None:
+        raise HTTPException(404, "Chapter not found")
+    ch = chapters[idx]
+    prev_link = f"<a class='btn' href='/book/{book_id}/{chapters[idx-1]['slug']}'>← Previous</a>" if idx > 0 else ""
+    next_link = f"<a class='btn' href='/book/{book_id}/{chapters[idx+1]['slug']}'>Next →</a>" if idx + 1 < len(chapters) else ""
+
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Ch {ch['chapter_number']}: {ch['title']} — {b['title']}</title>{BASE_STYLE}</head><body>
+    <header><a href="/book/{book_id}">← {b['title']}</a>
+      <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
+    </header>
+    <main class="reader-body">
+      <div style="color:var(--muted);font-family:-apple-system,sans-serif;font-size:0.85rem;">Chapter {ch['chapter_number']}</div>
+      {ch['html']}
+      <div style="display:flex;justify-content:space-between;margin-top:48px;padding-top:20px;border-top:1px solid var(--border);">
+        <div>{prev_link}</div><div>{next_link}</div>
+      </div>
+    </main></body></html>"""
+
+
+@app.get("/exports/{filename}")
+def download_export(filename: str):
+    safe_name = Path(filename).name
+    target = PUBLISHED_DIR / "exports" / safe_name
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "Export not found")
+    return FileResponse(target, filename=safe_name)

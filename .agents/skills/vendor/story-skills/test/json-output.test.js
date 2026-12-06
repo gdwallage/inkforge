@@ -1,0 +1,379 @@
+import { describe, expect, test } from "bun:test";
+import { Buffer } from "node:buffer";
+import fs from "node:fs";
+import path from "node:path";
+import { runCli } from "../src/cli.js";
+import { COMMANDS } from "../src/commands.js";
+import { err, warn } from "../src/findings.js";
+import { API_VERSION, diagnostic, diagnosticsFrom, failureDiagnostic, resultData, writeJsonResult } from "../src/json.js";
+import { createStoryProject } from "../src/story.js";
+import { RESULT_SCHEMA_PATH, validateAgainstSchema } from "../scripts/check-schema.js";
+import { makeTempDir, memoryIo, writeMarkdown, messages } from "./helpers.js";
+
+const schema = JSON.parse(fs.readFileSync(RESULT_SCHEMA_PATH, "utf8"));
+const examplesRoot = path.resolve(import.meta.dir, "..", "examples");
+const examples = fs.readdirSync(examplesRoot).sort().filter((name) => fs.existsSync(path.join(examplesRoot, name, "story.md")));
+const PATH_COMMANDS = ["validate", "links", "continuity", "check", "series", "next", "doctor", "report", "timeline", "prose", "voices", "pacing", "clues", "progress"];
+
+// `stdin`, when given, stands in for text piped to `story <command> -`.
+function invoke(cwd, argv, stdin) {
+  const io = memoryIo(cwd);
+  if (stdin !== undefined) {
+    io.readStdin = () => Buffer.from(stdin);
+  }
+  const code = runCli(argv, io);
+  return { code, out: io.output(), err: io.error() };
+}
+
+// Runs a --json command and checks the contract every result keeps: one
+// JSON object on stdout, nothing on stderr, the schema, and ok matching the
+// exit code.
+function invokeJson(cwd, argv, stdin) {
+  const result = invoke(cwd, argv, stdin);
+  expect(result.err).toBe("");
+  const envelope = JSON.parse(result.out);
+  expect(validateAgainstSchema(envelope, schema)).toEqual([]);
+  expect(envelope.apiVersion).toBe(API_VERSION);
+  expect(envelope.ok).toBe(result.code === 0);
+  return { ...result, envelope };
+}
+
+function brokenProject() {
+  const cwd = makeTempDir();
+  const { root } = createStoryProject({ cwd, title: "Broken Json", force: false });
+  writeMarkdown(path.join(root, "chapters", "chapter-01.md"), `
+title: Opening
+number: 1
+status: draft
+word-count: 0
+characters:
+  - nobody-here
+`, "## Chapter Text\n\nShe felt the cold. She felt it again.\n");
+  return root;
+}
+
+describe("--json result envelope", () => {
+  test("every --json command on every example matches the result schema", () => {
+    for (const name of examples) {
+      const root = path.join(examplesRoot, name);
+      for (const command of PATH_COMMANDS) {
+        const { envelope } = invokeJson(root, [command, "--json"]);
+        expect(envelope.command).toBe(command);
+        expect(envelope.writes).toEqual([]);
+      }
+    }
+  });
+
+  test("a failing check reports ok false, exits 1, and lists diagnostics with their file and check", () => {
+    const root = brokenProject();
+    const { code, envelope } = invokeJson(root, ["links", "--json"]);
+    expect(code).toBe(1);
+    expect(envelope.ok).toBe(false);
+    expect(envelope.data.errors).toBeGreaterThan(0);
+    const missing = envelope.diagnostics.find((entry) => entry.message.includes("nobody-here"));
+    expect(missing).toMatchObject({ severity: "error", file: "chapters/chapter-01.md", code: "missing-reference", check: "links" });
+    // The text output prints the same findings, so the two stay in step.
+    expect(invoke(root, ["links"]).err).toContain(`error: ${missing.message}`);
+  });
+
+  test("report, next, and doctor exit 0 and name the check that raised each finding", () => {
+    const root = brokenProject();
+    for (const command of ["report", "next", "doctor"]) {
+      const { code, envelope } = invokeJson(root, [command, "--json"]);
+      expect(code).toBe(0);
+      expect(envelope.data.checks.links).toMatchObject({ ok: false });
+      expect(envelope.data.checks.links.errors).toBeGreaterThan(0);
+      expect(envelope.diagnostics.some((entry) => entry.check === "links" && entry.code === "missing-reference" && entry.severity === "error")).toBe(true);
+      expect(envelope.data.validation).toBeUndefined();
+    }
+    const { envelope } = invokeJson(root, ["report", "--json"]);
+    // Unset story.md fields print as null rather than vanishing.
+    expect(envelope.data.series).toBeNull();
+    expect(envelope.data.actions.length).toBeGreaterThan(0);
+  });
+
+  test("report lists a parse error once, though every check reports it", () => {
+    const root = brokenProject();
+    fs.writeFileSync(path.join(root, "chapters", "chapter-02.md"), "No frontmatter here.\n", "utf8");
+    const { envelope } = invokeJson(root, ["report", "--json"]);
+    const parseErrors = envelope.diagnostics.filter((entry) => entry.message.includes("missing YAML frontmatter"));
+    expect(parseErrors).toHaveLength(1);
+    expect(parseErrors[0]).toMatchObject({ code: "unreadable-file", check: "validate", file: "chapters/chapter-02.md" });
+    const keys = envelope.diagnostics.map((entry) => `${entry.severity} ${entry.message}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(envelope.data.checks.links.errors).toBeGreaterThan(0);
+  });
+
+  test("dismissed continuity findings carry their exemption", () => {
+    const cwd = makeTempDir();
+    const { root } = createStoryProject({ cwd, title: "Dismissed Json", force: false });
+    writeMarkdown(path.join(root, "characters", "edran-vale.md"), "name: Edran Vale\nrole: supporting\nstatus: deceased\ndied-in: chapter-01", "# Edran\n");
+    for (const number of [1, 2]) {
+      writeMarkdown(path.join(root, "chapters", `chapter-0${number}.md`), `title: Chapter ${number}\nnumber: ${number}\ncharacters:\n  - edran-vale\nstatus: draft\nword-count: 0`, "## Chapter Text\n\nWords.\n");
+    }
+    writeMarkdown(path.join(root, "continuity", "exemptions.md"), 'type: exemption-log\nstory: dismissed-json\nexemptions:\n  - pattern: "edran-vale"\n    reason: "Ghost scene"', "# Exemptions\n");
+    const { code, envelope } = invokeJson(root, ["continuity", "--json"]);
+    expect(code).toBe(0);
+    expect(envelope.data.dismissed).toBeGreaterThan(0);
+    const dismissed = envelope.diagnostics.find((entry) => entry.severity === "dismissed");
+    expect(dismissed).toMatchObject({ code: "posthumous-appearance", check: "continuity", file: "chapters/chapter-02.md", exemption: "Ghost scene" });
+  });
+
+  test("knowledge --json lists the entries, and a missing --at is a JSON usage error", () => {
+    const root = path.join(examplesRoot, "the-last-ember");
+    const { envelope } = invokeJson(root, ["knowledge", "kael-voss", "--at", "chapter-01", "--json"]);
+    expect(envelope.data).toMatchObject({ character: "kael-voss", at: "chapter-01" });
+    expect(envelope.data.entries).toEqual([
+      { knows: "The tunnels from the Vale side reach the Whisper Gate into the High Keep", learnedIn: "", audience: "reader" }
+    ]);
+
+    const usage = invokeJson(root, ["knowledge", "sera-voss", "--json"]);
+    expect(usage.code).toBe(2);
+    expect(usage.envelope.data).toBeNull();
+    expect(usage.envelope.diagnostics).toEqual([{ severity: "error", file: null, chapter: null, message: expect.stringContaining("Usage: story knowledge"), code: "usage-error", check: "knowledge" }]);
+  });
+
+  test("a failure after --json (unknown character, missing project) is a JSON result", () => {
+    const root = path.join(examplesRoot, "the-last-ember");
+    const unknown = invokeJson(root, ["knowledge", "nobody", "--at", "chapter-01", "--json"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.envelope.diagnostics[0].message).toBe("Unknown character nobody");
+
+    const missing = invokeJson(makeTempDir(), ["validate", "--json"]);
+    expect(missing.envelope).toMatchObject({ command: "validate", ok: false });
+  });
+
+  test("--json before the command still reports failures as JSON", () => {
+    const root = path.join(examplesRoot, "the-last-ember");
+    const missing = invokeJson(makeTempDir(), ["--json", "validate"]);
+    expect(missing.envelope).toMatchObject({ command: "validate", ok: false, data: null });
+
+    const afterPath = invokeJson(root, ["--path", root, "--json", "knowledge", "sera-voss"]);
+    expect(afterPath.envelope.command).toBe("knowledge");
+    expect(afterPath.envelope.diagnostics[0].message).toContain("Usage: story knowledge");
+
+    const parseError = invokeJson(root, ["--json", "prose", "--jsn"]);
+    expect(parseError.envelope.command).toBe("prose");
+    expect(parseError.envelope.diagnostics[0].message).toContain("Unknown option --jsn");
+
+    const extra = invokeJson(root, ["--json", "--", "validate", ".", "extra"]);
+    expect(extra.envelope.diagnostics[0].message).toContain("Unexpected argument");
+
+    const success = invokeJson(root, ["--json", "clues"]);
+    expect(success.envelope).toMatchObject({ command: "clues", ok: true });
+  });
+
+  test("an option with no command is not mistaken for one", () => {
+    const result = invoke(makeTempDir(), ["--json"]);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("Usage: story <command>");
+  });
+
+  test("usage and parse errors are JSON results when --json is on", () => {
+    const root = path.join(examplesRoot, "the-last-ember");
+    const extra = invokeJson(root, ["validate", ".", "extra", "--json"]);
+    expect(extra.code).toBe(2);
+    expect(extra.envelope.diagnostics[0].message).toContain("Unexpected argument");
+
+    const unknownOption = invokeJson(root, ["prose", "--jsn", "--json=yes"]);
+    expect(unknownOption.envelope.diagnostics[0].message).toContain("Unknown option --jsn");
+
+    const badValue = invokeJson(root, ["pacing", "--json=maybe"]);
+    expect(badValue.envelope.diagnostics[0].message).toContain('Unknown value "maybe" for --json');
+  });
+
+  test("knowledge without --at prints its usage as text without --json", () => {
+    const result = invoke(path.join(examplesRoot, "the-last-ember"), ["knowledge", "sera-voss"]);
+    expect(result.code).toBe(2);
+    expect(result.err).toBe("Usage: story knowledge <character-id> --at <chapter-id> [--path <project>]\n");
+  });
+
+  test("--json=false, --json=off, and options after -- keep the text output", () => {
+    const root = path.join(examplesRoot, "the-last-ember");
+    for (const argv of [["validate", "--json=false"], ["validate", "--json=off"], ["validate", "--json", "--json=no"]]) {
+      const result = invoke(root, argv);
+      expect(result.code).toBe(0);
+      expect(result.out).toBe("");
+      expect(result.err).toContain("Project is valid");
+    }
+    const afterDashes = invoke(root, ["validate", "--", "--json"]);
+    expect(afterDashes.out).toBe("");
+    expect(afterDashes.err).toContain("is not a story project");
+  });
+
+  test("progress --log --json reports the file it wrote", () => {
+    const cwd = makeTempDir();
+    const { root } = createStoryProject({ cwd, title: "Logged Json", force: false });
+    const { envelope } = invokeJson(root, ["progress", "--log", "--date", "2026-01-02", "--json"]);
+    const file = path.join(root, "progress.md");
+    expect(envelope.writes).toEqual([file]);
+    expect(envelope.data.logged).toEqual({ file, date: "2026-01-02", words: 0, characterCount: null });
+    expect(envelope.data).toMatchObject({ unit: "words", characterCount: null });
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  test("report, pacing, and progress --json for a book counted in characters match the schema", () => {
+    const cwd = makeTempDir();
+    const { root } = createStoryProject({ cwd, title: "Zh Json", language: "zh", force: false });
+    fs.writeFileSync(path.join(root, "story.md"), fs.readFileSync(path.join(root, "story.md"), "utf8").replace("language: zh\n", "language: zh\ntarget-characters: 100\n"), "utf8");
+    writeMarkdown(path.join(root, "chapters", "chapter-01.md"), "title: One\nnumber: 1\nstatus: draft\ntarget-characters: 20", "## Chapter Text\n\n你好，世界！她说。\n");
+    writeMarkdown(path.join(root, "progress.md"), "type: progress-log\nsessions:\n  - date: 2026-01-01\n    words: 3", "# Progress Log\n");
+
+    const progress = invokeJson(root, ["progress", "--log", "--date", "2026-01-02", "--json"]).envelope;
+    expect(progress.data).toMatchObject({ unit: "characters", words: 6, characterCount: 9, target: 100, remaining: 91, sessions: 1 });
+    expect(progress.data.logged).toMatchObject({ words: 6, characterCount: 9 });
+    expect(progress.data.chapters).toEqual([{ id: "chapter-01", words: 6, characterCount: 9, target: 20, percent: 45 }]);
+    expect(progress.data.lastSession).toEqual({ date: "2026-01-02", words: 6, characterCount: 9, since: 0 });
+    expect(progress.diagnostics.map((entry) => entry.code)).toEqual(["session-without-characters"]);
+
+    const pacing = invokeJson(root, ["pacing", "--json"]).envelope;
+    expect(pacing.data).toMatchObject({ unit: "characters", medianWords: 6, medianCharacterCount: 9 });
+    expect(pacing.data.rows[0]).toMatchObject({ words: 6, characterCount: 9 });
+
+    const report = invokeJson(root, ["report", "--json"]).envelope;
+    expect(report.data).toMatchObject({ unit: "characters", targetWords: null, targetCharacters: 100, counts: { words: 6, characterCount: 9 } });
+    expect(report.data.chapters[0]).toMatchObject({ wordCount: 6, characterCount: 9 });
+
+    const english = invokeJson(createStoryProject({ cwd, title: "En Json", force: false }).root, ["report", "--json"]).envelope;
+    expect(english.data).toMatchObject({ unit: "words", targetCharacters: null, counts: { characterCount: null } });
+  });
+
+  test("prose --json with similar names and style-sheet spellings matches the schema", () => {
+    const root = brokenProject();
+    writeMarkdown(path.join(root, "characters", "mara-dole.md"), "name: Mara Dole\nrole: protagonist\nstatus: alive", "# Mara\n");
+    writeMarkdown(path.join(root, "characters", "mary-vance.md"), "name: Mary Vance\nrole: supporting\nstatus: alive", "# Mary\n");
+    writeMarkdown(path.join(root, "style-sheet.md"), "type: style-sheet\nstory: broken-json\npreferred:\n  - use: grey\n    avoid: gray", "# Style\n");
+    writeMarkdown(path.join(root, "chapters", "chapter-01.md"), "title: Opening\nnumber: 1\nstatus: draft\nword-count: 0", "## Chapter Text\n\nThe gray sky fell. The gray sky fell. The gray sky fell.\n");
+    const { envelope } = invokeJson(root, ["prose", "--json"]);
+    expect(envelope.data.similarNames.map((pair) => pair.map((entry) => entry.id))).toEqual([["mara-dole", "mary-vance"]]);
+    expect(envelope.data.chapters[0].analysis.variants).toEqual([{ use: "grey", avoid: "gray", source: "style sheet", count: 3 }]);
+    expect(envelope.data.phrases.length).toBeGreaterThan(0);
+  });
+
+  test("prose - and voices - take --json, labelling the passage stdin", () => {
+    const cwd = makeTempDir();
+    const { root } = createStoryProject({ cwd, title: "Piped Json", force: false });
+    writeMarkdown(path.join(root, "characters", "mara-quill.md"), "name: Mara Quill\nrole: supporting\nstatus: alive\nvoice-avoid:\n  - okay", "# Mara\n");
+    writeMarkdown(path.join(root, "style-sheet.md"), "type: style-sheet\npreferred:\n  - use: grey\n    avoid: gray", "# Style Sheet\n");
+    const passage = "She felt the gray door give. \"Okay, come in,\" Mara said.\n";
+
+    const prose = invokeJson(cwd, ["prose", "-", "--path", root, "--json"], passage);
+    expect(prose.code).toBe(0);
+    expect(prose.envelope.data.chapters.map((chapter) => chapter.file)).toEqual(["stdin"]);
+    expect(prose.envelope.data.chapters[0].analysis.filterWords).toEqual([{ word: "felt", count: 1 }]);
+    expect(prose.envelope.data.chapters[0].analysis.phraseSentences).toBeUndefined();
+    expect(prose.envelope.diagnostics.length).toBeGreaterThan(0);
+    expect(prose.envelope.diagnostics.every((entry) => entry.file === "stdin")).toBe(true);
+
+    const voices = invokeJson(cwd, ["voices", "-", "--json", "--path", root], passage);
+    expect(voices.envelope.data.profiles.map((profile) => profile.id)).toEqual(["mara-quill"]);
+    const avoided = voices.envelope.diagnostics.find((entry) => entry.message.includes("okay"));
+    expect(avoided).toMatchObject({ severity: "warning", file: "stdin", code: "voice-avoid", check: "voices" });
+    expect(avoided.message).toContain("stdin");
+
+    // Without a project, prose still lints the passage.
+    expect(invokeJson(makeTempDir(), ["--json", "prose", "-"], passage).envelope.ok).toBe(true);
+  });
+
+  test("a stdin error under --json is the JSON error result", () => {
+    for (const command of ["prose", "voices"]) {
+      const { code, envelope } = invokeJson(makeTempDir(), [command, "-", "--json"], "");
+      expect(code).toBe(2);
+      expect(envelope).toMatchObject({ command, ok: false, data: null });
+      expect(envelope.diagnostics).toHaveLength(1);
+      expect(envelope.diagnostics[0].severity).toBe("error");
+    }
+  });
+
+  test("prose --json leaves out each chapter's tokenized sentences", () => {
+    const { envelope } = invokeJson(brokenProject(), ["prose", "--json"]);
+    expect(envelope.data.chapters[0].analysis.filterWords).toEqual([{ word: "felt", count: 2 }]);
+    expect(envelope.data.chapters[0].analysis.phraseSentences).toBeUndefined();
+  });
+
+  test("every command takes --json, and its help lists it", () => {
+    expect(invoke(makeTempDir(), ["--help"]).out).toContain("--json");
+    // lsp speaks JSON-RPC on stdout already, so a result envelope there would
+    // break the protocol.
+    for (const command of COMMANDS.filter((entry) => entry.name !== "lsp")) {
+      expect(command.options).toContain("json");
+      expect(invoke(makeTempDir(), [command.name, "--help"]).out).toContain("--json");
+    }
+  });
+});
+
+describe("diagnostic files", () => {
+  test("a finding about one chapter or clue names its file", () => {
+    const cwd = makeTempDir();
+    const { root } = createStoryProject({ cwd, title: "Filed", force: false });
+    writeMarkdown(path.join(root, "chapters", "chapter-01.md"), "title: One\nnumber: 1\nstatus: draft\ndate: 2024-13-40", "## Chapter Text\n\nWords.\n");
+    writeMarkdown(path.join(root, "continuity", "clues", "lost-key.md"), "title: Lost Key\nstatus: planted\nplanted: chapter-01", "# Lost Key\n");
+    const find = (command, code) => invokeJson(root, [command, "--json"]).envelope.diagnostics.find((entry) => entry.code === code);
+    expect(find("pacing", "pacing-no-hook").file).toBe("chapters/chapter-01.md");
+    expect(find("clues", "clue-no-characters").file).toBe("continuity/clues/lost-key.md");
+    expect(find("continuity", "malformed-date").file).toBe("chapters/chapter-01.md");
+  });
+});
+
+describe("json helpers", () => {
+  test("exit codes follow ok: 0 when it is true, else the failure's code", () => {
+    const io = memoryIo(makeTempDir());
+    expect(writeJsonResult(io, { command: "validate", ok: true, exitCode: 3 })).toBe(0);
+    expect(writeJsonResult(io, { command: "validate", ok: false })).toBe(1);
+    expect(writeJsonResult(io, { command: "validate", ok: false, exitCode: 4 })).toBe(4);
+  });
+
+  test("a diagnostic takes its code, file, and message from the finding", () => {
+    expect(diagnostic("warning", warn("chapter-numbering-start", "Chapter numbering starts at 2, not 1"), "continuity"))
+      .toEqual({ severity: "warning", file: null, chapter: null, message: "Chapter numbering starts at 2, not 1", code: "chapter-numbering-start", check: "continuity" });
+    expect(diagnostic("warning", warn("clock-backward", "late", "a.md", "chapter-02"), "continuity").chapter).toBe("chapter-02");
+    expect(diagnostic("error", err("unreadable-file", "story.md: bad yaml", "story.md"), "validate").file).toBe("story.md");
+  });
+
+  test("a failure is coded by its exit code", () => {
+    expect([2, 3, 4, 1].map((exitCode) => failureDiagnostic("broke", exitCode, "links").code))
+      .toEqual(["usage-error", "unusable-project", "write-refused", "command-failed"]);
+    expect(failureDiagnostic("broke", 2, "links")).toEqual({ severity: "error", file: null, chapter: null, message: "broke", code: "usage-error", check: "links" });
+  });
+
+  test("diagnosticsFrom and resultData split a result", () => {
+    const result = { ok: false, errors: [err("unreadable-file", "a.md broke", "a.md")], warnings: [warn("clock-backward", "b")], extra: 1 };
+    expect(diagnosticsFrom(result, "x")).toEqual([
+      { severity: "error", file: "a.md", chapter: null, message: "a.md broke", code: "unreadable-file", check: "x" },
+      { severity: "warning", file: null, chapter: null, message: "b", code: "clock-backward", check: "x" }
+    ]);
+    const dismissed = { ok: true, errors: [], warnings: [], dismissed: [{ finding: warn("clock-backward", "c"), reason: "why", index: 2 }, { finding: warn("todo-markers", "d"), reason: "off", note: "off" }] };
+    expect(diagnosticsFrom(dismissed, "x").map(({ exemption, exemptionIndex }) => ({ exemption, exemptionIndex }))).toEqual([
+      { exemption: "why", exemptionIndex: 2 },
+      { exemption: "off", exemptionIndex: null }
+    ]);
+    expect(diagnosticsFrom({}, "x")).toEqual([]);
+    expect(resultData(result)).toEqual({ extra: 1 });
+  });
+});
+
+describe("result.schema.json", () => {
+  test("rejects data that does not match its command", () => {
+    const envelope = { apiVersion: API_VERSION, command: "pacing", ok: true, data: { rows: "no" }, diagnostics: [], writes: [] };
+    const errors = validateAgainstSchema(envelope, schema);
+    expect(errors).toContain("$.data: missing required medianWords");
+    expect(errors).toContain("$.data.rows: expected array, got string");
+  });
+
+  test("data must be an object or null", () => {
+    for (const data of ["text", [], 3]) {
+      const envelope = { apiVersion: API_VERSION, command: "timeline", ok: true, data, diagnostics: [], writes: [] };
+      expect(validateAgainstSchema(envelope, schema).length).toBeGreaterThan(0);
+    }
+  });
+
+  test("an if without a then, or a then without an if, is refused", () => {
+    expect(() => validateAgainstSchema(1, { if: { type: "integer" } })).toThrow("Schema if without then at #");
+    expect(() => validateAgainstSchema(1, { allOf: [{ then: { type: "integer" } }] })).toThrow("Schema then without if at #/allOf/0");
+  });
+
+  test("a result without data must not be ok", () => {
+    const envelope = { apiVersion: API_VERSION, command: "validate", ok: true, data: null, diagnostics: [], writes: [] };
+    expect(validateAgainstSchema(envelope, schema)).toEqual(["$.ok: expected false, got true"]);
+  });
+});

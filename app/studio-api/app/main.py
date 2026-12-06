@@ -1,0 +1,617 @@
+import json
+import os
+import subprocess
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import httpx
+import redis
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .db import get_conn, init_db
+from .publisher import rebuild_published_snapshot
+from .workspace import (
+    BOOKS_DIR,
+    MEDIA_DIR,
+    SKILLS_DIR,
+    WORKSPACE_DIR,
+    discover_skills,
+    dump_frontmatter,
+    lint_prose,
+    parse_frontmatter,
+    safe_subpath,
+    word_count,
+)
+
+LITELLM_BASE_URL = os.getenv("LITELLM_BASE_URL", "http://litellm:4000/v1").rstrip("/")
+LITELLM_API_KEY = os.getenv("LITELLM_API_KEY", "sk-local-gateway-key")
+REDIS_URL = os.getenv("REDIS_URL", "redis://databases_redis:6379/3")
+GITHUB_REPO = os.getenv("GITHUB_REPO", "gdwallage/inkforge")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
+GIT_AUTHOR_NAME = os.getenv("GIT_AUTHOR_NAME", "Gary Wallage")
+GIT_AUTHOR_EMAIL = os.getenv("GIT_AUTHOR_EMAIL", "gary@garywallage.uk")
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://books.wallage.org.uk")
+
+app = FastAPI(title="InkForge Studio API", version="1.0.0")
+app.mount("/static", StaticFiles(directory="/app/static"), name="static")
+
+
+def get_redis():
+    return redis.Redis.from_url(REDIS_URL, decode_responses=True)
+
+
+@app.on_event("startup")
+def on_startup():
+    try:
+        init_db()
+    except Exception as e:
+        print(f"[inkforge] DB init warning: {e}")
+    try:
+        rebuild_published_snapshot()
+    except Exception as e:
+        print(f"[inkforge] Initial publish snapshot warning: {e}")
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "inkforge-studio"}
+
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    return FileResponse("/app/static/index.html")
+
+
+@app.get("/api/me")
+def get_me(request: Request):
+    return {
+        "username": request.headers.get("X-Authentik-Username") or request.headers.get("Remote-User") or "author",
+        "email": request.headers.get("X-Authentik-Email") or "",
+        "public_url": PUBLIC_BASE_URL,
+        "github_repo": GITHUB_REPO,
+    }
+
+
+# ---------------------------------------------------------------------------
+# LiteLLM Health & Models
+# ---------------------------------------------------------------------------
+@app.get("/api/llm/models")
+async def llm_models():
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            r = await client.get(
+                f"{LITELLM_BASE_URL}/models",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+            )
+            r.raise_for_status()
+            data = r.json()
+            models = [m["id"] for m in data.get("data", [])]
+            return {"online": True, "models": models}
+    except Exception as e:
+        return {"online": False, "models": ["auto", "creative", "chat-large", "chat-small"], "error": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# Series, Books, Chapters & Knowledge Base
+# ---------------------------------------------------------------------------
+@app.get("/api/series")
+def list_series():
+    result = []
+    if not BOOKS_DIR.exists():
+        return {"series": result}
+    for s_dir in sorted(BOOKS_DIR.iterdir()):
+        if not s_dir.is_dir():
+            continue
+        bible_file = s_dir / "series-bible.md"
+        meta, _ = parse_frontmatter(bible_file.read_text(encoding="utf-8", errors="ignore")) if bible_file.exists() else ({}, "")
+        books = []
+        for b_dir in sorted(s_dir.iterdir()):
+            if not b_dir.is_dir() or b_dir.name == "kb":
+                continue
+            outline_file = b_dir / "outline.md"
+            if not outline_file.exists():
+                continue
+            b_meta, _ = parse_frontmatter(outline_file.read_text(encoding="utf-8", errors="ignore"))
+            ch_dir = b_dir / "chapters"
+            chapters = []
+            total_words = 0
+            if ch_dir.exists():
+                for ch in sorted(ch_dir.glob("*.md")):
+                    c_meta, c_body = parse_frontmatter(ch.read_text(encoding="utf-8", errors="ignore"))
+                    wc = word_count(c_body)
+                    total_words += wc
+                    chapters.append({
+                        "file": ch.name,
+                        "chapter_number": c_meta.get("chapter_number", len(chapters) + 1),
+                        "title": c_meta.get("title", ch.stem),
+                        "pov": c_meta.get("pov", ""),
+                        "tone": c_meta.get("tone", ""),
+                        "heat_level": c_meta.get("heat_level", 0),
+                        "status": c_meta.get("status", "draft"),
+                        "published": bool(c_meta.get("published", False)),
+                        "word_count": wc,
+                    })
+            books.append({
+                "book_id": b_dir.name,
+                "book_number": b_meta.get("book_number", 1),
+                "title": b_meta.get("title", b_dir.name),
+                "target_words": b_meta.get("target_words", 85000),
+                "total_words": total_words,
+                "status": b_meta.get("status", "draft"),
+                "published": bool(b_meta.get("published", False)),
+                "adult_content": bool(b_meta.get("adult_content", True)),
+                "blurb": b_meta.get("blurb", ""),
+                "chapters": chapters,
+            })
+        kb_files = []
+        kb_dir = s_dir / "kb"
+        if kb_dir.exists():
+            for f in sorted(kb_dir.rglob("*.md")):
+                kb_files.append(f.relative_to(kb_dir).as_posix())
+        result.append({
+            "series_id": s_dir.name,
+            "title": meta.get("title", s_dir.name),
+            "genre": meta.get("genre", ""),
+            "setting": meta.get("setting", ""),
+            "books": books,
+            "kb_files": kb_files,
+        })
+    return {"series": result}
+
+
+@app.get("/api/files")
+def read_workspace_file(path: str):
+    try:
+        target = safe_subpath(BOOKS_DIR, path)
+    except ValueError:
+        raise HTTPException(400, "Invalid path")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "File not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+    return {
+        "path": path,
+        "meta": meta,
+        "body": body,
+        "raw": raw,
+        "lint": lint_prose(body),
+    }
+
+
+class SaveFileReq(BaseModel):
+    path: str
+    meta: Optional[Dict[str, Any]] = None
+    body: Optional[str] = None
+    raw: Optional[str] = None
+
+
+@app.post("/api/files")
+def save_workspace_file(req: SaveFileReq):
+    try:
+        target = safe_subpath(BOOKS_DIR, req.path)
+    except ValueError:
+        raise HTTPException(400, "Invalid path")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if req.raw is not None:
+        content = req.raw
+    else:
+        content = dump_frontmatter(req.meta or {}, req.body or "")
+    target.write_text(content, encoding="utf-8")
+    _, body = parse_frontmatter(content)
+    return {"saved": True, "path": req.path, "lint": lint_prose(body)}
+
+
+class CreateChapterReq(BaseModel):
+    series_id: str
+    book_id: str
+    chapter_number: int
+    title: str
+    pov: str = "Gemma Lewis"
+    tone: str = "Domestic Dark Comedy / Suburban Noir"
+    heat_level: int = 1
+
+
+@app.post("/api/chapters")
+def create_chapter(req: CreateChapterReq):
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.title.lower()).strip("-")
+    filename = f"{req.chapter_number:02d}-{slug or 'chapter'}.md"
+    rel = f"{req.series_id}/{req.book_id}/chapters/{filename}"
+    target = safe_subpath(BOOKS_DIR, rel)
+    if target.exists():
+        raise HTTPException(409, "Chapter already exists")
+    meta = {
+        "chapter_number": req.chapter_number,
+        "title": req.title,
+        "pov": req.pov,
+        "tone": req.tone,
+        "heat_level": req.heat_level,
+        "status": "draft",
+        "published": False,
+        "active_secrets": [],
+    }
+    body = f"# Chapter {req.chapter_number}: {req.title}\n\n"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    return {"created": True, "path": rel}
+
+
+# ---------------------------------------------------------------------------
+# Skills Discovery & Custom Skill Editing
+# ---------------------------------------------------------------------------
+@app.get("/api/skills")
+def get_skills():
+    return {"skills": discover_skills()}
+
+
+class SaveSkillReq(BaseModel):
+    name: str
+    description: str
+    body: str
+
+
+@app.post("/api/skills/custom")
+def save_custom_skill(req: SaveSkillReq):
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.name.lower()).strip("-")
+    if not slug or slug == "vendor":
+        raise HTTPException(400, "Invalid skill name")
+    target = SKILLS_DIR / slug / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    content = dump_frontmatter({"name": slug, "description": req.description}, req.body)
+    target.write_text(content, encoding="utf-8")
+    return {"saved": True, "id": f"{slug}/SKILL.md"}
+
+
+# ---------------------------------------------------------------------------
+# AI Authoring, Polish & Continuity Audit (via LiteLLM)
+# ---------------------------------------------------------------------------
+class AIGenerateReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    mode: str = "draft"  # draft | polish | continuity | brainstorm
+    instruction: str
+    current_text: str = ""
+    heat_level: int = 1
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+    include_kb: bool = True
+    include_research: bool = True
+    research_query: Optional[str] = None
+
+
+def _load_series_context(series_id: str) -> str:
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    chunks = []
+    for rel in [
+        "series-bible.md",
+        "kb/style/voice-guide.md",
+        "kb/characters/cast.md",
+        "kb/locations/locations.md",
+        "kb/secrets/matrix.md",
+    ]:
+        p = s_dir / rel
+        if p.exists():
+            txt = p.read_text(encoding="utf-8", errors="ignore")[:3000]
+            chunks.append(f"### {rel}\n{txt}")
+    return "\n\n".join(chunks)
+
+
+async def _embed_query(text: str) -> Optional[List[float]]:
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                f"{LITELLM_BASE_URL}/embeddings",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={"model": "embed", "input": text[:1500]},
+            )
+            r.raise_for_status()
+            return r.json()["data"][0]["embedding"]
+    except Exception:
+        return None
+
+
+async def _search_research_chunks(series_id: str, query: str, limit: int = 4) -> List[Dict[str, Any]]:
+    if not query.strip():
+        return []
+    emb = await _embed_query(query)
+    results = []
+    try:
+        with get_conn() as conn:
+            if emb is not None:
+                rows = conn.execute(
+                    """
+                    SELECT rc.content, mi.title, mi.media_type, mi.source_path,
+                           1 - (rc.embedding <=> %s::vector) AS score
+                    FROM research_chunks rc
+                    JOIN media_items mi ON mi.id = rc.media_item_id
+                    WHERE rc.series_id = %s AND rc.embedding IS NOT NULL
+                    ORDER BY rc.embedding <=> %s::vector
+                    LIMIT %s
+                    """,
+                    (emb, series_id, emb, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT rc.content, mi.title, mi.media_type, mi.source_path,
+                           ts_rank(to_tsvector('english', rc.content), plainto_tsquery('english', %s)) AS score
+                    FROM research_chunks rc
+                    JOIN media_items mi ON mi.id = rc.media_item_id
+                    WHERE rc.series_id = %s
+                      AND to_tsvector('english', rc.content) @@ plainto_tsquery('english', %s)
+                    ORDER BY score DESC
+                    LIMIT %s
+                    """,
+                    (query, series_id, query, limit),
+                ).fetchall()
+            for row in rows:
+                results.append({
+                    "content": row[0],
+                    "title": row[1],
+                    "media_type": row[2],
+                    "source_path": row[3],
+                    "score": float(row[4] or 0.0),
+                })
+    except Exception as e:
+        print(f"[inkforge] RAG search warning: {e}")
+    return results
+
+
+@app.post("/api/ai/run")
+async def run_ai(req: AIGenerateReq):
+    # Smart model selection based on heat_level and mode
+    selected_model = req.model
+    if not selected_model or selected_model == "smart":
+        if req.heat_level >= 3 or req.mode == "draft":
+            selected_model = "creative"
+        else:
+            selected_model = "chat-large"
+
+    # Load selected skills
+    all_skills = {s["id"]: s for s in discover_skills()}
+    skill_blocks = []
+    for sid in req.skill_ids:
+        if sid in all_skills:
+            skill_blocks.append(f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:3500]}")
+
+    system_parts = [
+        "You are InkForge, a master British fiction co-author and developmental editor.",
+        f"Current Mode: {req.mode.upper()}. Scene Heat Level: {req.heat_level}/5.",
+        "Follow British English conventions and avoid repetitive AI clichés.",
+    ]
+    if skill_blocks:
+        system_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
+    if req.include_kb:
+        system_parts.append("=== SERIES BIBLE & KNOWLEDGE BASE ===\n" + _load_series_context(req.series_id))
+
+    research_hits = []
+    if req.include_research:
+        q = req.research_query or req.instruction
+        research_hits = await _search_research_chunks(req.series_id, q, limit=4)
+        if research_hits:
+            r_text = "\n\n".join(f"[{h['title']} ({h['media_type']})]\n{h['content']}" for h in research_hits)
+            system_parts.append("=== RELEVANT RESEARCH EXCERPTS (/srv/media) ===\n" + r_text)
+
+    user_msg = f"Instruction:\n{req.instruction}\n"
+    if req.current_text.strip():
+        user_msg += f"\nCurrent Chapter / Draft Text:\n{req.current_text[-8000:]}"
+
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": "\n\n".join(system_parts)},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "temperature": 0.85 if req.mode == "draft" else 0.4,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            output = data["choices"][0]["message"]["content"]
+            return {
+                "model_used": data.get("model", selected_model),
+                "output": output,
+                "lint": lint_prose(output),
+                "research_used": [{"title": h["title"], "media_type": h["media_type"]} for h in research_hits],
+            }
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM request failed ({selected_model}): {e}")
+
+
+# ---------------------------------------------------------------------------
+# /srv/media Browser, Ingestion Queue & RAG Search
+# ---------------------------------------------------------------------------
+SUPPORTED_TEXT = {".epub", ".pdf", ".txt", ".md"}
+SUPPORTED_AUDIO = {".mp3", ".m4b", ".m4a", ".wav", ".flac", ".ogg"}
+SUPPORTED_VIDEO = {".mp4", ".mkv", ".webm", ".avi", ".mov"}
+
+
+def _classify_media(path: Path) -> Optional[str]:
+    ext = path.suffix.lower()
+    if ext in SUPPORTED_TEXT:
+        return "book"
+    if ext in SUPPORTED_AUDIO:
+        return "audiobook"
+    if ext in SUPPORTED_VIDEO:
+        return "video"
+    return None
+
+
+@app.get("/api/media/browse")
+def browse_media(path: str = "", q: str = ""):
+    if not MEDIA_DIR.exists():
+        return {"path": path, "entries": [], "error": "/srv/media not mounted"}
+    try:
+        target = safe_subpath(MEDIA_DIR, path)
+    except ValueError:
+        raise HTTPException(400, "Invalid media path")
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(404, "Directory not found")
+
+    entries = []
+    q_low = q.lower().strip()
+    for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        if item.name.startswith("."):
+            continue
+        if q_low and q_low not in item.name.lower():
+            continue
+        rel = item.relative_to(MEDIA_DIR).as_posix()
+        if item.is_dir():
+            entries.append({"name": item.name, "path": rel, "is_dir": True, "media_type": "dir"})
+        else:
+            mtype = _classify_media(item)
+            if mtype:
+                try:
+                    size_mb = round(item.stat().st_size / (1024 * 1024), 2)
+                except OSError:
+                    size_mb = 0
+                entries.append({
+                    "name": item.name,
+                    "path": rel,
+                    "is_dir": False,
+                    "media_type": mtype,
+                    "size_mb": size_mb,
+                })
+        if len(entries) >= 250:
+            break
+    return {"path": path, "entries": entries}
+
+
+class IngestMediaReq(BaseModel):
+    source_path: str
+    series_id: str = "suburban-secrets"
+
+
+@app.post("/api/media/ingest")
+def enqueue_media(req: IngestMediaReq):
+    try:
+        target = safe_subpath(MEDIA_DIR, req.source_path)
+    except ValueError:
+        raise HTTPException(400, "Invalid path")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "File not found")
+    mtype = _classify_media(target)
+    if not mtype:
+        raise HTTPException(400, "Unsupported media format")
+
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO media_items (series_id, source_path, media_type, title, status)
+            VALUES (%s, %s, %s, %s, 'queued')
+            ON CONFLICT (source_path) DO UPDATE
+            SET status = 'queued', error_message = NULL, updated_at = NOW()
+            RETURNING id
+            """,
+            (req.series_id, req.source_path, mtype, target.stem),
+        ).fetchone()
+        item_id = row[0]
+
+    r = get_redis()
+    r.rpush("inkforge:media_jobs", json.dumps({"media_item_id": item_id}))
+    return {"queued": True, "media_item_id": item_id, "media_type": mtype}
+
+
+@app.get("/api/media/items")
+def list_media_items(series_id: str = "suburban-secrets"):
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, source_path, media_type, title, status, error_message,
+                   transcript_preview, chunk_count, duration_seconds, updated_at
+            FROM media_items
+            WHERE series_id = %s
+            ORDER BY updated_at DESC
+            LIMIT 100
+            """,
+            (series_id,),
+        ).fetchall()
+    return {
+        "items": [
+            {
+                "id": r[0],
+                "source_path": r[1],
+                "media_type": r[2],
+                "title": r[3],
+                "status": r[4],
+                "error_message": r[5],
+                "transcript_preview": r[6],
+                "chunk_count": r[7],
+                "duration_seconds": r[8],
+                "updated_at": r[9].isoformat() if r[9] else None,
+            }
+            for r in rows
+        ]
+    }
+
+
+@app.get("/api/research/search")
+async def search_research(q: str, series_id: str = "suburban-secrets"):
+    hits = await _search_research_chunks(series_id, q, limit=8)
+    return {"query": q, "hits": hits}
+
+
+# ---------------------------------------------------------------------------
+# Public Publishing & Private GitHub Sync
+# ---------------------------------------------------------------------------
+@app.post("/api/publish/rebuild")
+def publish_rebuild():
+    catalog = rebuild_published_snapshot()
+    return {"published": True, "catalog": catalog, "public_url": PUBLIC_BASE_URL}
+
+
+def _run_git(args: List[str]) -> str:
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = GIT_AUTHOR_NAME
+    env["GIT_AUTHOR_EMAIL"] = GIT_AUTHOR_EMAIL
+    env["GIT_COMMITTER_NAME"] = GIT_AUTHOR_NAME
+    env["GIT_COMMITTER_EMAIL"] = GIT_AUTHOR_EMAIL
+    proc = subprocess.run(
+        ["git", "-C", str(WORKSPACE_DIR)] + args,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    return proc.stdout.strip()
+
+
+@app.get("/api/git/status")
+def git_status():
+    try:
+        status = _run_git(["status", "--short"])
+        log = _run_git(["log", "-n", "8", "--oneline"])
+        return {"ok": True, "status": status, "log": log, "repo": GITHUB_REPO}
+    except Exception as e:
+        return {"ok": False, "error": str(e), "repo": GITHUB_REPO}
+
+
+class GitPushReq(BaseModel):
+    message: str = "InkForge studio update"
+
+
+@app.post("/api/git/sync")
+def git_sync(req: GitPushReq):
+    try:
+        _run_git(["add", "books/", ".agents/", "published/catalog.json", "published/books/"])
+        status = _run_git(["status", "--porcelain"])
+        committed = False
+        if status.strip():
+            _run_git(["commit", "-m", req.message])
+            committed = True
+        pushed = False
+        if GITHUB_TOKEN:
+            remote_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{GITHUB_REPO}.git"
+            _run_git(["push", remote_url, "HEAD:main"])
+            pushed = True
+        return {"ok": True, "committed": committed, "pushed": pushed}
+    except Exception as e:
+        raise HTTPException(500, f"Git sync failed: {e}")
