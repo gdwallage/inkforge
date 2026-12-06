@@ -174,7 +174,29 @@ body {
 }
 .hub-grid {
   display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
-  padding: 20px; max-width: 820px; width: 100%; margin: 0 auto;
+  padding: 20px; max-width: 860px; width: 100%; margin: 0 auto;
+}
+.stage-card {
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 14px; padding: 16px 18px;
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+}
+.stage-card:hover { border-color: var(--accent); background: var(--surface-2); }
+.stage-num {
+  width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+  background: var(--accent-soft); color: var(--accent);
+  display: flex; align-items: center; justify-content: center;
+  font-weight: 700; font-size: 0.92rem;
+}
+.stage-list {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 18px 20px 32px; max-width: 820px; width: 100%; margin: 0 auto;
+}
+.sub-nav-bar {
+  display: flex; gap: 6px; padding: 10px 18px;
+  background: var(--rail); border-bottom: 1px solid var(--border);
+  overflow-x: auto; flex-shrink: 0;
 }
 .hub-card {
   background: var(--surface); border: 1px solid var(--border-strong);

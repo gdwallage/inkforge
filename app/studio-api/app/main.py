@@ -350,6 +350,126 @@ def save_custom_skill(req: SaveSkillReq):
 
 
 # ---------------------------------------------------------------------------
+# Top-Level Workflow Stage Skill Plan (Stages 0 -> 7)
+# ---------------------------------------------------------------------------
+def _default_stage_skills() -> Dict[str, List[str]]:
+    skills = discover_skills()
+    def match(keywords: List[str], limit: int = 5) -> List[str]:
+        out = []
+        for s in skills:
+            hay = f"{s['id']} {s['name']} {s['source']}".lower()
+            if any(k in hay for k in keywords):
+                out.append(s["id"])
+            if len(out) >= limit:
+                break
+        return out
+
+    return {
+        "stage_1_idea": match(["story-init", "uk-midlands", "plan-novel", "premise", "concept"], 4),
+        "stage_2_world": match(["crime-vice", "intimacy-erotica", "uk-midlands", "world", "character"], 5),
+        "stage_3_plan": match(["plan-novel", "plot", "outline", "beat", "story-skills"], 5),
+        "stage_4_author": match(["write-chapter", "scene-craft", "intimacy-erotica", "crime-vice", "uk-midlands"], 5),
+        "stage_5_edit": match(["sepia", "humanizer", "sloptrim", "continuity", "line-edit", "editorial"], 6),
+        "stage_6_review": match(["reader", "critique", "editorial-review", "revise-chapter"], 4),
+    }
+
+
+def _workflow_plan_file(series_id: str) -> Path:
+    return safe_subpath(BOOKS_DIR, f"{series_id}/workflow-plan.json")
+
+
+@app.get("/api/workflow/plan")
+def get_workflow_plan(series_id: str = "suburban-secrets"):
+    p = _workflow_plan_file(series_id)
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    plan = {"series_id": series_id, "stage_skills": _default_stage_skills()}
+    return plan
+
+
+class SaveWorkflowPlanReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    stage_skills: Dict[str, List[str]]
+
+
+@app.post("/api/workflow/plan")
+def save_workflow_plan(req: SaveWorkflowPlanReq):
+    p = _workflow_plan_file(req.series_id)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"series_id": req.series_id, "stage_skills": req.stage_skills}
+    p.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return {"saved": True, **payload}
+
+
+class ReaderReviewReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    persona: str = "Crime Thriller & Suburban Noir Reader"
+    focus: str = "Evaluate pacing, hooks, dialogue authenticity (West Midlands UK), character believability, tension, and any plot/continuity friction."
+    skill_ids: List[str] = []
+    model: Optional[str] = None
+
+
+@app.post("/api/ai/reader-review")
+async def run_reader_review(req: ReaderReviewReq):
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+    selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+    all_skills = {s["id"]: s for s in discover_skills()}
+    skill_blocks = [
+        f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
+        for sid in req.skill_ids if sid in all_skills
+    ]
+    sys_parts = [
+        f"You are simulating an attentive beta reader with persona: {req.persona}.",
+        "Give candid, actionable, structured feedback: (1) What hooked you, (2) Where tension dipped or felt artificial/AI-written, (3) Character & UK voice authenticity, (4) Specific line/scene suggestions, (5) Overall score /10.",
+    ]
+    if skill_blocks:
+        sys_parts.append("=== ACTIVE REVIEW SKILLS ===\n" + "\n\n".join(skill_blocks))
+    sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id))
+
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": "\n\n".join(sys_parts)},
+                        {"role": "user", "content": f"Focus: {req.focus}\n\nChapter ({meta.get('title', target.stem)}):\n{body[:10000]}"},
+                    ],
+                    "temperature": 0.5,
+                },
+            )
+            resp.raise_for_status()
+            review_text = resp.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        raise HTTPException(502, f"Reader review failed: {e}")
+
+    # Save review to kb/reviews/
+    rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/reviews")
+    rev_dir.mkdir(parents=True, exist_ok=True)
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in f"{target.stem}-{req.persona}".lower()).strip("-")[:70]
+    out_file = rev_dir / f"{slug}.md"
+    out_file.write_text(
+        f"# Reader Review: {meta.get('title', target.stem)}\n*Persona: {req.persona}*\n\n{review_text}\n",
+        encoding="utf-8",
+    )
+    return {
+        "review": review_text,
+        "saved_path": out_file.relative_to(BOOKS_DIR).as_posix(),
+        "lint": lint_prose(body),
+    }
+
+
+# ---------------------------------------------------------------------------
 # AI Authoring, Polish & Continuity Audit (via LiteLLM)
 # ---------------------------------------------------------------------------
 class AIGenerateReq(BaseModel):

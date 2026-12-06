@@ -1,8 +1,10 @@
 let allSeriesData = [];
 let currentSeriesId = "suburban-secrets";
 let currentBookId = ""; // "" = All Books in Series, or specific book_id
-let currentActiveView = "characters";
+let currentActiveView = "pipeline";
 let currentFilePath = null;
+let workflowStageSkills = {};
+let editingStageKey = null; // When Skills modal is configuring a specific workflow stage
 let currentMeta = {};
 let currentMediaPath = "";
 let lastAIOutput = "";
@@ -54,29 +56,58 @@ function mobileShowDetail() { if (isMobile()) document.body.classList.add("mobil
 function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
 const VIEW_TITLES = {
-  characters: "Characters",
-  locations: "Locations",
-  relationships: "Relationships",
-  plotlines: "Plotlines",
-  research: "External Research",
-  authoring: "AI Authoring",
-  publish: "Publish & GitHub",
+  pipeline: "Workflow Planner",
+  idea: "1 · Idea & Concept",
+  world: "2 · World & Collateral",
+  characters: "2A · Characters",
+  locations: "2B · Locations",
+  relationships: "2C · Relationships",
+  plotlines: "3 · Plot & Beats",
+  authoring: "4 · Detail Authoring",
+  editorial: "5 · Editorial & Polish",
+  review: "6 · Reader Review",
+  publish: "7 · Publish & GitHub",
+  research: "0 · Research & Setup",
 };
+
+const WORKFLOW_STAGES = [
+  { num: "0", view: "research", skillKey: null, title: "Setup & External Research", desc: "Ingest & sync /srv/media books, audiobooks & adult movies, Whisper transcripts, pgvector embeddings & Substack." },
+  { num: "1", view: "idea", skillKey: "stage_1_idea", title: "Idea & Series Concept", desc: "Series Bible, premise, themes, UK voice & style guide." },
+  { num: "2", view: "world", skillKey: "stage_2_world", title: "World & Collateral", desc: "Characters, Nested Locations (places inside places) & Relationships/History." },
+  { num: "3", view: "plotlines", skillKey: "stage_3_plan", title: "Plot & Architecture", desc: "Cross-cutting Plotlines & Threads spanning Books vertically and World horizontally." },
+  { num: "4", view: "authoring", skillKey: "stage_4_author", title: "Detail Authoring", desc: "Draft chapters with POV, Heat Level (0–5) smart routing, full collateral & Research RAG." },
+  { num: "5", view: "editorial", skillKey: "stage_5_edit", title: "Editorial & Continuity", desc: "De-AI polish (sepia / humanizer / sloptrim), UK voice checks & continuity audits." },
+  { num: "6", view: "review", skillKey: "stage_6_review", title: "Reader Review", desc: "Simulated beta reader critiques by persona, saved directly into kb/reviews/." },
+  { num: "7", view: "publish", skillKey: null, title: "Publish & Archive", desc: "Public Reader (books.wallage.org.uk + EPUB + RSS), Substack Formatter & Private GitHub sync." },
+];
 
 function goView(v) {
   currentActiveView = v;
-  document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v));
-  document.querySelectorAll(".bnav-btn").forEach(b => b.classList.toggle("active", b.dataset.bnav === v));
+  document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v || (["characters","locations","relationships"].includes(v) && b.dataset.view === "world")));
+  document.querySelectorAll(".bnav-btn").forEach(b => b.classList.toggle("active", b.dataset.bnav === v || (["characters","locations","relationships"].includes(v) && b.dataset.bnav === "world") || (v === "review" && b.dataset.bnav === "editorial")));
   document.querySelectorAll(".view").forEach(vw => vw.classList.remove("active"));
   const target = document.getElementById("view-" + v);
   if (target) target.classList.add("active");
   document.getElementById("mobileSectionTitle").textContent = VIEW_TITLES[v] || v;
   mobileBackToList();
   toggleMobileRail(false);
+
+  // Auto-activate this stage's planned skills when entering a workflow stage
+  const st = WORKFLOW_STAGES.find(s => s.view === v) || (["characters","locations","relationships"].includes(v) ? { skillKey: "stage_2_world" } : null);
+  if (st && st.skillKey && workflowStageSkills[st.skillKey]) {
+    selectedSkillIds = new Set(workflowStageSkills[st.skillKey]);
+    const badge = document.getElementById("selectedSkillCount");
+    if (badge) badge.textContent = selectedSkillIds.size;
+  }
+
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
+  if (v === "pipeline") renderPipelineView();
+  if (v === "idea") loadIdeaDoc("bible");
   if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
   if (v === "research") { openResearchPage("hub"); }
   if (v === "authoring") loadSeries();
+  if (v === "editorial") loadEditorialChapters();
+  if (v === "review") loadReviewChapters();
   if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
 }
 
@@ -102,8 +133,41 @@ async function init() {
 
   await loadSkills();
   await refreshSeriesCatalog();
+  await loadWorkflowPlan();
+  renderPipelineView();
   await loadEntities("characters");
   await loadEntities("locations");
+}
+
+async function loadWorkflowPlan() {
+  try {
+    const data = await api(`/api/workflow/plan?series_id=${encodeURIComponent(currentSeriesId)}`);
+    workflowStageSkills = data.stage_skills || {};
+  } catch {
+    workflowStageSkills = {};
+  }
+}
+
+function renderPipelineView() {
+  const wrap = document.getElementById("pipelineStageList");
+  if (!wrap) return;
+  wrap.innerHTML = WORKFLOW_STAGES.map(st => {
+    const skCount = st.skillKey ? (workflowStageSkills[st.skillKey] || []).length : 0;
+    const skBtn = st.skillKey
+      ? `<button class="btn sm" onclick="event.stopPropagation();openSkillsModal('${st.skillKey}')">🧩 ${skCount} skills</button>`
+      : `<span class="pill">Setup / Release</span>`;
+    return `<div class="stage-card" onclick="goView('${st.view}')">
+      <div class="stage-num">${st.num}</div>
+      <div class="item-main">
+        <div class="item-title">${esc(st.title)}</div>
+        <div class="item-sub" style="white-space:normal;">${esc(st.desc)}</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        ${skBtn}
+        <span class="item-chev">›</span>
+      </div>
+    </div>`;
+  }).join("");
 }
 
 function getActiveSeriesObj() {
@@ -144,6 +208,7 @@ async function onSeriesChange(newSeriesId) {
   activeEntityId.relationships = null;
   activeEntityId.plotlines = null;
   await refreshSeriesCatalog();
+  await loadWorkflowPlan();
   await reloadActiveView();
   toast("Switched series");
 }
@@ -154,10 +219,16 @@ async function onBookChange(newBookId) {
 }
 
 async function reloadActiveView() {
-  if (["characters", "locations", "relationships", "plotlines"].includes(currentActiveView)) {
+  if (currentActiveView === "pipeline") renderPipelineView();
+  else if (currentActiveView === "idea") loadIdeaDoc(currentIdeaDocType);
+  else if (["characters", "locations", "relationships", "plotlines"].includes(currentActiveView)) {
     await loadEntities(currentActiveView);
   } else if (currentActiveView === "authoring") {
     await loadSeries();
+  } else if (currentActiveView === "editorial") {
+    await loadEditorialChapters();
+  } else if (currentActiveView === "review") {
+    await loadReviewChapters();
   } else if (currentActiveView === "research") {
     loadMediaItems(); loadSubstackFeeds();
   } else if (currentActiveView === "publish") {
@@ -554,13 +625,29 @@ async function loadSkills() {
   document.getElementById("selectedSkillCount").textContent = selectedSkillIds.size;
 }
 
-function openSkillsModal() {
+function openSkillsModal(stageKey = null) {
+  editingStageKey = stageKey;
+  if (stageKey && workflowStageSkills[stageKey]) {
+    selectedSkillIds = new Set(workflowStageSkills[stageKey]);
+  }
   document.getElementById("skillsModal").classList.add("open");
   renderSkillsModal();
 }
-function closeSkillsModal() {
+async function closeSkillsModal() {
   document.getElementById("skillsModal").classList.remove("open");
   document.getElementById("selectedSkillCount").textContent = selectedSkillIds.size;
+  if (editingStageKey) {
+    workflowStageSkills[editingStageKey] = Array.from(selectedSkillIds);
+    try {
+      await api("/api/workflow/plan", {
+        method: "POST",
+        body: JSON.stringify({ series_id: currentSeriesId, stage_skills: workflowStageSkills }),
+      });
+      toast("Saved stage skill plan!");
+      if (currentActiveView === "pipeline") renderPipelineView();
+    } catch {}
+    editingStageKey = null;
+  }
 }
 function toggleCustomSkillForm() {
   const f = document.getElementById("customSkillForm");
@@ -1068,6 +1155,157 @@ async function copySubstackMd() {
   if (!lastSubstackExport) return;
   await navigator.clipboard.writeText(`# ${lastSubstackExport.title}\n\n${lastSubstackExport.markdown}`);
   toast("Copied Markdown to clipboard");
+}
+
+// ---------------------------------------------------------------------------
+// Stage 1 (Idea), Stage 5 (Editorial) & Stage 6 (Reader Review)
+// ---------------------------------------------------------------------------
+let currentIdeaDocType = "bible";
+let lastEditorialOutput = "";
+
+async function loadIdeaDoc(docType) {
+  currentIdeaDocType = docType;
+  document.getElementById("idea-tab-bible")?.classList.toggle("active", docType === "bible");
+  document.getElementById("idea-tab-voice")?.classList.toggle("active", docType === "voice");
+  const rel = docType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
+  try {
+    const d = await api("/api/files?path=" + encodeURIComponent(rel));
+    document.getElementById("ideaEditor").value = d.raw || "";
+  } catch {
+    document.getElementById("ideaEditor").value = "";
+  }
+}
+
+async function saveIdeaDoc() {
+  const rel = currentIdeaDocType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
+  await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: document.getElementById("ideaEditor").value }) });
+  toast("Saved " + (currentIdeaDocType === "bible" ? "Series Bible" : "Voice Guide"));
+}
+
+async function runIdeaAI() {
+  const btn = document.getElementById("ideaAiBtn");
+  btn.disabled = true; btn.textContent = "Thinking...";
+  try {
+    const res = await api("/api/ai/run", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        mode: "brainstorm",
+        instruction: document.getElementById("ideaAiPrompt").value,
+        current_text: document.getElementById("ideaEditor").value,
+        skill_ids: workflowStageSkills.stage_1_idea || Array.from(selectedSkillIds),
+        include_kb: true,
+        include_research: true,
+      }),
+    });
+    const ed = document.getElementById("ideaEditor");
+    ed.value = (ed.value.trimEnd() + "\n\n" + res.output).trimStart();
+    toast("AI concept notes added — tap Save");
+  } catch (e) {
+    toast("AI error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Elaborate";
+  }
+}
+
+async function _populateChapterSelect(selectId) {
+  await refreshSeriesCatalog();
+  const s = getActiveSeriesObj();
+  const sel = document.getElementById(selectId);
+  if (!sel || !s) return;
+  const books = currentBookId ? s.books.filter(b => b.book_id === currentBookId) : s.books;
+  const opts = [];
+  for (const b of books) {
+    for (const ch of b.chapters) {
+      opts.push(`<option value="${s.series_id}/${b.book_id}/chapters/${ch.file}">Bk ${b.book_number} · Ch ${ch.chapter_number}: ${esc(ch.title)}</option>`);
+    }
+  }
+  sel.innerHTML = opts.join("") || `<option value="">No chapters yet</option>`;
+}
+
+async function loadEditorialChapters() {
+  await _populateChapterSelect("editChapterSelect");
+  loadEditorialChapter();
+}
+
+async function loadEditorialChapter() {
+  const path = document.getElementById("editChapterSelect")?.value;
+  if (!path) return;
+  const d = await api("/api/files?path=" + encodeURIComponent(path));
+  const l = d.lint || { word_count: 0, quality_score: 100, finding_count: 0, findings: [] };
+  document.getElementById("editLintScore").textContent =
+    `${d.meta?.title || path} — ${l.word_count} words · Slop/UK-Voice Score: ${l.quality_score}/100 (${l.finding_count} flags)`;
+  document.getElementById("editLintNotes").textContent =
+    l.findings.length ? l.findings.slice(0, 6).map(f => `${f.match} (${f.note})`).join(" · ") : "Clean prose — no slop or US-voice flags detected.";
+}
+
+async function runEditorialPass(mode) {
+  const path = document.getElementById("editChapterSelect")?.value;
+  if (!path) return toast("Select a chapter first");
+  const d = await api("/api/files?path=" + encodeURIComponent(path));
+  document.getElementById("editOutput").textContent = "Running editorial pass with Stage 5 skills...";
+  try {
+    const instruction = mode === "polish"
+      ? "Perform a thorough De-AI line-edit pass (sepia / humanizer / sloptrim). Strip repetitive AI phrasing, enforce sharp British West Midlands voice, tighten dialogue, and return the improved chapter prose."
+      : "Perform a rigorous continuity and secrets audit against the Series Bible, Characters, Nested Locations, Relationships, and Secrets Matrix. Flag any knowledge-asymmetry leaks, timeline contradictions, or character inconsistencies.";
+    const res = await api("/api/ai/run", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        mode,
+        instruction,
+        current_text: d.body || "",
+        skill_ids: workflowStageSkills.stage_5_edit || Array.from(selectedSkillIds),
+        include_kb: true,
+        include_research: false,
+      }),
+    });
+    lastEditorialOutput = res.output;
+    document.getElementById("editOutput").textContent = res.output;
+    toast("Editorial pass complete");
+  } catch (e) {
+    document.getElementById("editOutput").textContent = "Error: " + e.message;
+  }
+}
+
+async function applyEditorialOutput() {
+  const path = document.getElementById("editChapterSelect")?.value;
+  if (!path || !lastEditorialOutput) return toast("Run a polish pass first");
+  if (!confirm("Replace this chapter's body with the polished output?")) return;
+  const d = await api("/api/files?path=" + encodeURIComponent(path));
+  await api("/api/files", { method: "POST", body: JSON.stringify({ path, meta: d.meta, body: lastEditorialOutput }) });
+  toast("Applied polished draft to chapter!");
+  loadEditorialChapter();
+}
+
+async function loadReviewChapters() {
+  await _populateChapterSelect("reviewChapterSelect");
+}
+
+async function runReaderReview() {
+  const path = document.getElementById("reviewChapterSelect")?.value;
+  if (!path) return toast("Select a chapter first");
+  const btn = document.getElementById("runReviewBtn");
+  btn.disabled = true; btn.textContent = "Reviewing...";
+  document.getElementById("reviewOutput").textContent = "Simulating reader review with Stage 6 skills...";
+  try {
+    const res = await api("/api/ai/reader-review", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        chapter_path: path,
+        persona: document.getElementById("reviewPersona").value,
+        focus: document.getElementById("reviewFocus").value,
+        skill_ids: workflowStageSkills.stage_6_review || Array.from(selectedSkillIds),
+      }),
+    });
+    document.getElementById("reviewOutput").textContent = `=== Saved to ${res.saved_path} ===\n\n${res.review}`;
+    toast("Reader review saved!");
+  } catch (e) {
+    document.getElementById("reviewOutput").textContent = "Error: " + e.message;
+  } finally {
+    btn.disabled = false; btn.textContent = "👁️ Run Simulated Reader Review";
+  }
 }
 
 function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }

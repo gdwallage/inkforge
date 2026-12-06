@@ -28,18 +28,18 @@
     </div>
 
     <nav class="rail-nav">
-      <div class="rail-section-label">Horizontal · World</div>
-      <button class="rail-btn active" data-view="characters">👤 Characters</button>
-      <button class="rail-btn" data-view="locations">📍 Locations</button>
-      <button class="rail-btn" data-view="relationships">🔗 Relationships</button>
-      <button class="rail-btn" data-view="research">📚 External Research</button>
+      <div class="rail-section-label">Book Workflow</div>
+      <button class="rail-btn active" data-view="pipeline">🗺️ Workflow Planner</button>
+      <button class="rail-btn" data-view="idea">1 · Idea & Concept</button>
+      <button class="rail-btn" data-view="world">2 · World & Collateral</button>
+      <button class="rail-btn" data-view="plotlines">3 · Plot & Beats</button>
+      <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
+      <button class="rail-btn" data-view="editorial">5 · Editorial & Polish</button>
+      <button class="rail-btn" data-view="review">6 · Reader Review</button>
+      <button class="rail-btn" data-view="publish">7 · Publish & GitHub</button>
 
-      <div class="rail-section-label">Cross-Cutting</div>
-      <button class="rail-btn" data-view="plotlines">🧵 Plotlines & Threads</button>
-
-      <div class="rail-section-label">Vertical · Writing</div>
-      <button class="rail-btn" data-view="authoring">✍️ AI Authoring</button>
-      <button class="rail-btn" data-view="publish">🚀 Publish & GitHub</button>
+      <div class="rail-section-label">Task 0 · Setup</div>
+      <button class="rail-btn" data-view="research">0 · Research & Setup</button>
     </nav>
 
     <div class="rail-footer">
@@ -68,8 +68,60 @@
       </div>
     </div>
 
-    <!-- 1. CHARACTERS -->
-    <section id="view-characters" class="view active">
+    <!-- TOP-LEVEL WORKFLOW PLANNER (STAGE 0 -> STAGE 7) -->
+    <section id="view-pipeline" class="view active" style="flex-direction:column;overflow-y:auto;">
+      <div class="stage-list" id="pipelineStageList"></div>
+    </section>
+
+    <!-- STAGE 1: IDEA & SERIES CONCEPT -->
+    <section id="view-idea" class="view" style="flex-direction:column;">
+      <div class="sub-nav-bar">
+        <button class="page-tab active" id="idea-tab-bible" onclick="loadIdeaDoc('bible')">📖 Series Bible & Premise</button>
+        <button class="page-tab" id="idea-tab-voice" onclick="loadIdeaDoc('voice')">🎭 Voice & Style Guide</button>
+        <button class="btn sm" style="margin-left:auto;" onclick="openSkillsModal('stage_1_idea')">🧩 Stage 1 Skills</button>
+        <button class="btn primary sm" onclick="saveIdeaDoc()">Save</button>
+      </div>
+      <div class="research-pane" style="max-width:860px;">
+        <textarea id="ideaEditor" class="big-editor" style="min-height:46vh;" placeholder="Define your series premise, core hook, themes, and tone..."></textarea>
+        <div class="ai-bar">
+          <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ Stage 1 AI Concept Planner</div>
+          <div class="ai-bar-row">
+            <input id="ideaAiPrompt" style="flex:1;" value="Sharpen the series hook, test thematic stakes across Books 1-3, and suggest 3 fresh tonal twists." />
+            <button id="ideaAiBtn" class="btn primary" onclick="runIdeaAI()">Elaborate</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STAGE 2: WORLD & COLLATERAL HUB (Descends into Characters, Nested Locations, Relationships) -->
+    <section id="view-world" class="view" style="flex-direction:column;overflow-y:auto;">
+      <div class="sub-nav-bar">
+        <button class="page-tab" onclick="goView('characters')">👤 Characters</button>
+        <button class="page-tab" onclick="goView('locations')">📍 Locations (Nested)</button>
+        <button class="page-tab" onclick="goView('relationships')">🔗 Relationships & History</button>
+        <button class="btn sm" style="margin-left:auto;" onclick="openSkillsModal('stage_2_world')">🧩 Stage 2 Skills</button>
+      </div>
+      <div class="hub-grid">
+        <div class="hub-card" onclick="goView('characters')">
+          <div class="hub-ico">👤</div>
+          <div class="hub-title">Characters</div>
+          <div class="hub-desc">Full-page collateral for Public Face, Secret Life, Voice, Arc & Backstory.</div>
+        </div>
+        <div class="hub-card" onclick="goView('locations')">
+          <div class="hub-ico">📍</div>
+          <div class="hub-title">Locations (Nested)</div>
+          <div class="hub-desc">Locations inside locations — Atmosphere, Secrets & Detailed Lore.</div>
+        </div>
+        <div class="hub-card" onclick="goView('relationships')">
+          <div class="hub-ico">🔗</div>
+          <div class="hub-title">Relationships & History</div>
+          <div class="hub-desc">Character pairs, Public Bond, Secret Dynamic, Power Balance & Shared History.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2A. CHARACTERS -->
+    <section id="view-characters" class="view">
       <div class="list-pane">
         <div class="list-header">
           <h2>Characters</h2>
@@ -350,7 +402,57 @@
       </aside>
     </section>
 
-    <!-- 7. PUBLISH, SUBSTACK & PRIVATE GITHUB -->
+    <!-- STAGE 5: EDITORIAL & CONTINUITY -->
+    <section id="view-editorial" class="view" style="flex-direction:column;">
+      <div class="sub-nav-bar">
+        <select id="editChapterSelect" style="flex:1;max-width:340px;" onchange="loadEditorialChapter()"></select>
+        <button class="btn sm" onclick="openSkillsModal('stage_5_edit')">🧩 Stage 5 Skills</button>
+      </div>
+      <div class="research-pane" style="max-width:860px;">
+        <div id="editLintBanner" class="card" style="padding:12px 14px;gap:4px;">
+          <strong id="editLintScore" style="font-size:0.9rem;">Select a chapter to inspect...</strong>
+          <div id="editLintNotes" style="font-size:0.8rem;color:var(--muted);"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="editDeAiBtn" class="btn primary" onclick="runEditorialPass('polish')">✨ De-AI & Line-Edit (sepia / humanizer)</button>
+          <button id="editContBtn" class="btn" onclick="runEditorialPass('continuity')">🧭 Continuity & Secrets Audit</button>
+          <button class="btn" onclick="applyEditorialOutput()">✅ Apply Polish to Chapter</button>
+        </div>
+        <div id="editOutput" class="transcript-box" style="min-height:42vh;">Editorial pass output will appear here.</div>
+      </div>
+    </section>
+
+    <!-- STAGE 6: READER REVIEW -->
+    <section id="view-review" class="view" style="flex-direction:column;">
+      <div class="sub-nav-bar">
+        <select id="reviewChapterSelect" style="flex:1;max-width:320px;"></select>
+        <button class="btn sm" onclick="openSkillsModal('stage_6_review')">🧩 Stage 6 Skills</button>
+      </div>
+      <div class="research-pane" style="max-width:860px;">
+        <div class="form-grid">
+          <div class="field">
+            <label>Simulated Reader Persona</label>
+            <select id="reviewPersona">
+              <option>Crime Thriller & Suburban Noir Fan</option>
+              <option>Dark Comedy & Character-Driven Fiction Reader</option>
+              <option>Adult / Dark Romance & Erotica Critic</option>
+              <option>UK West Midlands Authenticity Beta Reader</option>
+              <option>Commercial Fiction Commissioning Editor</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Review Focus</label>
+            <input id="reviewFocus" value="Evaluate pacing, hooks, dialogue authenticity, tension, and any AI-sounding prose." />
+          </div>
+        </div>
+        <div>
+          <button id="runReviewBtn" class="btn primary" onclick="runReaderReview()">👁️ Run Simulated Reader Review</button>
+        </div>
+        <div id="reviewOutput" class="transcript-box" style="min-height:42vh;">Reader critique will appear here and save automatically to kb/reviews/.</div>
+      </div>
+    </section>
+
+    <!-- STAGE 7: PUBLISH, SUBSTACK & PRIVATE GITHUB -->
     <section id="view-publish" class="view">
       <div class="two-col">
         <div class="card">
@@ -425,13 +527,13 @@
     </div>
   </div>
 
-  <!-- MOBILE BOTTOM TAB BAR -->
+  <!-- MOBILE BOTTOM TAB BAR (Workflow-First) -->
   <nav class="mobile-bottomnav">
-    <button class="bnav-btn active" data-bnav="characters" onclick="goView('characters')"><span class="ico">👤</span><span>Cast</span></button>
-    <button class="bnav-btn" data-bnav="locations" onclick="goView('locations')"><span class="ico">📍</span><span>Places</span></button>
-    <button class="bnav-btn" data-bnav="plotlines" onclick="goView('plotlines')"><span class="ico">🧵</span><span>Plots</span></button>
+    <button class="bnav-btn active" data-bnav="pipeline" onclick="goView('pipeline')"><span class="ico">🗺️</span><span>Flow</span></button>
+    <button class="bnav-btn" data-bnav="world" onclick="goView('world')"><span class="ico">🌍</span><span>World</span></button>
     <button class="bnav-btn" data-bnav="authoring" onclick="goView('authoring')"><span class="ico">✍️</span><span>Write</span></button>
-    <button class="bnav-btn" data-bnav="more" onclick="toggleMobileRail()"><span class="ico">☰</span><span>More</span></button>
+    <button class="bnav-btn" data-bnav="editorial" onclick="goView('editorial')"><span class="ico">🔍</span><span>Edit</span></button>
+    <button class="bnav-btn" data-bnav="research" onclick="goView('research')"><span class="ico">⚙️</span><span>Setup</span></button>
   </nav>
 
   <div id="toast" class="toast"></div>
