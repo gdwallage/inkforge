@@ -1383,6 +1383,31 @@ def _merge_or_create_entity(f: Path, new_meta: Dict[str, Any], new_body: str, ti
     return "enriched"
 
 
+async def _llm_json_array(client: httpx.AsyncClient, model: str, system_prompt: str, user_prompt: str) -> List[Dict[str, Any]]:
+    r = await client.post(
+        f"{LITELLM_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.5,
+        },
+    )
+    r.raise_for_status()
+    raw = r.json()["choices"][0]["message"]["content"].strip()
+    start, end = raw.find("["), raw.rfind("]")
+    if start == -1 or end == -1:
+        return []
+    try:
+        arr = json.loads(raw[start : end + 1])
+        return arr if isinstance(arr, list) else []
+    except Exception:
+        return []
+
+
 async def _run_augment_job(
     job_id: str,
     series_id: str,
@@ -1482,43 +1507,10 @@ async def _run_augment_job(
             job.update(status="done", progress="Done!", summary=f"Augmented Book outline ({target_book}) from {total_words:,} words.")
             return
 
-        # Full Ontology Deep-Merge Augmentation across Series Bible, Books, Characters, Nested Locations, Relationships & Plotlines
-        job["progress"] = f"Synthesizing full ontology augmentation with {effective_model}..."
+        # 6-Pass Deep Ontology Batch Processor (each layer gets its own dedicated LiteLLM call & writes immediately to disk!)
         s_dir = safe_subpath(BOOKS_DIR, series_id)
-        sys_prompt = (
-            "You are InkForge's master series ontologist. Read the existing series context AND the author's new design material, "
-            "then output a rich JSON object augmenting BOTH existing entries (using their exact existing names/ids) AND adding any new entries. "
-            "Return ONLY valid JSON (no markdown fences):\n"
-            "{\n"
-            '  "series_bible_addition": "New markdown notes/themes/arcs to append to series-bible.md",\n'
-            '  "books": [{"book_number": 1, "title": "...", "blurb": "...", "outline": "New Act I/II/III details"}],\n'
-            '  "characters": [{"name": "...", "age": "...", "role": "...", "public_face": "...", "secret_life": "...", "voice": "...", "arc": "...", "backstory": "..."}],\n'
-            '  "locations": [{"id": "slug", "name": "...", "parent_id": "" or "parent-slug", "location_type": "...", "atmosphere": "...", "secrets_here": "...", "notes": "..."}],\n'
-            '  "relationships": [{"character_a": "...", "character_b": "...", "public_bond": "...", "secret_dynamic": "...", "power_balance": "...", "history": "..."}],\n'
-            '  "plotlines": [{"title": "...", "scope": "...", "status": "active", "book_numbers": [1,2], "characters": "...", "locations": "...", "first_appears": "...", "payoff": "...", "notes": "..."}]\n'
-            "}\n\n=== EXISTING SERIES CONTEXT ===\n"
-            + _load_series_context(series_id)[:6000]
-        )
-        async with httpx.AsyncClient(timeout=240.0) as client:
-            resp = await client.post(
-                f"{LITELLM_BASE_URL}/chat/completions",
-                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-                json={
-                    "model": effective_model,
-                    "messages": [
-                        {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== NEW MATERIAL ({title}) ===\n{working_material[:16000]}"},
-                    ],
-                    "temperature": 0.6,
-                },
-            )
-            resp.raise_for_status()
-            raw_out = resp.json()["choices"][0]["message"]["content"].strip()
-
-        start, end = raw_out.find("{"), raw_out.rfind("}")
-        if start == -1 or end == -1:
-            raise RuntimeError(f"Model returned non-JSON output: {raw_out[:250]}")
-        plan = json.loads(raw_out[start : end + 1])
+        existing_ctx = _load_series_context(series_id)[:5000]
+        user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED DESIGN MATERIAL ({title}) ===\n{working_material[:16000]}"
 
         def slugify(s: str) -> str:
             out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
@@ -1526,88 +1518,157 @@ async def _run_augment_job(
                 out = out.replace("--", "-")
             return out or "item"
 
-        job["progress"] = "Merging augmented collateral into Story World..."
-        report = []
-
-        if plan.get("series_bible_addition"):
-            bp = s_dir / "series-bible.md"
-            bm, bb = parse_frontmatter(bp.read_text(encoding="utf-8", errors="ignore")) if bp.exists() else ({"series_id": series_id, "title": series_id}, "")
-            bp.write_text(dump_frontmatter(bm, bb.rstrip() + f"\n\n## Augmented ({title})\n" + str(plan["series_bible_addition"]).strip()), encoding="utf-8")
-            report.append("Series Bible: enriched")
-
-        # Map existing books by book_number
-        book_id_by_num: Dict[int, str] = {}
-        for d in sorted(s_dir.iterdir()):
-            if d.is_dir() and d.name != "kb" and (d / "outline.md").exists():
-                om, _ = parse_frontmatter((d / "outline.md").read_text(encoding="utf-8", errors="ignore"))
-                if om.get("book_number"):
-                    book_id_by_num[int(om["book_number"])] = d.name
-
-        b_new, b_enr = 0, 0
-        for idx, b in enumerate(plan.get("books") or [], start=1):
-            bnum = int(b.get("book_number") or idx)
-            btitle = str(b.get("title") or f"Book {bnum}").strip()
-            bid = book_id_by_num.get(bnum) or f"book-{bnum}-{slugify(btitle)[:45]}"
-            book_id_by_num[bnum] = bid
-            (s_dir / bid / "chapters").mkdir(parents=True, exist_ok=True)
-            meta = {"book_id": bid, "series_id": series_id, "book_number": bnum, "title": btitle, "target_words": 85000, "status": "draft", "published": False, "adult_content": True, "blurb": str(b.get("blurb") or "")}
-            st = _merge_or_create_entity(s_dir / bid / "outline.md", meta, str(b.get("outline") or ""), title)
-            if st == "created": b_new += 1
-            else: b_enr += 1
-        if b_new or b_enr:
-            report.append(f"Books: {b_new} created, {b_enr} enriched")
-
-        c_new, c_enr = 0, 0
-        for c in plan.get("characters") or []:
-            cid = slugify(c.get("name") or "character")
-            meta = {k: str(c.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
-            meta["id"] = cid
-            st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(c.get("backstory") or ""), title)
-            if st == "created": c_new += 1
-            else: c_enr += 1
-        if c_new or c_enr:
-            report.append(f"Characters: {c_new} created, {c_enr} enriched")
-
-        l_new, l_enr = 0, 0
-        for l in plan.get("locations") or []:
-            lid = slugify(l.get("id") or l.get("name") or "location")
-            meta = {"id": lid, "name": str(l.get("name") or lid), "parent_id": slugify(l["parent_id"]) if l.get("parent_id") else "", "location_type": str(l.get("location_type") or "Place"), "atmosphere": str(l.get("atmosphere") or ""), "secrets_here": str(l.get("secrets_here") or "")}
-            st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(l.get("notes") or ""), title)
-            if st == "created": l_new += 1
-            else: l_enr += 1
-        if l_new or l_enr:
-            report.append(f"Locations (Nested): {l_new} created, {l_enr} enriched")
-
-        r_new, r_enr = 0, 0
-        for r in plan.get("relationships") or []:
-            rid = slugify(f"{r.get('character_a','a')}-{r.get('character_b','b')}")
-            meta = {k: str(r.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
-            meta["id"] = rid
-            st = _merge_or_create_entity(s_dir / "kb/relationships" / f"{rid}.md", meta, str(r.get("history") or ""), title)
-            if st == "created": r_new += 1
-            else: r_enr += 1
-        if r_new or r_enr:
-            report.append(f"Relationships: {r_new} created, {r_enr} enriched")
-
-        p_new, p_enr = 0, 0
-        for p in plan.get("plotlines") or []:
-            pid = slugify(p.get("title") or "thread")
-            bnums = p.get("book_numbers") or []
-            b_ids = [book_id_by_num[int(n)] for n in bnums if str(n).isdigit() and int(n) in book_id_by_num]
-            meta = {"id": pid, "title": str(p.get("title") or pid), "scope": str(p.get("scope") or "Series"), "status": str(p.get("status") or "active"), "books": ", ".join(b_ids), "characters": str(p.get("characters") or ""), "locations": str(p.get("locations") or ""), "first_appears": str(p.get("first_appears") or ""), "payoff": str(p.get("payoff") or "")}
-            st = _merge_or_create_entity(s_dir / "kb/plotlines" / f"{pid}.md", meta, str(p.get("notes") or ""), title)
-            if st == "created": p_new += 1
-            else: p_enr += 1
-        if p_new or p_enr:
-            report.append(f"Plotlines: {p_new} created, {p_enr} enriched")
-
-        # Also save the raw uploaded material to kb/research/ for reference
+        # Save raw uploaded material to kb/research/ immediately
         raw_ref = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
         raw_ref.parent.mkdir(parents=True, exist_ok=True)
         raw_ref.write_text(f"# {title}\n\n{combined}\n", encoding="utf-8")
 
-        summary = f"Processed {total_words:,} words across the ontology:\n- " + "\n- ".join(report)
-        job.update(status="done", progress="Complete!", summary=summary, report=report)
+        report = [f"Archived raw input -> kb/research/{slug}.md ({total_words:,} words)"]
+
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            # PASS 1/6: Series Bible & Themes
+            job["progress"] = f"Pass 1/6: Augmenting Series Bible & Themes ({effective_model})..."
+            try:
+                r1 = await client.post(
+                    f"{LITELLM_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                    json={
+                        "model": effective_model,
+                        "messages": [
+                            {"role": "system", "content": "You are InkForge's series architect. Extract new overarching themes, tone rules, series-level twists, and world rules from the uploaded material as crisp Markdown ready to append to series-bible.md.\n\n" + existing_ctx},
+                            {"role": "user", "content": user_mat},
+                        ],
+                        "temperature": 0.5,
+                    },
+                )
+                r1.raise_for_status()
+                bible_add = r1.json()["choices"][0]["message"]["content"].strip()
+                if bible_add:
+                    bp = s_dir / "series-bible.md"
+                    bm, bb = parse_frontmatter(bp.read_text(encoding="utf-8", errors="ignore")) if bp.exists() else ({"series_id": series_id, "title": series_id}, "")
+                    bp.write_text(dump_frontmatter(bm, bb.rstrip() + f"\n\n## Augmented ({title})\n{bible_add}"), encoding="utf-8")
+                    report.append("Pass 1/6 · Series Bible: enriched")
+            except Exception as e:
+                report.append(f"Pass 1/6 · Series Bible: skipped ({e})")
+
+            # PASS 2/6: Characters
+            job["progress"] = f"Pass 2/6: Deep-augmenting Characters ({effective_model})..."
+            chars = await _llm_json_array(
+                client,
+                effective_model,
+                "Extract ALL new AND enriched existing characters from the uploaded material. Use exact existing character names when enriching existing cast. "
+                'Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]\n\n' + existing_ctx,
+                user_mat,
+            )
+            c_new, c_enr = 0, 0
+            for c in chars:
+                if not isinstance(c, dict) or not c.get("name"):
+                    continue
+                cid = slugify(c["name"])
+                meta = {k: str(c.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
+                meta["id"] = cid
+                st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(c.get("backstory") or ""), title)
+                if st == "created": c_new += 1
+                else: c_enr += 1
+            report.append(f"Pass 2/6 · Characters: {c_new} created, {c_enr} enriched")
+
+            # PASS 3/6: Nested Locations
+            job["progress"] = f"Pass 3/6: Deep-augmenting Nested Locations ({effective_model})..."
+            locs = await _llm_json_array(
+                client,
+                effective_model,
+                "Extract ALL new AND enriched existing locations (including nested locations inside locations using parent_id slug). "
+                'Return ONLY a JSON array: [{"id":"slug","name":"","parent_id":"","location_type":"Suburb/Building/Room","atmosphere":"","secrets_here":"","notes":""}]\n\n' + existing_ctx,
+                user_mat,
+            )
+            l_new, l_enr = 0, 0
+            for l in locs:
+                if not isinstance(l, dict) or not (l.get("name") or l.get("id")):
+                    continue
+                lid = slugify(l.get("id") or l.get("name"))
+                meta = {"id": lid, "name": str(l.get("name") or lid), "parent_id": slugify(l["parent_id"]) if l.get("parent_id") else "", "location_type": str(l.get("location_type") or "Place"), "atmosphere": str(l.get("atmosphere") or ""), "secrets_here": str(l.get("secrets_here") or "")}
+                st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(l.get("notes") or ""), title)
+                if st == "created": l_new += 1
+                else: l_enr += 1
+            report.append(f"Pass 3/6 · Nested Locations: {l_new} created, {l_enr} enriched")
+
+            # PASS 4/6: Relationships & History
+            job["progress"] = f"Pass 4/6: Deep-augmenting Relationships & History ({effective_model})..."
+            rels = await _llm_json_array(
+                client,
+                effective_model,
+                "Extract ALL new AND enriched character relationships, hidden dynamics, power shifts, and shared histories. "
+                'Return ONLY a JSON array: [{"character_a":"","character_b":"","public_bond":"","secret_dynamic":"","power_balance":"","history":""}]\n\n' + existing_ctx,
+                user_mat,
+            )
+            r_new, r_enr = 0, 0
+            for r in rels:
+                if not isinstance(r, dict) or not r.get("character_a"):
+                    continue
+                rid = slugify(f"{r.get('character_a','a')}-{r.get('character_b','b')}")
+                meta = {k: str(r.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
+                meta["id"] = rid
+                st = _merge_or_create_entity(s_dir / "kb/relationships" / f"{rid}.md", meta, str(r.get("history") or ""), title)
+                if st == "created": r_new += 1
+                else: r_enr += 1
+            report.append(f"Pass 4/6 · Relationships: {r_new} created, {r_enr} enriched")
+
+            # Map existing books by book_number
+            book_id_by_num: Dict[int, str] = {}
+            for d in sorted(s_dir.iterdir()):
+                if d.is_dir() and d.name != "kb" and (d / "outline.md").exists():
+                    om, _ = parse_frontmatter((d / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+                    if om.get("book_number"):
+                        book_id_by_num[int(om["book_number"])] = d.name
+
+            # PASS 5/6: Cross-Cutting Plotlines & Threads
+            job["progress"] = f"Pass 5/6: Deep-augmenting Cross-Cutting Plotlines ({effective_model})..."
+            plots = await _llm_json_array(
+                client,
+                effective_model,
+                "Extract ALL new AND enriched plotlines, subplots, secrets, and leverage threads cutting across Books, Characters, and Locations. "
+                'Return ONLY a JSON array: [{"title":"","scope":"Series/Book 1","status":"active","book_numbers":[1,2],"characters":"","locations":"","first_appears":"","payoff":"","notes":""}]\n\n' + existing_ctx,
+                user_mat,
+            )
+            p_new, p_enr = 0, 0
+            for p in plots:
+                if not isinstance(p, dict) or not p.get("title"):
+                    continue
+                pid = slugify(p["title"])
+                bnums = p.get("book_numbers") or []
+                b_ids = [book_id_by_num[int(n)] for n in bnums if str(n).isdigit() and int(n) in book_id_by_num]
+                meta = {"id": pid, "title": str(p["title"]), "scope": str(p.get("scope") or "Series"), "status": str(p.get("status") or "active"), "books": ", ".join(b_ids), "characters": str(p.get("characters") or ""), "locations": str(p.get("locations") or ""), "first_appears": str(p.get("first_appears") or ""), "payoff": str(p.get("payoff") or "")}
+                st = _merge_or_create_entity(s_dir / "kb/plotlines" / f"{pid}.md", meta, str(p.get("notes") or ""), title)
+                if st == "created": p_new += 1
+                else: p_enr += 1
+            report.append(f"Pass 5/6 · Plotlines: {p_new} created, {p_enr} enriched")
+
+            # PASS 6/6: Books (Act I / II / III Outlines)
+            job["progress"] = f"Pass 6/6: Deep-augmenting Book Outlines ({effective_model})..."
+            books_out = await _llm_json_array(
+                client,
+                effective_model,
+                "Extract ALL new Books OR new Act I / II / III plot additions for existing Books (match existing book_number 1, 2, 3...). "
+                'Return ONLY a JSON array: [{"book_number":1,"title":"","blurb":"","outline":"Markdown Act I/II/III additions"}]\n\n' + existing_ctx,
+                user_mat,
+            )
+            b_new, b_enr = 0, 0
+            for idx, b in enumerate(books_out, start=1):
+                if not isinstance(b, dict):
+                    continue
+                bnum = int(b.get("book_number") or idx)
+                btitle = str(b.get("title") or f"Book {bnum}").strip()
+                bid = book_id_by_num.get(bnum) or f"book-{bnum}-{slugify(btitle)[:45]}"
+                book_id_by_num[bnum] = bid
+                (s_dir / bid / "chapters").mkdir(parents=True, exist_ok=True)
+                meta = {"book_id": bid, "series_id": series_id, "book_number": bnum, "title": btitle, "target_words": 85000, "status": "draft", "published": False, "adult_content": True, "blurb": str(b.get("blurb") or "")}
+                st = _merge_or_create_entity(s_dir / bid / "outline.md", meta, str(b.get("outline") or ""), title)
+                if st == "created": b_new += 1
+                else: b_enr += 1
+            report.append(f"Pass 6/6 · Books: {b_new} created, {b_enr} enriched")
+
+        summary = f"Completed 6-Pass Ontology Augmentation ({total_words:,} words):\n- " + "\n- ".join(report)
+        job.update(status="done", progress="All 6 Passes Complete!", summary=summary, report=report)
     except Exception as e:
         job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
 
