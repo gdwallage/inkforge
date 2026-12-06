@@ -1356,18 +1356,282 @@ def _chunk_large_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> 
     return chunks
 
 
+import asyncio
+import uuid
+
+AUGMENT_JOBS: Dict[str, Dict[str, Any]] = {}
+
+
+def _merge_or_create_entity(f: Path, new_meta: Dict[str, Any], new_body: str, title_label: str) -> str:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    if not f.exists():
+        f.write_text(dump_frontmatter(new_meta, new_body), encoding="utf-8")
+        return "created"
+    old_meta, old_body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+    merged_meta = dict(old_meta)
+    for k, v in new_meta.items():
+        if not v:
+            continue
+        if not merged_meta.get(k):
+            merged_meta[k] = v
+        elif k in {"public_face", "secret_life", "voice", "arc", "atmosphere", "secrets_here", "public_bond", "secret_dynamic", "power_balance", "characters", "locations", "first_appears", "payoff", "blurb"} and v.lower() not in str(merged_meta[k]).lower():
+            merged_meta[k] = f"{merged_meta[k]}\n\n{v}"
+    merged_body = old_body.rstrip()
+    if new_body.strip() and new_body.strip()[:80].lower() not in old_body.lower():
+        merged_body = f"{merged_body}\n\n## Augmented ({title_label})\n{new_body.strip()}"
+    f.write_text(dump_frontmatter(merged_meta, merged_body), encoding="utf-8")
+    return "enriched"
+
+
+async def _run_augment_job(
+    job_id: str,
+    series_id: str,
+    book_id: str,
+    mode: str,
+    title: str,
+    instruction: str,
+    combined: str,
+    file_names: List[str],
+    effective_model: str,
+):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        total_words = word_count(combined)
+        slug = "".join(c if c.isalnum() or c == "-" else "-" for c in (title or "upload").lower()).strip("-")[:60] or "upload"
+
+        if mode == "save_research":
+            out_f = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
+            out_f.parent.mkdir(parents=True, exist_ok=True)
+            out_f.write_text(f"# {title}\n\n{combined}\n", encoding="utf-8")
+            job.update(status="done", progress="Saved!", summary=f"Saved {total_words:,} words to {out_f.relative_to(BOOKS_DIR).as_posix()}")
+            return
+
+        if mode == "index_rag":
+            chunks = _chunk_large_text(combined)
+            job["progress"] = f"Embedding {len(chunks)} chunks into pgvector..."
+            src_key = f"upload:{series_id}:{slug}"
+            with get_conn() as conn:
+                row = conn.execute(
+                    """
+                    INSERT INTO media_items (series_id, source_path, media_type, title, status, transcript_preview, full_text, chunk_count)
+                    VALUES (%s, %s, 'upload', %s, 'ready', %s, %s, %s)
+                    ON CONFLICT (source_path) DO UPDATE
+                    SET title = EXCLUDED.title, status = 'ready', transcript_preview = EXCLUDED.transcript_preview,
+                        full_text = EXCLUDED.full_text, chunk_count = EXCLUDED.chunk_count, updated_at = NOW()
+                    RETURNING id
+                    """,
+                    (series_id, src_key, title, combined[:800], combined[:250000], len(chunks)),
+                ).fetchone()
+                item_id = row[0]
+                conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
+                embedded = 0
+                for idx, ch in enumerate(chunks):
+                    emb = await _embed_query(ch)
+                    if emb is not None:
+                        embedded += 1
+                    conn.execute(
+                        "INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s, %s)",
+                        (item_id, series_id, idx, ch, emb),
+                    )
+                    if (idx + 1) % 10 == 0:
+                        job["progress"] = f"Embedded {idx+1}/{len(chunks)} chunks..."
+            job.update(status="done", progress="Indexed!", summary=f"Indexed {total_words:,} words into {len(chunks)} chunks ({embedded} pgvector embeddings).")
+            return
+
+        # Batch-condense huge inputs (>16,000 chars) cleanly
+        working_material = combined
+        if len(combined) > 16000:
+            segments = _chunk_large_text(combined, chunk_size=11000, overlap=250)[:10]
+            digests = []
+            async with httpx.AsyncClient(timeout=240.0) as client:
+                for idx, seg in enumerate(segments, start=1):
+                    job["progress"] = f"Distilling large input batch {idx}/{len(segments)} with {effective_model}..."
+                    r = await client.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": effective_model,
+                            "messages": [
+                                {"role": "system", "content": "Distill this author design material into dense bullet points preserving EVERY character, location, sub-location, secret, relationship, plot twist, book arc, and stylistic detail."},
+                                {"role": "user", "content": f"Part {idx}/{len(segments)}:\n{seg}"},
+                            ],
+                            "temperature": 0.3,
+                        },
+                    )
+                    r.raise_for_status()
+                    digests.append(r.json()["choices"][0]["message"]["content"])
+            working_material = "\n\n".join(digests)
+
+        if mode == "augment_book":
+            target_book = book_id
+            if not target_book:
+                s_dir = safe_subpath(BOOKS_DIR, series_id)
+                b_dirs = sorted([d.name for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
+                if not b_dirs:
+                    raise RuntimeError("No book found in this series. Create a book first or use 'Design / Augment Series'.")
+                target_book = b_dirs[0]
+            job["progress"] = f"Augmenting Book outline ({target_book})..."
+            await ai_seed_book_outline(
+                SeedBookOutlineReq(
+                    series_id=series_id,
+                    book_id=target_book,
+                    direction=(instruction or "Integrate all uploaded design material into an expanded Act I / II / III book outline.") + f"\n\n=== UPLOADED MATERIAL ({title}) ===\n{working_material[:16000]}",
+                    model=effective_model,
+                )
+            )
+            job.update(status="done", progress="Done!", summary=f"Augmented Book outline ({target_book}) from {total_words:,} words.")
+            return
+
+        # Full Ontology Deep-Merge Augmentation across Series Bible, Books, Characters, Nested Locations, Relationships & Plotlines
+        job["progress"] = f"Synthesizing full ontology augmentation with {effective_model}..."
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        sys_prompt = (
+            "You are InkForge's master series ontologist. Read the existing series context AND the author's new design material, "
+            "then output a rich JSON object augmenting BOTH existing entries (using their exact existing names/ids) AND adding any new entries. "
+            "Return ONLY valid JSON (no markdown fences):\n"
+            "{\n"
+            '  "series_bible_addition": "New markdown notes/themes/arcs to append to series-bible.md",\n'
+            '  "books": [{"book_number": 1, "title": "...", "blurb": "...", "outline": "New Act I/II/III details"}],\n'
+            '  "characters": [{"name": "...", "age": "...", "role": "...", "public_face": "...", "secret_life": "...", "voice": "...", "arc": "...", "backstory": "..."}],\n'
+            '  "locations": [{"id": "slug", "name": "...", "parent_id": "" or "parent-slug", "location_type": "...", "atmosphere": "...", "secrets_here": "...", "notes": "..."}],\n'
+            '  "relationships": [{"character_a": "...", "character_b": "...", "public_bond": "...", "secret_dynamic": "...", "power_balance": "...", "history": "..."}],\n'
+            '  "plotlines": [{"title": "...", "scope": "...", "status": "active", "book_numbers": [1,2], "characters": "...", "locations": "...", "first_appears": "...", "payoff": "...", "notes": "..."}]\n'
+            "}\n\n=== EXISTING SERIES CONTEXT ===\n"
+            + _load_series_context(series_id)[:6000]
+        )
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": effective_model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== NEW MATERIAL ({title}) ===\n{working_material[:16000]}"},
+                    ],
+                    "temperature": 0.6,
+                },
+            )
+            resp.raise_for_status()
+            raw_out = resp.json()["choices"][0]["message"]["content"].strip()
+
+        start, end = raw_out.find("{"), raw_out.rfind("}")
+        if start == -1 or end == -1:
+            raise RuntimeError(f"Model returned non-JSON output: {raw_out[:250]}")
+        plan = json.loads(raw_out[start : end + 1])
+
+        def slugify(s: str) -> str:
+            out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
+            while "--" in out:
+                out = out.replace("--", "-")
+            return out or "item"
+
+        job["progress"] = "Merging augmented collateral into Story World..."
+        report = []
+
+        if plan.get("series_bible_addition"):
+            bp = s_dir / "series-bible.md"
+            bm, bb = parse_frontmatter(bp.read_text(encoding="utf-8", errors="ignore")) if bp.exists() else ({"series_id": series_id, "title": series_id}, "")
+            bp.write_text(dump_frontmatter(bm, bb.rstrip() + f"\n\n## Augmented ({title})\n" + str(plan["series_bible_addition"]).strip()), encoding="utf-8")
+            report.append("Series Bible: enriched")
+
+        # Map existing books by book_number
+        book_id_by_num: Dict[int, str] = {}
+        for d in sorted(s_dir.iterdir()):
+            if d.is_dir() and d.name != "kb" and (d / "outline.md").exists():
+                om, _ = parse_frontmatter((d / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+                if om.get("book_number"):
+                    book_id_by_num[int(om["book_number"])] = d.name
+
+        b_new, b_enr = 0, 0
+        for idx, b in enumerate(plan.get("books") or [], start=1):
+            bnum = int(b.get("book_number") or idx)
+            btitle = str(b.get("title") or f"Book {bnum}").strip()
+            bid = book_id_by_num.get(bnum) or f"book-{bnum}-{slugify(btitle)[:45]}"
+            book_id_by_num[bnum] = bid
+            (s_dir / bid / "chapters").mkdir(parents=True, exist_ok=True)
+            meta = {"book_id": bid, "series_id": series_id, "book_number": bnum, "title": btitle, "target_words": 85000, "status": "draft", "published": False, "adult_content": True, "blurb": str(b.get("blurb") or "")}
+            st = _merge_or_create_entity(s_dir / bid / "outline.md", meta, str(b.get("outline") or ""), title)
+            if st == "created": b_new += 1
+            else: b_enr += 1
+        if b_new or b_enr:
+            report.append(f"Books: {b_new} created, {b_enr} enriched")
+
+        c_new, c_enr = 0, 0
+        for c in plan.get("characters") or []:
+            cid = slugify(c.get("name") or "character")
+            meta = {k: str(c.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
+            meta["id"] = cid
+            st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(c.get("backstory") or ""), title)
+            if st == "created": c_new += 1
+            else: c_enr += 1
+        if c_new or c_enr:
+            report.append(f"Characters: {c_new} created, {c_enr} enriched")
+
+        l_new, l_enr = 0, 0
+        for l in plan.get("locations") or []:
+            lid = slugify(l.get("id") or l.get("name") or "location")
+            meta = {"id": lid, "name": str(l.get("name") or lid), "parent_id": slugify(l["parent_id"]) if l.get("parent_id") else "", "location_type": str(l.get("location_type") or "Place"), "atmosphere": str(l.get("atmosphere") or ""), "secrets_here": str(l.get("secrets_here") or "")}
+            st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(l.get("notes") or ""), title)
+            if st == "created": l_new += 1
+            else: l_enr += 1
+        if l_new or l_enr:
+            report.append(f"Locations (Nested): {l_new} created, {l_enr} enriched")
+
+        r_new, r_enr = 0, 0
+        for r in plan.get("relationships") or []:
+            rid = slugify(f"{r.get('character_a','a')}-{r.get('character_b','b')}")
+            meta = {k: str(r.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
+            meta["id"] = rid
+            st = _merge_or_create_entity(s_dir / "kb/relationships" / f"{rid}.md", meta, str(r.get("history") or ""), title)
+            if st == "created": r_new += 1
+            else: r_enr += 1
+        if r_new or r_enr:
+            report.append(f"Relationships: {r_new} created, {r_enr} enriched")
+
+        p_new, p_enr = 0, 0
+        for p in plan.get("plotlines") or []:
+            pid = slugify(p.get("title") or "thread")
+            bnums = p.get("book_numbers") or []
+            b_ids = [book_id_by_num[int(n)] for n in bnums if str(n).isdigit() and int(n) in book_id_by_num]
+            meta = {"id": pid, "title": str(p.get("title") or pid), "scope": str(p.get("scope") or "Series"), "status": str(p.get("status") or "active"), "books": ", ".join(b_ids), "characters": str(p.get("characters") or ""), "locations": str(p.get("locations") or ""), "first_appears": str(p.get("first_appears") or ""), "payoff": str(p.get("payoff") or "")}
+            st = _merge_or_create_entity(s_dir / "kb/plotlines" / f"{pid}.md", meta, str(p.get("notes") or ""), title)
+            if st == "created": p_new += 1
+            else: p_enr += 1
+        if p_new or p_enr:
+            report.append(f"Plotlines: {p_new} created, {p_enr} enriched")
+
+        # Also save the raw uploaded material to kb/research/ for reference
+        raw_ref = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
+        raw_ref.parent.mkdir(parents=True, exist_ok=True)
+        raw_ref.write_text(f"# {title}\n\n{combined}\n", encoding="utf-8")
+
+        summary = f"Processed {total_words:,} words across the ontology:\n- " + "\n- ".join(report)
+        job.update(status="done", progress="Complete!", summary=summary, report=report)
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
+
+
+@app.get("/api/augment/jobs/{job_id}")
+def get_augment_job(job_id: str):
+    job = AUGMENT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Augment job not found")
+    return job
+
+
 @app.post("/api/augment")
 async def site_wide_augment(
     series_id: str = Form("suburban-secrets"),
     book_id: str = Form(""),
-    mode: str = Form("augment_series"),  # augment_series | augment_book | index_rag | save_research
+    mode: str = Form("augment_series"),
     title: str = Form("Uploaded Design Material"),
     instruction: str = Form(""),
     text: str = Form(""),
     model: str = Form("planner-deep"),
     files: List[UploadFile] = File(default=[]),
 ):
-    """Accepts massive pasted text and/or multiple uploaded files (.txt/.md/.docx/.pdf/.epub) to augment a series, book, or Research RAG."""
+    """Cloudflare-proof async augmentation: accepts massive text & multi-file uploads immediately and runs in background with live progress polling."""
     parts: List[str] = []
     file_names: List[str] = []
     if text.strip():
@@ -1385,125 +1649,19 @@ async def site_wide_augment(
     if not combined:
         raise HTTPException(400, "Please paste text or upload at least one readable file.")
 
-    total_chars = len(combined)
-    total_words = word_count(combined)
-    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in (title or "upload").lower()).strip("-")[:60] or "upload"
-
-    # Always archive a clean copy in kb/research/ if save_research OR index_rag
-    if mode == "save_research":
-        out_f = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
-        out_f.parent.mkdir(parents=True, exist_ok=True)
-        out_f.write_text(f"# {title}\n\n{combined}\n", encoding="utf-8")
-        return {
-            "mode": mode,
-            "files_processed": file_names,
-            "word_count": total_words,
-            "summary": f"Saved {total_words:,} words directly to {out_f.relative_to(BOOKS_DIR).as_posix()}",
-        }
-
-    if mode == "index_rag":
-        chunks = _chunk_large_text(combined)
-        src_key = f"upload:{series_id}:{slug}"
-        with get_conn() as conn:
-            row = conn.execute(
-                """
-                INSERT INTO media_items (series_id, source_path, media_type, title, status, transcript_preview, full_text, chunk_count)
-                VALUES (%s, %s, 'upload', %s, 'ready', %s, %s, %s)
-                ON CONFLICT (source_path) DO UPDATE
-                SET title = EXCLUDED.title, status = 'ready', transcript_preview = EXCLUDED.transcript_preview,
-                    full_text = EXCLUDED.full_text, chunk_count = EXCLUDED.chunk_count, updated_at = NOW()
-                RETURNING id
-                """,
-                (series_id, src_key, title, combined[:800], combined[:250000], len(chunks)),
-            ).fetchone()
-            item_id = row[0]
-            conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
-            embedded = 0
-            for idx, ch in enumerate(chunks):
-                emb = await _embed_query(ch)
-                if emb is not None:
-                    embedded += 1
-                conn.execute(
-                    "INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s, %s)",
-                    (item_id, series_id, idx, ch, emb),
-                )
-        return {
-            "mode": mode,
-            "files_processed": file_names,
-            "word_count": total_words,
-            "chunks": len(chunks),
-            "embedded": embedded,
-            "summary": f"Indexed {total_words:,} words into {len(chunks)} chunks ({embedded} pgvector embeddings ready for AI Ghostwriter).",
-        }
-
-    # Normalize 'smart' to our deepest planner model
     effective_model = "planner-deep" if (not model or model == "smart") else model
-
-    # For very large inputs (>18,000 chars), first condense in batches via LiteLLM so we don't overflow model context
-    working_material = combined
-    if len(combined) > 18000:
-        segments = _chunk_large_text(combined, chunk_size=12000, overlap=300)[:8]
-        digests = []
-        async with httpx.AsyncClient(timeout=240.0) as client:
-            for idx, seg in enumerate(segments, start=1):
-                r = await client.post(
-                    f"{LITELLM_BASE_URL}/chat/completions",
-                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-                    json={
-                        "model": effective_model,
-                        "messages": [
-                            {"role": "system", "content": "Distill this author design dump into dense, concrete bullet points preserving EVERY character name, location, secret, relationship, plot twist, and stylistic detail."},
-                            {"role": "user", "content": f"Part {idx}/{len(segments)}:\n{seg}"},
-                        ],
-                        "temperature": 0.3,
-                    },
-                )
-                r.raise_for_status()
-                digests.append(r.json()["choices"][0]["message"]["content"])
-        working_material = "\n\n".join(digests)
-
-    if mode == "augment_book":
-        target_book = book_id
-        if not target_book:
-            # Default to first book in series
-            s_dir = safe_subpath(BOOKS_DIR, series_id)
-            b_dirs = sorted([d.name for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
-            if not b_dirs:
-                raise HTTPException(400, "No book found in this series. Create a book first or use 'Design / Augment Series'.")
-            target_book = b_dirs[0]
-        res = await ai_seed_book_outline(
-            SeedBookOutlineReq(
-                series_id=series_id,
-                book_id=target_book,
-                direction=(instruction or "Integrate all of the following new design material into an expanded, cohesive Act I / II / III book outline.") + f"\n\n=== UPLOADED MATERIAL ({title}) ===\n{working_material[:16000]}",
-                model=effective_model,
-            )
-        )
-        return {
-            "mode": mode,
-            "book_id": target_book,
-            "files_processed": file_names,
-            "word_count": total_words,
-            "summary": f"Augmented Book outline ({target_book}) from {total_words:,} words of uploaded material!",
-        }
-
-    # Default: augment_series -> feeds into ai_seed_series (non-destructive merge of books, characters, nested locations, relationships & plotlines!)
-    res = await ai_seed_series(
-        SeedSeriesReq(
-            series_id=series_id,
-            premise=(f"Author Goal: {instruction}\n\n" if instruction.strip() else "") + working_material[:18000],
-            num_books=3,
-            model=effective_model,
-        )
-    )
-    c = res.get("counts", {})
-    return {
-        "mode": mode,
-        "files_processed": file_names,
-        "word_count": total_words,
-        "counts": c,
-        "summary": f"Processed {total_words:,} words ({total_chars:,} chars) -> added {c.get('books',0)} books, {c.get('characters',0)} characters, {c.get('locations',0)} locations, {c.get('relationships',0)} relationships, {c.get('plotlines',0)} plotlines & updated Series Bible!",
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "running",
+        "progress": f"Queued {word_count(combined):,} words ({len(file_names)} files)...",
+        "summary": "",
+        "error": None,
     }
+    asyncio.create_task(
+        _run_augment_job(job_id, series_id, book_id, mode, title, instruction, combined, file_names, effective_model)
+    )
+    return {"job_id": job_id, "status": "running", "word_count": word_count(combined)}
 
 
 # ---------------------------------------------------------------------------

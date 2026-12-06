@@ -1557,17 +1557,34 @@ async function runSiteAugment() {
   const fileInput = document.getElementById("augFiles");
   for (const f of fileInput.files) fd.append("files", f);
 
-  btn.disabled = true; btn.textContent = "Processing with LiteLLM...";
+  btn.disabled = true; btn.textContent = "Running in Background...";
   resBox.style.display = "block";
-  resBox.textContent = "Reading files / batching large input with LiteLLM... (this may take 30–90s for huge documents)";
+  resBox.textContent = "Uploading & starting Cloudflare-proof background augmentation...";
   try {
     const r = await fetch("/api/augment", { method: "POST", body: fd });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || "Augment failed");
-    resBox.textContent = "✓ " + data.summary;
-    toast("Augmentation complete!");
-    await refreshSeriesCatalog();
-    await reloadActiveView();
+    const startData = await r.json();
+    if (!r.ok) throw new Error(startData.detail || "Augment failed to start");
+
+    const jobId = startData.job_id;
+    resBox.textContent = `Started (${startData.word_count.toLocaleString()} words)... polling live progress...`;
+
+    while (true) {
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      const jr = await fetch(`/api/augment/jobs/${jobId}`);
+      const jd = await jr.json();
+      if (jd.status === "running") {
+        resBox.textContent = `⏳ ${jd.progress}`;
+        continue;
+      }
+      if (jd.status === "error") {
+        throw new Error(jd.error || "Augmentation failed");
+      }
+      resBox.textContent = `✓ ${jd.summary}`;
+      toast("Ontology augmentation complete!");
+      await refreshSeriesCatalog();
+      await reloadActiveView();
+      break;
+    }
   } catch (e) {
     resBox.textContent = "Error: " + e.message;
     toast("Augment error: " + e.message);
