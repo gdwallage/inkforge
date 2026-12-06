@@ -57,6 +57,7 @@ function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
 const VIEW_TITLES = {
   dashboard: "Readiness Dashboard",
+  autopilot: "1-Click Factory",
   pipeline: "Workflow Planner",
   idea: "1 · Idea & Concept",
   world: "2 · World & Collateral",
@@ -172,6 +173,7 @@ function goView(v) {
 
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
   if (v === "dashboard") loadDashboard();
+  if (v === "autopilot") loadAutopilotJobsPanel();
   if (v === "pipeline") renderPipelineView();
   if (v === "idea") loadIdeaDoc("bible");
   if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
@@ -279,20 +281,12 @@ async function loadDashboard() {
         </div>
       </div>
 
-      <div class="card" style="padding:16px;gap:10px;border-color:rgba(245,158,11,0.35);">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <strong style="font-size:0.92rem;color:var(--accent);">🚀 1-Click Autonomous Book Factory (Background Jobs)</strong>
-          <button class="btn sm" onclick="openAugmentModal('jobs')">📋 View Active Jobs</button>
+      <div class="media-row clickable" style="border-color:rgba(245,158,11,0.4);" onclick="goView('autopilot')">
+        <div class="media-row-info">
+          <div class="media-row-title" style="color:var(--accent);">🚀 1-Click Autonomous Book Factory</div>
+          <div class="media-row-meta">Harmonise World · Plan All Chapters · Ghostwrite Book/Series/All · Editor & Reader Reviews</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn sm" onclick="runPreGhostwriteHarmonise('all')">🎼 1-Click Harmonise World</button>
-          <button class="btn sm" onclick="runAutopilot('plan_all_books')">📑 1-Click Plan All Chapters</button>
-          <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">✍️ 1-Click Ghostwrite Book</button>
-          <button class="btn sm" onclick="runAutopilot('ghostwrite_series')">📚 Ghostwrite All Books (Series)</button>
-          <button class="btn sm" onclick="runAutopilot('ghostwrite_all_series')">🌐 Ghostwrite ALL Series</button>
-          <button class="btn sm" onclick="runAutopilot('editorial_book')">🔍 1-Click Editor Review</button>
-          <button class="btn sm" onclick="runAutopilot('reader_review_book')">👁️ 1-Click Reader Review</button>
-        </div>
+        <span class="item-chev">›</span>
       </div>
 
       <div class="card" style="padding:16px;gap:6px;">
@@ -1828,14 +1822,39 @@ async function runAutopilot(action) {
     }),
   });
   toast("Autopilot job started!");
-  openAugmentModal("jobs");
+  goView("autopilot");
   pollAugmentJob(res.job_id);
 }
 
 async function cancelAutopilotJob(jobId) {
   await api(`/api/autopilot/cancel/${encodeURIComponent(jobId)}`, { method: "POST" });
   toast("Stopping job after current step...");
+  loadAutopilotJobsPanel();
   loadAugmentJobs();
+}
+
+async function loadAutopilotJobsPanel() {
+  const data = await api("/api/augment/jobs");
+  const wrap = document.getElementById("autopilotJobsPanel");
+  if (!wrap) return;
+  const jobs = data.jobs || [];
+  if (!jobs.length) {
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No background jobs running yet. Tap any 1-Click action above to start.</div>`;
+    return;
+  }
+  wrap.innerHTML = jobs.map(j => `
+    <div class="card" style="padding:12px;gap:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <strong>${esc(j.title || j.job_id)} <span class="pill">${esc(j.target || "job")}</span></strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${j.status === "running" ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>` : ""}
+          <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+        </div>
+      </div>
+      <div style="font-size:0.82rem;color:var(--accent);">${esc(j.progress || "")}</div>
+      ${j.summary ? `<div class="output-box" style="max-height:160px;">${esc(j.summary)}</div>` : ""}
+    </div>
+  `).join("");
 }
 
 async function runPreGhostwriteHarmonise(scope = "all") {
@@ -1912,6 +1931,7 @@ async function pollAugmentJob(jobId) {
     try {
       const jd = await api(`/api/augment/jobs/${jobId}`);
       if (document.getElementById("augmentModal").classList.contains("open")) loadAugmentJobs();
+      if (currentActiveView === "autopilot") loadAutopilotJobsPanel();
       if (jd.status !== "running") {
         toast(jd.status === "done" ? "Upload processing complete!" : "Job failed: " + jd.error);
         await refreshSeriesCatalog();

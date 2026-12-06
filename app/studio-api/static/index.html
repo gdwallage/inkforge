@@ -29,6 +29,7 @@
     <nav class="rail-nav">
       <div class="rail-section-label">Book Workflow (0 → 7)</div>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
+      <button class="rail-btn" data-view="autopilot">🚀 1-Click Factory</button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow & Sub-Flows</button>
       <button class="rail-btn" data-view="research">0 · Research & Uploads</button>
       <button class="rail-btn" data-view="idea">1 · Idea & Ground Rules</button>
@@ -70,6 +71,50 @@
     <section id="view-dashboard" class="view active" style="flex-direction:column;overflow-y:auto;">
       <div id="dashboardContent" class="stage-list" style="max-width:860px;">
         <div style="color:var(--muted);padding:20px;">Loading book readiness dashboard...</div>
+      </div>
+    </section>
+
+    <!-- DEDICATED 1-CLICK AUTONOMOUS BOOK FACTORY PAGE -->
+    <section id="view-autopilot" class="view" style="flex-direction:column;overflow-y:auto;">
+      <div class="stage-list" style="max-width:860px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h2 style="margin:0;font-size:1.15rem;">🚀 1-Click Autonomous Book Factory</h2>
+          <button class="btn sm" onclick="loadAutopilotJobsPanel()">↻ Refresh Jobs</button>
+        </div>
+
+        <div class="card" style="padding:16px;gap:10px;">
+          <strong style="font-size:0.86rem;color:var(--muted);text-transform:uppercase;">1 · Research & World Harmonisation</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn sm" onclick="runLibrarySync('all')">⚡ Sync All Research</button>
+            <button class="btn primary sm" onclick="runPreGhostwriteHarmonise('all')">🎼 Harmonise Entire World</button>
+            <button class="btn sm" onclick="runPreGhostwriteHarmonise('bible')">📖 Bible</button>
+            <button class="btn sm" onclick="runPreGhostwriteHarmonise('characters')">👤 Cast</button>
+            <button class="btn sm" onclick="runPreGhostwriteHarmonise('locations')">📍 Places</button>
+            <button class="btn sm" onclick="runPreGhostwriteHarmonise('relationships')">🔗 Links</button>
+            <button class="btn sm" onclick="runPreGhostwriteHarmonise('plotlines')">🧵 Plots</button>
+          </div>
+        </div>
+
+        <div class="card" style="padding:16px;gap:10px;">
+          <strong style="font-size:0.86rem;color:var(--muted);text-transform:uppercase;">2 · Structure & Full Ghostwriting (4 Segments / Chapter, Restartable)</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn sm" onclick="runAutopilot('plan_all_books')">📑 1-Click Plan All Chapters</button>
+            <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">✍️ 1-Click Ghostwrite Book</button>
+            <button class="btn sm" onclick="runAutopilot('ghostwrite_series')">📚 Ghostwrite All Books (Series)</button>
+            <button class="btn sm" onclick="runAutopilot('ghostwrite_all_series')">🌐 Ghostwrite ALL Series</button>
+          </div>
+        </div>
+
+        <div class="card" style="padding:16px;gap:10px;">
+          <strong style="font-size:0.86rem;color:var(--muted);text-transform:uppercase;">3 · Automated Quality & Reviews</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn primary sm" onclick="runAutopilot('editorial_book')">🔍 1-Click Editor Review (All Chs)</button>
+            <button class="btn sm" onclick="runAutopilot('reader_review_book')">👁️ 1-Click Reader Review (All Chs)</button>
+          </div>
+        </div>
+
+        <h3 style="margin:6px 0 0;font-size:0.9rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;">Live & Recent Background Jobs</h3>
+        <div id="autopilotJobsPanel" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
     </section>
 
