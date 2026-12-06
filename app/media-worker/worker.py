@@ -124,6 +124,63 @@ def embed_chunk(text: str) -> Optional[List[float]]:
         return None
 
 
+def recover_interrupted_jobs():
+    """On worker boot, return any interrupted 'processing' rows back to 'queued'."""
+    try:
+        with get_conn() as conn:
+            cur = conn.execute(
+                "UPDATE media_items SET status = 'queued', updated_at = NOW() WHERE status = 'processing' RETURNING id"
+            )
+            recovered = cur.fetchall()
+            if recovered:
+                print(f"[worker] Recovered {len(recovered)} interrupted job(s) back to queued.")
+    except Exception as e:
+        print(f"[worker] Recovery check warning: {e}")
+
+
+def claim_next_job() -> Optional[int]:
+    """Durably claim next queued item from Postgres (books first, then audio/video)."""
+    with psycopg.connect(get_dsn(), autocommit=False) as conn:
+        row = conn.execute(
+            """
+            SELECT id FROM media_items
+            WHERE status = 'queued'
+            ORDER BY CASE media_type WHEN 'book' THEN 0 ELSE 1 END, id ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """
+        ).fetchone()
+        if not row:
+            conn.commit()
+            return None
+        item_id = row[0]
+        conn.execute(
+            "UPDATE media_items SET status = 'processing', error_message = NULL, updated_at = NOW() WHERE id = %s",
+            (item_id,),
+        )
+        conn.commit()
+        return item_id
+
+
+def backfill_missing_embeddings(batch_size: int = 20) -> int:
+    """Fills any NULL embeddings in research_chunks when idle."""
+    filled = 0
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, content FROM research_chunks WHERE embedding IS NULL ORDER BY id ASC LIMIT %s",
+            (batch_size,),
+        ).fetchall()
+        for chunk_id, content in rows:
+            emb = embed_chunk(content)
+            if emb is None:
+                break
+            conn.execute("UPDATE research_chunks SET embedding = %s WHERE id = %s", (emb, chunk_id))
+            filled += 1
+    if filled:
+        print(f"[worker] Backfilled {filled} missing pgvector embeddings.")
+    return filled
+
+
 def process_job(item_id: int):
     with get_conn() as conn:
         row = conn.execute(
@@ -133,7 +190,6 @@ def process_job(item_id: int):
         if not row:
             return
         series_id, rel_path, media_type = row
-        conn.execute("UPDATE media_items SET status = 'processing', updated_at = NOW() WHERE id = %s", (item_id,))
 
     full_path = (MEDIA_DIR / rel_path).resolve()
     if MEDIA_DIR.resolve() not in full_path.parents or not full_path.exists():
@@ -185,14 +241,26 @@ def process_job(item_id: int):
 
 
 def main():
-    print("[worker] InkForge Media & Whisper Worker started.")
+    print("[worker] InkForge Durable Media & Whisper Worker started.")
+    time.sleep(2)
+    recover_interrupted_jobs()
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
+
     while True:
         try:
-            job = r.blpop("inkforge:media_jobs", timeout=10)
-            if job:
-                payload = json.loads(job[1])
-                process_job(int(payload["media_item_id"]))
+            # Check if paused
+            if r.get("inkforge:worker_paused") == "1":
+                time.sleep(3)
+                continue
+
+            item_id = claim_next_job()
+            if item_id is not None:
+                process_job(item_id)
+            else:
+                # When queue is empty, backfill any missing embeddings cleanly
+                filled = backfill_missing_embeddings(batch_size=15)
+                if not filled:
+                    time.sleep(4)
         except Exception as e:
             print(f"[worker] Loop error: {e}")
             time.sleep(5)

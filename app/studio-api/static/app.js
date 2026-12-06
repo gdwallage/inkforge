@@ -744,15 +744,50 @@ function appendAIOutput() {
 // External Research — Clean Segmented Hub -> Dedicated Single-Purpose Pages
 // ---------------------------------------------------------------------------
 let activeMediaItemId = null;
-const RESEARCH_PAGES = ["hub", "sources", "browse", "queue", "reader", "search", "substack", "substack-posts"];
+let workerIsPaused = false;
+const RESEARCH_PAGES = ["hub", "sync", "sources", "browse", "queue", "reader", "search", "substack", "substack-posts"];
 
 function openResearchPage(page) {
   RESEARCH_PAGES.forEach(p => {
     const el = document.getElementById("r-page-" + p);
     if (el) el.style.display = p === page ? (p === "hub" ? "grid" : "flex") : "none";
   });
+  if (page === "sync") loadMediaStats();
   if (page === "queue") loadMediaItems();
   if (page === "substack") loadSubstackFeeds();
+}
+
+async function loadMediaStats() {
+  const s = await api(`/api/media/stats?series_id=${encodeURIComponent(currentSeriesId)}`);
+  workerIsPaused = Boolean(s.paused);
+  const t = s.totals || {};
+  document.getElementById("syncStatsSummary").textContent =
+    `Ready: ${t.ready || 0} · Queued: ${t.queued || 0} · Processing: ${t.processing || 0} · Errors: ${t.error || 0}`;
+  document.getElementById("syncVectorSummary").textContent =
+    `pgvector Embeddings: ${s.embedded_chunks || 0} / ${s.total_chunks || 0} chunks · Worker: ${workerIsPaused ? "PAUSED" : "RUNNING"}`;
+  document.getElementById("workerPauseBtn").textContent = workerIsPaused ? "▶ Resume Worker" : "⏸ Pause Worker";
+}
+
+async function runLibrarySync(category) {
+  toast("Scanning /srv/media for missed files...");
+  const res = await api("/api/media/sync", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, category, requeue_errors: true }),
+  });
+  toast(`Added ${res.added} new, requeued ${res.requeued_errors} failed, skipped ${res.skipped_existing} existing`);
+  loadMediaStats();
+}
+
+async function retryFailedMedia() {
+  const res = await api(`/api/media/retry-failed?series_id=${encodeURIComponent(currentSeriesId)}`, { method: "POST" });
+  toast(`Requeued ${res.requeued} failed/stuck items`);
+  loadMediaStats();
+}
+
+async function toggleWorkerPause() {
+  await api(`/api/media/worker-pause?paused=${!workerIsPaused}`, { method: "POST" });
+  toast(workerIsPaused ? "Worker resumed" : "Worker paused");
+  loadMediaStats();
 }
 
 function openMediaFolder(path) {

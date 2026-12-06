@@ -128,6 +128,11 @@
     <section id="view-research" class="view" style="flex-direction:column;overflow-y:auto;">
       <!-- 5.0 RESEARCH HUB -->
       <div id="r-page-hub" class="hub-grid">
+        <div class="hub-card" onclick="openResearchPage('sync')">
+          <div class="hub-ico">⚡</div>
+          <div class="hub-title">Full Library Sync</div>
+          <div class="hub-desc">Ingest all books & external media, catch missed files, pause/resume & restart safely.</div>
+        </div>
         <div class="hub-card" onclick="openResearchPage('sources')">
           <div class="hub-ico">📁</div>
           <div class="hub-title">Media Library (/srv/media)</div>
@@ -147,6 +152,39 @@
           <div class="hub-ico">📰</div>
           <div class="hub-title">Substack Inspiration</div>
           <div class="hub-desc">Follow Substack writers, read posts & embed inspiration directly into your Research RAG.</div>
+        </div>
+      </div>
+
+      <!-- 5.0B FULL LIBRARY SYNC (RESTARTABLE) -->
+      <div id="r-page-sync" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
+          <h3>Full Library Sync</h3>
+          <button class="btn sm" onclick="loadMediaStats()">↻</button>
+        </div>
+        <div id="syncStatsCard" class="card" style="gap:8px;">
+          <div id="syncStatsSummary" style="font-size:0.9rem;font-weight:600;">Loading live stats...</div>
+          <div id="syncVectorSummary" style="font-size:0.8rem;color:var(--muted);"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+            <button id="workerPauseBtn" class="btn sm" onclick="toggleWorkerPause()">⏸ Pause Worker</button>
+            <button class="btn sm" onclick="retryFailedMedia()">🔄 Retry Failed / Stuck</button>
+          </div>
+        </div>
+        <div class="media-row">
+          <div class="media-row-info"><div class="media-row-title">📚 All Books</div><div class="media-row-meta">Scans /srv/media/books, adds missed files, skips completed</div></div>
+          <button class="btn primary sm" onclick="runLibrarySync('books')">Sync Books</button>
+        </div>
+        <div class="media-row">
+          <div class="media-row-info"><div class="media-row-title">🎧 All Audiobooks</div><div class="media-row-meta">Queues missed audiobooks for Whisper transcription & vectors</div></div>
+          <button class="btn primary sm" onclick="runLibrarySync('audiobooks')">Sync Audio</button>
+        </div>
+        <div class="media-row">
+          <div class="media-row-info"><div class="media-row-title">🔞 All XXX & AdultTube</div><div class="media-row-meta">Queues missed adult videos for ffmpeg + Whisper transcription</div></div>
+          <button class="btn primary sm" onclick="runLibrarySync('xxx')">Sync Adult</button>
+        </div>
+        <div class="media-row">
+          <div class="media-row-info"><div class="media-row-title">🌐 ALL External Research</div><div class="media-row-meta">Books + Audiobooks + XXX + AdultTube + TV NSFW (restartable)</div></div>
+          <button class="btn primary sm" onclick="runLibrarySync('all')">Sync All</button>
         </div>
       </div>
 

@@ -854,6 +854,139 @@ def enqueue_media_folder(req: IngestFolderReq):
     return {"queued_count": len(queued), "items": queued}
 
 
+SYNC_CATEGORY_FOLDERS = {
+    "books": ["books"],
+    "audiobooks": ["audiobooks"],
+    "xxx": ["xxx", "AdultTube", "tvshows-nsfw"],
+    "all": ["books", "audiobooks", "xxx", "AdultTube", "tvshows-nsfw"],
+}
+
+
+@app.get("/api/media/stats")
+def media_stats(series_id: str = "suburban-secrets"):
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT media_type, status, COUNT(*)
+            FROM media_items
+            WHERE series_id = %s
+            GROUP BY media_type, status
+            """,
+            (series_id,),
+        ).fetchall()
+        vec_row = conn.execute(
+            """
+            SELECT COUNT(*) AS total_chunks,
+                   COUNT(embedding) AS embedded_chunks
+            FROM research_chunks
+            WHERE series_id = %s
+            """,
+            (series_id,),
+        ).fetchone()
+    by_type: Dict[str, Dict[str, int]] = {}
+    totals = {"queued": 0, "processing": 0, "ready": 0, "error": 0}
+    for mtype, status, cnt in rows:
+        by_type.setdefault(mtype, {"queued": 0, "processing": 0, "ready": 0, "error": 0})
+        by_type[mtype][status] = cnt
+        if status in totals:
+            totals[status] += cnt
+    paused = get_redis().get("inkforge:worker_paused") == "1"
+    return {
+        "paused": paused,
+        "totals": totals,
+        "by_type": by_type,
+        "total_chunks": vec_row[0] if vec_row else 0,
+        "embedded_chunks": vec_row[1] if vec_row else 0,
+    }
+
+
+class SyncMediaReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    category: str = "books"  # books | audiobooks | xxx | all
+    requeue_errors: bool = True
+
+
+@app.post("/api/media/sync")
+def sync_media_library(req: SyncMediaReq):
+    folders = SYNC_CATEGORY_FOLDERS.get(req.category)
+    if not folders:
+        raise HTTPException(400, "Unknown category")
+    added = 0
+    requeued = 0
+    skipped = 0
+    with get_conn() as conn:
+        existing = {
+            r[0]: (r[1], r[2])
+            for r in conn.execute("SELECT source_path, id, status FROM media_items").fetchall()
+        }
+        for folder in folders:
+            base = MEDIA_DIR / folder
+            if not base.exists() or not base.is_dir():
+                continue
+            for item in base.rglob("*"):
+                if not item.is_file() or item.name.startswith("."):
+                    continue
+                mtype = _classify_media(item)
+                if not mtype:
+                    continue
+                rel = item.relative_to(MEDIA_DIR).as_posix()
+                if rel in existing:
+                    eid, st = existing[rel]
+                    if st == "ready" or st in ("queued", "processing"):
+                        skipped += 1
+                    elif st == "error" and req.requeue_errors:
+                        conn.execute(
+                            "UPDATE media_items SET status = 'queued', error_message = NULL, updated_at = NOW() WHERE id = %s",
+                            (eid,),
+                        )
+                        requeued += 1
+                    else:
+                        skipped += 1
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO media_items (series_id, source_path, media_type, title, status)
+                        VALUES (%s, %s, %s, %s, 'queued')
+                        ON CONFLICT (source_path) DO NOTHING
+                        """,
+                        (req.series_id, rel, mtype, item.stem),
+                    )
+                    existing[rel] = (-1, "queued")
+                    added += 1
+    return {
+        "category": req.category,
+        "added": added,
+        "requeued_errors": requeued,
+        "skipped_existing": skipped,
+    }
+
+
+@app.post("/api/media/retry-failed")
+def retry_failed_media(series_id: str = "suburban-secrets"):
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE media_items
+            SET status = 'queued', error_message = NULL, updated_at = NOW()
+            WHERE series_id = %s AND status IN ('error', 'processing')
+            RETURNING id
+            """,
+            (series_id,),
+        )
+        cnt = len(cur.fetchall())
+    return {"requeued": cnt}
+
+
+@app.post("/api/media/worker-pause")
+def toggle_worker_pause(paused: bool):
+    r = get_redis()
+    if paused:
+        r.set("inkforge:worker_paused", "1")
+    else:
+        r.delete("inkforge:worker_paused")
+    return {"paused": paused}
+
+
 class DistillMediaReq(BaseModel):
     item_id: int
     series_id: str = "suburban-secrets"
