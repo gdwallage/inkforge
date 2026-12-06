@@ -523,6 +523,13 @@ async def create_series(req: CreateSeriesReq):
         dump_frontmatter(meta, f"# Series Bible: {req.title}\n\n"),
         encoding="utf-8",
     )
+    (s_dir / "kb/ground-rules.md").write_text(
+        f"# Mandatory Ground Rules — {req.title}\n\n"
+        "- **Jurisdiction & Law:** Specify legal system (e.g. English & Welsh law).\n"
+        "- **Character Boundaries:** Private citizens are NOT police and have no official investigative powers.\n"
+        "- **Language & Realism:** Strict British English; authentic institutions, geography, and consequences.\n",
+        encoding="utf-8",
+    )
     git_info = {}
     try:
         git_info = await _ensure_series_github_repo(slug, req.title)
@@ -767,6 +774,9 @@ class AIGenerateReq(BaseModel):
 def _load_series_context(series_id: str) -> str:
     s_dir = safe_subpath(BOOKS_DIR, series_id)
     chunks = []
+    gr = s_dir / "kb/ground-rules.md"
+    if gr.exists():
+        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[:3000])
     for rel in ["series-bible.md", "kb/style/voice-guide.md", "kb/secrets/matrix.md"]:
         p = s_dir / rel
         if p.exists():
