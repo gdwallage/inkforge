@@ -104,6 +104,7 @@ const WORKFLOW_STAGES = [
       { label: "👤 Characters", fn: "goView('characters')" },
       { label: "📍 Nested Locations", fn: "goView('locations')" },
       { label: "🔗 Relationships", fn: "goView('relationships')" },
+      { label: "🎼 Harmonise All", fn: "runPreGhostwriteHarmonise('all')" },
     ],
   },
   {
@@ -1772,6 +1773,21 @@ async function loadStoredUploads() {
       </div>
     </div>
   `).join("");
+}
+
+async function runPreGhostwriteHarmonise(scope = "all") {
+  if (!confirm("Run Pre-Ghostwrite Harmonisation?\n\nLiteLLM will weave all stitched 'Augmented' sections into seamless, clean, human-readable prose across your Characters, Locations, Relationships, Plotlines & Series Bible (enforcing Ground Rules).")) return;
+  const res = await api("/api/ai/harmonise", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      scope,
+      model: document.getElementById("aiModel")?.value || "planner-deep",
+    }),
+  });
+  toast("Pre-Ghostwrite Harmonisation started in background!");
+  openAugmentModal("jobs");
+  pollAugmentJob(res.job_id);
 }
 
 async function unpickAndDeleteUpload(slug, title) {

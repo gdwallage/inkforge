@@ -2011,6 +2011,132 @@ def _strip_augmented_section(body: str, title_label: str) -> tuple[str, bool]:
     return cleaned, removed
 
 
+class HarmoniseReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    scope: str = "all"  # all | characters | locations | relationships | plotlines | bible
+    model: str = "planner-deep"
+
+
+async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_model: str):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        gr_file = s_dir / "kb/ground-rules.md"
+        ground_rules = gr_file.read_text(encoding="utf-8", errors="ignore")[:2500] if gr_file.exists() else ""
+
+        targets: List[tuple[str, Path]] = []
+        if scope in {"all", "bible"} and (s_dir / "series-bible.md").exists():
+            targets.append(("bible", s_dir / "series-bible.md"))
+        kinds = ["characters", "locations", "relationships", "plotlines"] if scope == "all" else ([scope] if scope in ENTITY_KINDS else [])
+        for k in kinds:
+            k_dir = s_dir / "kb" / k
+            if k_dir.exists():
+                for f in sorted(k_dir.glob("*.md")):
+                    m, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+                    if m.get("id"):
+                        targets.append((k, f))
+
+        if not targets:
+            job.update(status="done", progress="Nothing to harmonise", summary="No matching ontology files found.")
+            return
+
+        harmonised = []
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            for idx, (kind, fp) in enumerate(targets, start=1):
+                raw = fp.read_text(encoding="utf-8", errors="ignore")
+                meta, body = parse_frontmatter(raw)
+                label = meta.get("name") or meta.get("title") or fp.stem
+                job["progress"] = f"Harmonising {idx}/{len(targets)}: {kind} · {label}..."
+
+                if kind == "bible":
+                    sys_p = (
+                        "You are InkForge's senior developmental editor performing a Pre-Ghostwrite Harmonisation pass. "
+                        "Rewrite this Series Bible into one seamless, cohesive, human-readable Markdown document. "
+                        "Eliminate any '## Augmented (...)' seams, deduplicate repeated ideas, resolve contradictions, and strictly obey the Ground Rules.\n\n"
+                        + ground_rules
+                    )
+                    r = await client.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": effective_model,
+                            "messages": [
+                                {"role": "system", "content": sys_p},
+                                {"role": "user", "content": body[:14000]},
+                            ],
+                            "temperature": 0.35,
+                        },
+                    )
+                    r.raise_for_status()
+                    clean_body = r.json()["choices"][0]["message"]["content"].strip()
+                    fp.write_text(dump_frontmatter(meta, clean_body), encoding="utf-8")
+                    harmonised.append(f"series-bible.md")
+                    continue
+
+                # Structured entity: harmonise BOTH metadata fields and body into seamless human-readable prose
+                sys_p = (
+                    f"You are InkForge's senior editor performing a Pre-Ghostwrite Harmonisation pass on a {kind[:-1]} dossier. "
+                    "Weave all stitched '## Augmented (...)' notes and duplicated fields into ONE seamless, cohesive, vivid, human-readable entry. "
+                    "Preserve every concrete fact, secret, and nuance while removing repetition, seams, and contradictions. Obey all Ground Rules.\n"
+                    'Return ONLY a valid JSON object: {"meta": { ...same keys with seamless polished text... }, "body": "Seamless human-readable Markdown biography/lore without any Augmented headers"}.\n\n'
+                    + ground_rules
+                )
+                r = await client.post(
+                    f"{LITELLM_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                    json={
+                        "model": effective_model,
+                        "messages": [
+                            {"role": "system", "content": sys_p},
+                            {"role": "user", "content": f"Current Metadata:\n{json.dumps(meta, indent=2)}\n\nCurrent Body:\n{body[:10000]}"},
+                        ],
+                        "temperature": 0.35,
+                    },
+                )
+                r.raise_for_status()
+                out_raw = r.json()["choices"][0]["message"]["content"].strip()
+                s_i, e_i = out_raw.find("{"), out_raw.rfind("}")
+                if s_i != -1 and e_i != -1:
+                    try:
+                        parsed = json.loads(out_raw[s_i : e_i + 1])
+                        new_meta = dict(meta)
+                        if isinstance(parsed.get("meta"), dict):
+                            for k_m, v_m in parsed["meta"].items():
+                                if k_m != "id" and v_m is not None:
+                                    new_meta[k_m] = str(v_m).strip()
+                        new_meta["id"] = meta["id"]
+                        new_body = str(parsed.get("body") or body).strip()
+                        fp.write_text(dump_frontmatter(new_meta, new_body), encoding="utf-8")
+                        harmonised.append(f"{kind}/{fp.name}")
+                    except Exception:
+                        pass
+
+        job.update(
+            status="done",
+            progress="Harmonisation Complete!",
+            summary=f"Seamlessly harmonised {len(harmonised)}/{len(targets)} ontology documents:\n- " + "\n- ".join(harmonised[:25]),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Harmonisation error: {e}")
+
+
+@app.post("/api/ai/harmonise")
+async def start_harmonise(req: HarmoniseReq):
+    effective_model = "planner-deep" if (not req.model or req.model == "smart") else req.model
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Pre-Ghostwrite Harmonisation ({req.scope})",
+        "target": "harmonise",
+        "status": "running",
+        "progress": f"Starting pre-ghostwrite harmonisation ({req.scope}) with {effective_model}...",
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_harmonise_job(job_id, req.series_id, req.scope, effective_model))
+    return {"job_id": job_id, "status": "running"}
+
+
 @app.post("/api/uploads/{slug}/unpick")
 def unpick_and_delete_upload(slug: str, series_id: str = "suburban-secrets"):
     """Unpicking exercise: removes files created by this upload, surgically strips its '## Augmented (...)' blocks from enriched files, purges its pgvector RAG chunks, and deletes the upload."""
