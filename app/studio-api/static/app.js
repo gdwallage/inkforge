@@ -1789,7 +1789,8 @@ async function loadStoredUploads() {
       </div>
       <div style="font-size:0.8rem;color:var(--muted);line-height:1.45;">${esc(u.preview)}...</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','augment_series')">🌱 Full 6-Pass Ontology</button>
+        <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','augment_series')">🌱 Full 6-Pass (incl. Books & Chs)</button>
+        <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','books_chapters')" title="Dynamically ADD, CHANGE, MOVE, or DELETE any Book or Chapter based on this upload">📚 Books & Chapters (Add/Edit/Del)</button>
         <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','characters')">👤 Characters</button>
         <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','locations')">📍 Locations</button>
         <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','relationships')">🔗 Relationships</button>
@@ -1807,7 +1808,8 @@ async function runAutopilot(action) {
     ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (4 segments per chapter, auto-saved)",
     ghostwrite_series: "Ghostwrite ALL undrafted chapters across EVERY Book in this Series",
     ghostwrite_all_series: "Ghostwrite ALL undrafted chapters across EVERY Series in InkForge",
-    editorial_book: "Run Stage 5 De-AI & Ground Rules Editorial Polish across every drafted chapter in the active Book",
+    editorial_book: "Run Stage 5 De-AI, Ground Rules & Dynamic Continuity Polish across every drafted chapter in the active Book",
+    reconcile_series: "Ghost Editor Full Series Reconcile: auto-renumber all books/chapters and reconcile continuity seams across EVERY book & chapter after dynamic adds, deletes, moves, or changes",
     reader_review_book: "Run Stage 6 Simulated Beta Reader Reviews across every drafted chapter in the active Book",
   };
   if (!confirm(`Start 1-Click Background Job?\n\n${labels[action] || action}\n\nRuns safely in the background (Cloudflare-proof & restartable—already drafted chapters are skipped).`)) return;
@@ -1885,6 +1887,79 @@ async function deleteStoredUpload(slug) {
   if (!confirm("Delete this stored upload?")) return;
   await api(`/api/uploads/${encodeURIComponent(slug)}?series_id=${encodeURIComponent(currentSeriesId)}`, { method: "DELETE" });
   loadStoredUploads();
+}
+
+async function promptEditBook() {
+  if (!currentBookId) return toast("Select a book first");
+  const curSeries = seriesList.find(s => s.series_id === currentSeriesId);
+  const curBook = curSeries?.books?.find(b => b.book_id === currentBookId);
+  const newTitle = prompt("New Book Title:", curBook?.title || "");
+  if (newTitle === null) return;
+  const newNumStr = prompt("Book Number (order in series):", String(curBook?.book_number || 1));
+  if (newNumStr === null) return;
+  const payload = {};
+  if (newTitle.trim()) payload.title = newTitle.trim();
+  if (newNumStr.trim() && !isNaN(Number(newNumStr))) payload.book_number = Number(newNumStr);
+  await api(`/api/books/${encodeURIComponent(currentSeriesId)}/${encodeURIComponent(currentBookId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+  toast("Book updated!");
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+}
+
+async function promptDeleteBook() {
+  if (!currentBookId) return toast("Select a book first");
+  if (!confirm(`Delete Book "${currentBookId}"?\n\nA full backup snapshot is automatically saved in kb/.trash/ before deletion.`)) return;
+  await api(`/api/books/${encodeURIComponent(currentSeriesId)}/${encodeURIComponent(currentBookId)}`, { method: "DELETE" });
+  toast(`Deleted book ${currentBookId} (backed up in kb/.trash/)`);
+  currentBookId = "";
+  currentFilePath = "";
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+}
+
+async function renumberActiveBook() {
+  if (!currentBookId) return toast("Select a book first");
+  const res = await api(`/api/books/${encodeURIComponent(currentSeriesId)}/${encodeURIComponent(currentBookId)}/renumber`, { method: "POST" });
+  toast(`Renumbered ${res.count} chapters cleanly (1..${res.count})`);
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+}
+
+async function promptEditOrMoveChapter() {
+  if (!currentFilePath || !currentFilePath.includes("/chapters/")) return toast("Select a chapter first");
+  const newTitle = prompt("Chapter Title (leave blank to keep current):", "");
+  if (newTitle === null) return;
+  const newNumStr = prompt("Chapter Number (leave blank to keep current):", "");
+  if (newNumStr === null) return;
+  const curSeries = seriesList.find(s => s.series_id === currentSeriesId);
+  const bookIds = (curSeries?.books || []).map(b => b.book_id).join(", ");
+  const targetBook = prompt(`Move to another Book ID? Leave blank to stay in current book.\nAvailable: ${bookIds}`, "");
+  if (targetBook === null) return;
+  const payload = { series_id: currentSeriesId, chapter_path: currentFilePath };
+  if (newTitle.trim()) payload.title = newTitle.trim();
+  if (newNumStr.trim() && !isNaN(Number(newNumStr))) payload.chapter_number = Number(newNumStr);
+  if (targetBook.trim()) payload.target_book_id = targetBook.trim();
+  const res = await api("/api/chapters", { method: "PATCH", body: JSON.stringify(payload) });
+  currentFilePath = res.path;
+  toast("Chapter updated!");
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+}
+
+async function promptDeleteCurrentChapter() {
+  if (!currentFilePath || !currentFilePath.includes("/chapters/")) return toast("Select a chapter first");
+  if (!confirm(`Delete chapter "${currentFilePath}"?\n\nA backup is saved in kb/.trash/ and remaining chapters will auto-renumber.`)) return;
+  await api("/api/chapters", {
+    method: "DELETE",
+    body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, renumber: true }),
+  });
+  toast("Chapter deleted & remaining chapters renumbered!");
+  currentFilePath = "";
+  await refreshSeriesCatalog();
+  await reloadActiveView();
 }
 
 async function processStoredUpload(slug, target) {

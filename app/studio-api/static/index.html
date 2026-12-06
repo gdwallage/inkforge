@@ -64,6 +64,8 @@
         <span class="ctx-label">Book</span>
         <select id="bookSelect" class="ctx-select" onchange="onBookChange(this.value)"></select>
         <button class="btn sm" onclick="promptNewBook()" title="Create a new book in this series">+ Book</button>
+        <button class="btn sm" onclick="promptEditBook()" title="Rename or renumber active book">✏️</button>
+        <button class="btn danger sm" onclick="promptDeleteBook()" title="Delete active book (archived safely to trash)">🗑️</button>
       </div>
     </div>
 
@@ -106,9 +108,10 @@
         </div>
 
         <div class="card" style="padding:16px;gap:10px;">
-          <strong style="font-size:0.86rem;color:var(--muted);text-transform:uppercase;">3 · Automated Quality & Reviews</strong>
+          <strong style="font-size:0.86rem;color:var(--muted);text-transform:uppercase;">3 · Automated Quality, Continuity & Reviews</strong>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn primary sm" onclick="runAutopilot('editorial_book')">🔍 1-Click Editor Review (All Chs)</button>
+            <button class="btn primary sm" onclick="runAutopilot('editorial_book')">🔍 1-Click Editor Review (Active Book)</button>
+            <button class="btn primary sm" onclick="runAutopilot('reconcile_series')" title="Renumbers & reconciles continuity across EVERY book & chapter after dynamic adds, deletes, moves, or edits">🩺 1-Click Ghost Editor: Reconcile Whole Series</button>
             <button class="btn sm" onclick="runAutopilot('reader_review_book')">👁️ 1-Click Reader Review (All Chs)</button>
           </div>
         </div>
@@ -410,7 +413,8 @@
         <div class="list-header" style="gap:6px;flex-wrap:wrap;">
           <h2>Manuscript</h2>
           <div style="display:flex;gap:6px;">
-            <button class="btn sm" onclick="aiPlanBookChapters()" title="Use LiteLLM to auto-create chapters from the Book Outline">✨ AI Plan Chs</button>
+            <button class="btn sm" onclick="aiPlanBookChapters()" title="Use LiteLLM to auto-create chapters from the Book Outline">✨ AI Plan</button>
+            <button class="btn sm" onclick="renumberActiveBook()" title="Auto-renumber all chapters cleanly 1..N">🔢</button>
             <button class="btn primary sm" onclick="promptNewChapter()">+ Ch</button>
           </div>
         </div>
@@ -433,6 +437,8 @@
             <input type="checkbox" id="metaPublished" /> Public
           </label>
           <button class="btn primary sm" onclick="saveCurrentFile()">Save</button>
+          <button class="btn sm" onclick="promptEditOrMoveChapter()" title="Rename, renumber, or move this chapter to another book">✏️ Move/Rename</button>
+          <button class="btn danger sm" onclick="promptDeleteCurrentChapter()" title="Delete this chapter (archived safely to trash & renumbered)">🗑️</button>
           <button class="btn sm" onclick="toggleAIDrawer()">⚙️ AI Panel</button>
         </div>
 

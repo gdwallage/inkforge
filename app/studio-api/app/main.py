@@ -1,9 +1,11 @@
 import re
 import json
 import os
+import shutil
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import redis
@@ -347,6 +349,7 @@ def list_series():
                         "published": bool(c_meta.get("published", False)),
                         "word_count": wc,
                     })
+                chapters.sort(key=lambda c: (int(c.get("chapter_number") or 999), c.get("file") or ""))
             books.append({
                 "book_id": b_dir.name,
                 "book_number": b_meta.get("book_number", 1),
@@ -359,10 +362,13 @@ def list_series():
                 "blurb": b_meta.get("blurb", ""),
                 "chapters": chapters,
             })
+        books.sort(key=lambda b: (int(b.get("book_number") or 999), b.get("book_id") or ""))
         kb_files = []
         kb_dir = s_dir / "kb"
         if kb_dir.exists():
             for f in sorted(kb_dir.rglob("*.md")):
+                if ".trash" in f.parts:
+                    continue
                 kb_files.append(f.relative_to(kb_dir).as_posix())
         result.append({
             "series_id": s_dir.name,
@@ -610,6 +616,283 @@ def create_chapter(req: CreateChapterReq):
 
 
 # ---------------------------------------------------------------------------
+# Dynamic Books & Chapters Helpers + Full Add / Change / Move / Delete CRUD
+# ---------------------------------------------------------------------------
+def _slugify(s: str, max_len: int = 55) -> str:
+    out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s or "").lower()).strip("-")
+    while "--" in out:
+        out = out.replace("--", "-")
+    return (out[:max_len].strip("-")) or "item"
+
+
+def _sorted_book_dirs(s_dir: Path) -> List[Tuple[int, Path, Dict[str, Any]]]:
+    """Dynamically returns all books in a series sorted by frontmatter book_number (never hardcoded)."""
+    books: List[Tuple[int, Path, Dict[str, Any]]] = []
+    if not s_dir.exists():
+        return books
+    for d in s_dir.iterdir():
+        if d.is_dir() and d.name not in {"kb", ".git"} and (d / "outline.md").exists():
+            meta, _ = parse_frontmatter((d / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+            try:
+                bnum = int(meta.get("book_number") or 999)
+            except Exception:
+                bnum = 999
+            books.append((bnum, d, meta))
+    books.sort(key=lambda x: (x[0], x[1].name))
+    return books
+
+
+def _sorted_chapter_files(b_dir: Path) -> List[Tuple[int, Path, Dict[str, Any]]]:
+    """Dynamically returns all chapters in a book sorted by frontmatter chapter_number."""
+    ch_dir = b_dir / "chapters"
+    chapters: List[Tuple[int, Path, Dict[str, Any]]] = []
+    if not ch_dir.exists():
+        return chapters
+    for f in ch_dir.glob("*.md"):
+        meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        try:
+            cnum = int(meta.get("chapter_number") or 999)
+        except Exception:
+            m = re.match(r"^(\d+)", f.stem)
+            cnum = int(m.group(1)) if m else 999
+        chapters.append((cnum, f, meta))
+    chapters.sort(key=lambda x: (x[0], x[1].name))
+    return chapters
+
+
+def _archive_to_trash(s_dir: Path, target: Path, reason: str = "delete") -> str:
+    """Safely copies a deleted book folder or chapter file into kb/.trash/ so Unpick or Undo can restore it."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    rel = target.relative_to(s_dir).as_posix()
+    trash_root = s_dir / "kb" / ".trash" / f"{ts}-{_slugify(reason, 28)}-{_slugify(rel, 40)}"
+    trash_root.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_dir():
+        shutil.copytree(target, trash_root, dirs_exist_ok=True)
+    elif target.is_file():
+        trash_root.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, trash_root / target.name)
+    return trash_root.relative_to(s_dir).as_posix()
+
+
+def _append_structure_changelog(series_id: str, source: str, entries: List[str]):
+    if not entries:
+        return
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    cl = s_dir / "kb" / "structure-changelog.md"
+    cl.parent.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    existing = cl.read_text(encoding="utf-8", errors="ignore") if cl.exists() else "# Dynamic Structure Changelog\n\n"
+    block = f"\n## {ts} · {source}\n" + "\n".join(f"- {e}" for e in entries) + "\n"
+    cl.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
+
+
+def _update_chapter_heading(body: str, cnum: int, title: str) -> str:
+    lines = body.splitlines()
+    new_h1 = f"# Chapter {cnum}: {title}"
+    for idx, ln in enumerate(lines[:5]):
+        if ln.strip().startswith("# "):
+            lines[idx] = new_h1
+            return "\n".join(lines) + ("\n" if body.endswith("\n") else "")
+    return f"{new_h1}\n\n{body.lstrip()}"
+
+
+def _renumber_book_chapters(b_dir: Path) -> List[Dict[str, Any]]:
+    """Renumbers all chapters in a book sequentially 1..N without filename collisions."""
+    chapters = _sorted_chapter_files(b_dir)
+    if not chapters:
+        return []
+    ch_dir = b_dir / "chapters"
+    staged: List[Tuple[int, Path, Dict[str, Any], str]] = []
+    # Phase 1: move to temp names so renumbering never collides
+    for new_num, (_, fp, meta) in enumerate(chapters, start=1):
+        raw = fp.read_text(encoding="utf-8", errors="ignore")
+        m, body = parse_frontmatter(raw)
+        tmp = ch_dir / f".tmp-renum-{new_num:03d}-{uuid.uuid4().hex[:6]}.md"
+        fp.rename(tmp)
+        staged.append((new_num, tmp, m, body))
+    # Phase 2: write updated frontmatter/heading and final NN-slug.md name
+    out = []
+    for new_num, tmp, m, body in staged:
+        title = str(m.get("title") or f"Chapter {new_num}").strip()
+        m["chapter_number"] = new_num
+        body = _update_chapter_heading(body, new_num, title)
+        final_name = f"{new_num:02d}-{_slugify(title, 50)}.md"
+        final_fp = ch_dir / final_name
+        if final_fp.exists():
+            final_fp = ch_dir / f"{new_num:02d}-{_slugify(title, 42)}-{new_num}.md"
+        tmp.write_text(dump_frontmatter(m, body), encoding="utf-8")
+        tmp.rename(final_fp)
+        out.append({"chapter_number": new_num, "title": title, "file": final_fp.name})
+    return out
+
+
+def _build_live_structure_manifest(series_id: str, max_chars: int = 4500) -> str:
+    """Returns a live, always-current manifest of ALL Books & Chapters on disk for AI prompts."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    books = _sorted_book_dirs(s_dir)
+    if not books:
+        return "(No books exist in this series yet.)"
+    lines = []
+    for bnum, b_dir, bmeta in books:
+        btitle = bmeta.get("title") or b_dir.name
+        bstatus = bmeta.get("status") or "draft"
+        chs = _sorted_chapter_files(b_dir)
+        lines.append(f"- Book {bnum} [id={b_dir.name}] \"{btitle}\" (status={bstatus}, {len(chs)} chapters)")
+        for cnum, cfp, cmeta in chs:
+            raw = cfp.read_text(encoding="utf-8", errors="ignore")
+            _, cbody = parse_frontmatter(raw)
+            wc = word_count(cbody)
+            ctitle = cmeta.get("title") or cfp.stem
+            pov = cmeta.get("pov") or ""
+            lines.append(f"    - Ch {cnum:02d} [{cfp.name}] \"{ctitle}\" (POV: {pov}, {wc} words)")
+    text = "\n".join(lines)
+    return text[:max_chars]
+
+
+class UpdateBookReq(BaseModel):
+    book_number: Optional[int] = None
+    title: Optional[str] = None
+    blurb: Optional[str] = None
+    target_words: Optional[int] = None
+    status: Optional[str] = None
+    outline: Optional[str] = None
+
+
+@app.patch("/api/books/{series_id}/{book_id}")
+def update_book(series_id: str, book_id: str, req: UpdateBookReq):
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    outline_f = b_dir / "outline.md"
+    if not outline_f.exists():
+        raise HTTPException(404, "Book not found")
+    meta, body = parse_frontmatter(outline_f.read_text(encoding="utf-8", errors="ignore"))
+    changes = []
+    if req.book_number is not None:
+        meta["book_number"] = int(req.book_number)
+        changes.append(f"book_number -> {req.book_number}")
+    if req.title is not None and req.title.strip():
+        meta["title"] = req.title.strip()
+        changes.append(f"title -> {req.title.strip()}")
+    if req.blurb is not None:
+        meta["blurb"] = req.blurb
+    if req.target_words is not None:
+        meta["target_words"] = int(req.target_words)
+    if req.status is not None:
+        meta["status"] = req.status
+    if req.outline is not None:
+        body = req.outline
+        changes.append("outline updated")
+    outline_f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    if changes:
+        _append_structure_changelog(series_id, "Manual Book Update", [f"Updated book `{book_id}`: {', '.join(changes)}"])
+    return {"updated": True, "book_id": book_id, "meta": meta}
+
+
+@app.delete("/api/books/{series_id}/{book_id}")
+def delete_book(series_id: str, book_id: str):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists() or not b_dir.is_dir():
+        raise HTTPException(404, "Book not found")
+    backup = _archive_to_trash(s_dir, b_dir, reason=f"delete-book-{book_id}")
+    shutil.rmtree(b_dir)
+    _append_structure_changelog(series_id, "Manual Book Delete", [f"Deleted book `{book_id}` (archived -> `{backup}`)"])
+    return {"deleted": True, "book_id": book_id, "backup": backup}
+
+
+@app.post("/api/books/{series_id}/{book_id}/renumber")
+def renumber_book_chapters_endpoint(series_id: str, book_id: str):
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, "Book not found")
+    res = _renumber_book_chapters(b_dir)
+    _append_structure_changelog(series_id, "Renumber Chapters", [f"Renumbered {len(res)} chapters in `{book_id}` sequentially 1..{len(res)}"])
+    return {"renumbered": True, "book_id": book_id, "count": len(res), "chapters": res}
+
+
+class UpdateChapterReq(BaseModel):
+    series_id: str
+    chapter_path: str  # relative to BOOKS_DIR, e.g. series/book/chapters/01-foo.md
+    chapter_number: Optional[int] = None
+    title: Optional[str] = None
+    pov: Optional[str] = None
+    tone: Optional[str] = None
+    heat_level: Optional[int] = None
+    status: Optional[str] = None
+    body: Optional[str] = None
+    target_book_id: Optional[str] = None  # if set, moves chapter into another book
+
+
+@app.patch("/api/chapters")
+def update_or_move_chapter(req: UpdateChapterReq):
+    src = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not src.exists() or not src.is_file():
+        raise HTTPException(404, "Chapter not found")
+    meta, body = parse_frontmatter(src.read_text(encoding="utf-8", errors="ignore"))
+    changes = []
+    if req.chapter_number is not None:
+        meta["chapter_number"] = int(req.chapter_number)
+        changes.append(f"chapter_number -> {req.chapter_number}")
+    if req.title is not None and req.title.strip():
+        meta["title"] = req.title.strip()
+        changes.append(f"title -> {req.title.strip()}")
+    if req.pov is not None:
+        meta["pov"] = req.pov
+    if req.tone is not None:
+        meta["tone"] = req.tone
+    if req.heat_level is not None:
+        meta["heat_level"] = int(req.heat_level)
+    if req.status is not None:
+        meta["status"] = req.status
+    if req.body is not None:
+        body = req.body
+        changes.append("body updated")
+
+    cnum = int(meta.get("chapter_number") or 1)
+    ctitle = str(meta.get("title") or src.stem).strip()
+    body = _update_chapter_heading(body, cnum, ctitle)
+
+    # Determine destination directory (same book or moved to target_book_id)
+    dest_dir = src.parent
+    if req.target_book_id:
+        dest_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.target_book_id}/chapters")
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        changes.append(f"moved -> {req.target_book_id}")
+
+    new_fname = f"{cnum:02d}-{_slugify(ctitle, 50)}.md"
+    dest = dest_dir / new_fname
+    if dest != src and dest.exists():
+        dest = dest_dir / f"{cnum:02d}-{_slugify(ctitle, 42)}-{uuid.uuid4().hex[:4]}.md"
+
+    dest.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    if dest != src and src.exists():
+        src.unlink()
+    new_rel = dest.relative_to(BOOKS_DIR).as_posix()
+    if changes:
+        _append_structure_changelog(req.series_id, "Manual Chapter Update", [f"Updated `{req.chapter_path}` -> `{new_rel}` ({', '.join(changes)})"])
+    return {"updated": True, "path": new_rel, "meta": meta}
+
+
+class DeleteChapterReq(BaseModel):
+    series_id: str
+    chapter_path: str
+    renumber: bool = True
+
+
+@app.delete("/api/chapters")
+def delete_chapter(req: DeleteChapterReq):
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "Chapter not found")
+    b_dir = target.parent.parent
+    backup = _archive_to_trash(s_dir, target, reason=f"delete-ch-{target.stem}")
+    target.unlink()
+    renum = _renumber_book_chapters(b_dir) if req.renumber else []
+    _append_structure_changelog(req.series_id, "Manual Chapter Delete", [f"Deleted `{req.chapter_path}` (archived -> `{backup}`)"])
+    return {"deleted": True, "path": req.chapter_path, "backup": backup, "renumbered_count": len(renum)}
+
+
+# ---------------------------------------------------------------------------
 # Skills Discovery & Custom Skill Editing
 # ---------------------------------------------------------------------------
 @app.get("/api/skills")
@@ -810,7 +1093,47 @@ def _load_series_context(series_id: str) -> str:
         if lines:
             chunks.append(f"### {heading}\n" + "\n".join(lines))
 
+    # Always inject live dynamic Books & Chapters manifest + recent structural changes so AI never assumes fixed structure
+    live_struct = _build_live_structure_manifest(series_id, max_chars=2600)
+    if live_struct:
+        chunks.append("### LIVE SERIES STRUCTURE (DYNAMIC BOOKS & CHAPTERS — ALWAYS OBEY THIS CURRENT STATE)\n" + live_struct)
+    cl_path = s_dir / "kb/structure-changelog.md"
+    if cl_path.exists():
+        cl_txt = cl_path.read_text(encoding="utf-8", errors="ignore").strip()
+        if cl_txt:
+            chunks.append("### RECENT DYNAMIC STRUCTURE CHANGES (ADDS / DELETES / MOVES / EDITS)\n" + cl_txt[-1200:])
+
     return "\n\n".join(chunks)
+
+
+def _build_chapter_continuity_window(chapter_file: Path) -> str:
+    """Dynamically loads the live Book outline + immediately preceding and following chapters on disk."""
+    b_dir = chapter_file.parent.parent
+    parts = []
+    out_f = b_dir / "outline.md"
+    if out_f.exists():
+        om, ob = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+        parts.append(
+            f"### CURRENT BOOK OUTLINE: Book {om.get('book_number', '?')} — {om.get('title', b_dir.name)}\n"
+            + ob[:1800]
+        )
+    chs = _sorted_chapter_files(b_dir)
+    idx = next((i for i, (_, fp, _) in enumerate(chs) if fp.resolve() == chapter_file.resolve()), -1)
+    if idx > 0:
+        pnum, pfp, pm = chs[idx - 1]
+        _, pbody = parse_frontmatter(pfp.read_text(encoding="utf-8", errors="ignore"))
+        parts.append(
+            f"### IMMEDIATELY PRECEDING CHAPTER ON DISK (Ch {pnum}: {pm.get('title', pfp.stem)})\n"
+            f"(Tail excerpt — bridge cleanly from this exact ending):\n{pbody[-1000:]}"
+        )
+    if idx != -1 and idx + 1 < len(chs):
+        nnum, nfp, nm = chs[idx + 1]
+        _, nbody = parse_frontmatter(nfp.read_text(encoding="utf-8", errors="ignore"))
+        parts.append(
+            f"### IMMEDIATELY FOLLOWING CHAPTER ON DISK (Ch {nnum}: {nm.get('title', nfp.stem)})\n"
+            f"(Opening / beat sheet — set up smoothly into this):\n{nbody[:750]}"
+        )
+    return "\n\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
@@ -1414,6 +1737,9 @@ async def ai_ghostwrite(req: GhostwriteReq):
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
     sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(req.series_id))
+    cont_win = _build_chapter_continuity_window(target)
+    if cont_win:
+        sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
 
     if req.include_research:
         q = req.direction or meta.get("title", "") or body[-400:]
@@ -1612,6 +1938,364 @@ async def _llm_json_array(client: httpx.AsyncClient, model: str, system_prompt: 
         return arr if isinstance(arr, list) else []
     except Exception:
         return []
+
+
+async def _llm_json_object(client: httpx.AsyncClient, model: str, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
+    r = await client.post(
+        f"{LITELLM_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+        json={
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.4,
+        },
+    )
+    r.raise_for_status()
+    raw = r.json()["choices"][0]["message"]["content"].strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    if start == -1 or end == -1:
+        return {}
+    try:
+        obj = json.loads(raw[start : end + 1])
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+async def _apply_dynamic_book_chapter_ops(
+    client: httpx.AsyncClient,
+    series_id: str,
+    title: str,
+    user_mat: str,
+    effective_model: str,
+    slug: str,
+    job: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Fully dynamic Book & Chapter restructuring from any uploaded file.
+    Nothing is fixed: uploads can ADD, CHANGE (rename, renumber, rewrite outline/beats/prose, POV, heat),
+    MOVE chapters between books, or DELETE any Book or Chapter.
+    All deletions are snapshotted into kb/.trash/ and recorded in provenance so Unpick can restore them.
+    """
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    live_manifest = _build_live_structure_manifest(series_id, max_chars=5500)
+    gr_path = s_dir / "kb/ground-rules.md"
+    ground_rules = gr_path.read_text(encoding="utf-8", errors="ignore")[:1800] if gr_path.exists() else ""
+
+    sys_prompt = (
+        "You are InkForge's Dynamic Series & Manuscript Architect. NOTHING in this series is fixed—every book and chapter is dynamic.\n"
+        "Inspect the LIVE CURRENT BOOKS & CHAPTERS manifest below and the AUTHOR'S UPLOADED FILE.\n"
+        "Determine every Book and Chapter operation warranted by the upload: ADD, CHANGE (rename, renumber, update blurb/outline/beats/POV/heat/prose), "
+        "MOVE (move a chapter to another book), or DELETE (only delete a book or chapter if the upload explicitly asks to remove/cut/merge/drop/delete it).\n"
+        "Return ONLY a valid JSON object (no markdown fences, no commentary) with this exact schema:\n"
+        "{\n"
+        '  "book_ops": [\n'
+        '    {"action":"add|change|delete","book_id":"","book_number":1,"new_book_number":null,"title":"","blurb":"","outline":"","replace_outline":false}\n'
+        "  ],\n"
+        '  "chapter_ops": [\n'
+        '    {"action":"add|change|delete|move","book_id":"","book_number":1,"target_book_id":"","target_book_number":null,"chapter_number":1,"new_chapter_number":null,"title":"","pov":"","tone":"","heat_level":1,"beats":"","content":"","replace_body":false}\n'
+        "  ]\n"
+        "}\n"
+        "Rules:\n"
+        "- Match existing books by book_id or book_number; match existing chapters by chapter_number or title.\n"
+        "- For `replace_outline: true` or `replace_body: true`, set true when the upload provides a replacement/rewrite; false when adding/augmenting.\n"
+        "- If the upload does NOT mention changing books or chapters, return empty arrays.\n\n"
+        + (f"=== MANDATORY GROUND RULES ===\n{ground_rules}\n\n" if ground_rules else "")
+        + f"=== LIVE CURRENT BOOKS & CHAPTERS ({series_id}) ===\n{live_manifest}"
+    )
+
+    if job is not None:
+        job["progress"] = f"Analysing dynamic Book & Chapter add/change/move/delete ops ({effective_model})..."
+
+    ops = await _llm_json_object(client, effective_model, sys_prompt, user_mat)
+    book_ops = ops.get("book_ops") if isinstance(ops.get("book_ops"), list) else []
+    chapter_ops = ops.get("chapter_ops") if isinstance(ops.get("chapter_ops"), list) else []
+
+    created_files: List[str] = []
+    enriched_files: List[str] = []
+    deleted_backups: List[Dict[str, Any]] = []
+    changelog_entries: List[str] = []
+    affected_books_for_renumber: set[str] = set()
+
+    def _book_lookup() -> Tuple[Dict[int, Path], Dict[str, Path]]:
+        by_num: Dict[int, Path] = {}
+        by_id: Dict[str, Path] = {}
+        for bnum, b_dir, _ in _sorted_book_dirs(s_dir):
+            by_num[bnum] = b_dir
+            by_id[b_dir.name] = b_dir
+        return by_num, by_id
+
+    def _find_book(op: Dict[str, Any], id_key: str = "book_id", num_key: str = "book_number") -> Optional[Path]:
+        by_num, by_id = _book_lookup()
+        bid = str(op.get(id_key) or "").strip()
+        if bid and bid in by_id:
+            return by_id[bid]
+        bnum = op.get(num_key)
+        if bnum is not None and str(bnum).isdigit() and int(bnum) in by_num:
+            return by_num[int(bnum)]
+        # Fuzzy match by title
+        t_wanted = str(op.get("title") or "").strip().lower()
+        if t_wanted:
+            for _, b_dir, bmeta in _sorted_book_dirs(s_dir):
+                if str(bmeta.get("title") or "").strip().lower() == t_wanted:
+                    return b_dir
+        return None
+
+    # 1. Execute BOOK operations (add / change / delete)
+    b_counts = {"added": 0, "changed": 0, "deleted": 0}
+    for op in book_ops:
+        if not isinstance(op, dict):
+            continue
+        act = str(op.get("action") or "change").strip().lower()
+        existing_dir = _find_book(op)
+
+        if act == "delete":
+            if existing_dir and existing_dir.exists():
+                bkp = _archive_to_trash(s_dir, existing_dir, reason=f"upload-{slug}-del-book")
+                rel = existing_dir.relative_to(s_dir).as_posix()
+                shutil.rmtree(existing_dir)
+                deleted_backups.append({"original_rel": rel, "backup_rel": bkp, "is_dir": True})
+                b_counts["deleted"] += 1
+                changelog_entries.append(f"Deleted book `{rel}` via upload '{title}' (backup: `{bkp}`)")
+            continue
+
+        if act == "add" or existing_dir is None:
+            by_num, _ = _book_lookup()
+            bnum = int(op.get("new_book_number") or op.get("book_number") or (max(by_num.keys(), default=0) + 1))
+            btitle = str(op.get("title") or f"Book {bnum}").strip()
+            bid = f"book-{bnum}-{_slugify(btitle, 45)}"
+            b_dir = safe_subpath(s_dir, bid)
+            (b_dir / "chapters").mkdir(parents=True, exist_ok=True)
+            meta = {
+                "book_id": bid,
+                "series_id": series_id,
+                "book_number": bnum,
+                "title": btitle,
+                "target_words": 85000,
+                "status": "draft",
+                "published": False,
+                "adult_content": True,
+                "blurb": str(op.get("blurb") or ""),
+            }
+            outline_body = str(op.get("outline") or f"# Book {bnum}: {btitle}\n").strip()
+            out_f = b_dir / "outline.md"
+            out_f.write_text(dump_frontmatter(meta, outline_body), encoding="utf-8")
+            created_files.append(out_f.relative_to(s_dir).as_posix())
+            b_counts["added"] += 1
+            changelog_entries.append(f"Added Book {bnum} `{bid}` (\"{btitle}\") via upload '{title}'")
+        else:
+            out_f = existing_dir / "outline.md"
+            meta, body = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+            if op.get("new_book_number") is not None and str(op.get("new_book_number")).isdigit():
+                meta["book_number"] = int(op["new_book_number"])
+            if op.get("title"):
+                meta["title"] = str(op["title"]).strip()
+            if op.get("blurb"):
+                meta["blurb"] = str(op["blurb"]).strip()
+            outline_add = str(op.get("outline") or "").strip()
+            if outline_add:
+                if op.get("replace_outline"):
+                    body = outline_add
+                else:
+                    body = body.rstrip() + f"\n\n## Augmented ({title})\n{outline_add}\n"
+            out_f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+            enriched_files.append(out_f.relative_to(s_dir).as_posix())
+            b_counts["changed"] += 1
+            changelog_entries.append(f"Updated Book `{existing_dir.name}` (\"{meta.get('title')}\") via upload '{title}'")
+
+    # 2. Execute CHAPTER operations (add / change / move / delete)
+    c_counts = {"added": 0, "changed": 0, "moved": 0, "deleted": 0}
+
+    def _find_chapter(b_dir: Path, op: Dict[str, Any]) -> Optional[Path]:
+        cnum = op.get("chapter_number")
+        t_wanted = str(op.get("title") or "").strip().lower()
+        chs = _sorted_chapter_files(b_dir)
+        if cnum is not None and str(cnum).isdigit():
+            for num, fp, _ in chs:
+                if num == int(cnum):
+                    return fp
+        if t_wanted:
+            for _, fp, cm in chs:
+                if str(cm.get("title") or "").strip().lower() == t_wanted:
+                    return fp
+        return None
+
+    for op in chapter_ops:
+        if not isinstance(op, dict):
+            continue
+        act = str(op.get("action") or "change").strip().lower()
+        b_dir = _find_book(op)
+        if b_dir is None:
+            # Fallback to first book if only 1 exists or create book if book_number given
+            all_b = _sorted_book_dirs(s_dir)
+            if not all_b:
+                continue
+            b_dir = all_b[0][1]
+
+        ch_dir = b_dir / "chapters"
+        ch_dir.mkdir(parents=True, exist_ok=True)
+        existing_ch = _find_chapter(b_dir, op)
+
+        if act == "delete":
+            if existing_ch and existing_ch.exists():
+                bkp = _archive_to_trash(s_dir, existing_ch, reason=f"upload-{slug}-del-ch")
+                rel = existing_ch.relative_to(s_dir).as_posix()
+                existing_ch.unlink()
+                deleted_backups.append({"original_rel": rel, "backup_rel": bkp, "is_dir": False})
+                affected_books_for_renumber.add(b_dir.name)
+                c_counts["deleted"] += 1
+                changelog_entries.append(f"Deleted chapter `{rel}` via upload '{title}' (backup: `{bkp}`)")
+            continue
+
+        if act == "move" and existing_ch and existing_ch.exists():
+            dest_book = _find_book(op, id_key="target_book_id", num_key="target_book_number")
+            if dest_book and dest_book != b_dir:
+                dest_ch_dir = dest_book / "chapters"
+                dest_ch_dir.mkdir(parents=True, exist_ok=True)
+                cm, cbody = parse_frontmatter(existing_ch.read_text(encoding="utf-8", errors="ignore"))
+                new_num = int(op.get("new_chapter_number") or (len(_sorted_chapter_files(dest_book)) + 1))
+                cm["chapter_number"] = new_num
+                if op.get("title"):
+                    cm["title"] = str(op["title"]).strip()
+                ctitle = str(cm.get("title") or existing_ch.stem)
+                cbody = _update_chapter_heading(cbody, new_num, ctitle)
+                dest_fp = dest_ch_dir / f"{new_num:02d}-{_slugify(ctitle, 50)}.md"
+                if dest_fp.exists():
+                    dest_fp = dest_ch_dir / f"{new_num:02d}-{_slugify(ctitle, 42)}-{uuid.uuid4().hex[:4]}.md"
+                dest_fp.write_text(dump_frontmatter(cm, cbody), encoding="utf-8")
+                old_rel = existing_ch.relative_to(s_dir).as_posix()
+                existing_ch.unlink()
+                affected_books_for_renumber.add(b_dir.name)
+                affected_books_for_renumber.add(dest_book.name)
+                enriched_files.append(dest_fp.relative_to(s_dir).as_posix())
+                c_counts["moved"] += 1
+                changelog_entries.append(f"Moved chapter `{old_rel}` -> `{dest_fp.relative_to(s_dir).as_posix()}` via upload '{title}'")
+            continue
+
+        if act == "add" or existing_ch is None:
+            existing_chs = _sorted_chapter_files(b_dir)
+            cnum = int(op.get("new_chapter_number") or op.get("chapter_number") or (max((n for n, _, _ in existing_chs), default=0) + 1))
+            ctitle = str(op.get("title") or f"Chapter {cnum}").strip()
+            cm = {
+                "chapter_number": cnum,
+                "title": ctitle,
+                "pov": str(op.get("pov") or "Gemma Lewis"),
+                "tone": str(op.get("tone") or "Domestic Dark Comedy / Suburban Noir"),
+                "heat_level": int(op.get("heat_level") if op.get("heat_level") is not None else 1),
+                "status": "draft",
+                "published": False,
+                "active_secrets": [],
+            }
+            beats = str(op.get("beats") or "").strip()
+            content = str(op.get("content") or "").strip()
+            parts = [f"# Chapter {cnum}: {ctitle}"]
+            if beats:
+                parts.append(f"<!-- Scene Beat Sheet:\n{beats}\n-->")
+            if content:
+                parts.append(content)
+            fname = f"{cnum:02d}-{_slugify(ctitle, 50)}.md"
+            fp = ch_dir / fname
+            if fp.exists():
+                fp = ch_dir / f"{cnum:02d}-{_slugify(ctitle, 42)}-{uuid.uuid4().hex[:4]}.md"
+            fp.write_text(dump_frontmatter(cm, "\n\n".join(parts) + "\n"), encoding="utf-8")
+            created_files.append(fp.relative_to(s_dir).as_posix())
+            affected_books_for_renumber.add(b_dir.name)
+            c_counts["added"] += 1
+            changelog_entries.append(f"Added chapter `{fp.relative_to(s_dir).as_posix()}` (\"{ctitle}\") via upload '{title}'")
+        else:
+            cm, cbody = parse_frontmatter(existing_ch.read_text(encoding="utf-8", errors="ignore"))
+            if op.get("new_chapter_number") is not None and str(op.get("new_chapter_number")).isdigit():
+                cm["chapter_number"] = int(op["new_chapter_number"])
+                affected_books_for_renumber.add(b_dir.name)
+            if op.get("title"):
+                cm["title"] = str(op["title"]).strip()
+            if op.get("pov"):
+                cm["pov"] = str(op["pov"]).strip()
+            if op.get("tone"):
+                cm["tone"] = str(op["tone"]).strip()
+            if op.get("heat_level") is not None:
+                try:
+                    cm["heat_level"] = int(op["heat_level"])
+                except Exception:
+                    pass
+            beats = str(op.get("beats") or "").strip()
+            content = str(op.get("content") or "").strip()
+            if op.get("replace_body") and (content or beats):
+                cnum = int(cm.get("chapter_number") or 1)
+                ctitle = str(cm.get("title") or existing_ch.stem)
+                parts = [f"# Chapter {cnum}: {ctitle}"]
+                if beats:
+                    parts.append(f"<!-- Scene Beat Sheet:\n{beats}\n-->")
+                if content:
+                    parts.append(content)
+                cbody = "\n\n".join(parts) + "\n"
+            else:
+                if beats:
+                    cbody = cbody.rstrip() + f"\n\n<!-- Scene Beat Sheet ({title}):\n{beats}\n-->\n"
+                if content:
+                    cbody = cbody.rstrip() + f"\n\n## Augmented ({title})\n{content}\n"
+            cnum = int(cm.get("chapter_number") or 1)
+            ctitle = str(cm.get("title") or existing_ch.stem)
+            cbody = _update_chapter_heading(cbody, cnum, ctitle)
+            existing_ch.write_text(dump_frontmatter(cm, cbody), encoding="utf-8")
+            enriched_files.append(existing_ch.relative_to(s_dir).as_posix())
+            c_counts["changed"] += 1
+            changelog_entries.append(f"Updated chapter `{existing_ch.relative_to(s_dir).as_posix()}` (\"{ctitle}\") via upload '{title}'")
+
+    # Cleanly renumber any books where chapters were deleted, moved, inserted, or reordered
+    for bname in sorted(affected_books_for_renumber):
+        bd = s_dir / bname
+        if bd.exists():
+            _renumber_book_chapters(bd)
+
+    _append_structure_changelog(series_id, f"Upload: {title}", changelog_entries)
+    _record_upload_provenance(
+        series_id,
+        slug,
+        title,
+        created_files,
+        enriched_files,
+        deleted_backups=deleted_backups,
+    )
+    return {
+        "books": b_counts,
+        "chapters": c_counts,
+        "changelog": changelog_entries,
+        "created_files": created_files,
+        "enriched_files": enriched_files,
+        "deleted_backups": deleted_backups,
+    }
+
+
+async def _run_books_chapters_upload_job(
+    job_id: str,
+    series_id: str,
+    title: str,
+    instruction: str,
+    combined: str,
+    effective_model: str,
+    slug: str,
+):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED MATERIAL ({title}) ===\n{combined[:22000]}"
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            res = await _apply_dynamic_book_chapter_ops(client, series_id, title, user_mat, effective_model, slug, job=job)
+        bc, cc = res["books"], res["chapters"]
+        lines = [
+            f"Books: +{bc['added']} added, ~{bc['changed']} changed, -{bc['deleted']} deleted",
+            f"Chapters: +{cc['added']} added, ~{cc['changed']} changed, ⇄{cc['moved']} moved, -{cc['deleted']} deleted",
+        ] + res["changelog"][:20]
+        job.update(
+            status="done",
+            progress="Books & Chapters Updated!",
+            summary="Dynamic Book & Chapter restructuring complete:\n- " + "\n- ".join(lines),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
 
 
 async def _run_augment_job(
@@ -1850,29 +2534,22 @@ async def _run_augment_job(
                 else: p_enr += 1
             report.append(f"Pass 5/6 · Plotlines: {p_new} created, {p_enr} enriched")
 
-            # PASS 6/6: Books (Act I / II / III Outlines)
-            job["progress"] = f"Pass 6/6: Deep-augmenting Book Outlines ({effective_model})..."
-            books_out = await _llm_json_array(
+            # PASS 6/6: Dynamic Books & Chapters (ADD / CHANGE / MOVE / DELETE — nothing is fixed!)
+            job["progress"] = f"Pass 6/6: Dynamic Books & Chapters (Add/Change/Move/Delete) ({effective_model})..."
+            bc_res = await _apply_dynamic_book_chapter_ops(
                 client,
-                effective_model,
-                "Extract ALL new Books OR new Act I / II / III plot additions for existing Books (match existing book_number 1, 2, 3...). "
-                'Return ONLY a JSON array: [{"book_number":1,"title":"","blurb":"","outline":"Markdown Act I/II/III additions"}]\n\n' + existing_ctx,
+                series_id,
+                title,
                 user_mat,
+                effective_model,
+                job.get("slug") or slug,
+                job=job,
             )
-            b_new, b_enr = 0, 0
-            for idx, b in enumerate(books_out, start=1):
-                if not isinstance(b, dict):
-                    continue
-                bnum = int(b.get("book_number") or idx)
-                btitle = str(b.get("title") or f"Book {bnum}").strip()
-                bid = book_id_by_num.get(bnum) or f"book-{bnum}-{slugify(btitle)[:45]}"
-                book_id_by_num[bnum] = bid
-                (s_dir / bid / "chapters").mkdir(parents=True, exist_ok=True)
-                meta = {"book_id": bid, "series_id": series_id, "book_number": bnum, "title": btitle, "target_words": 85000, "status": "draft", "published": False, "adult_content": True, "blurb": str(b.get("blurb") or "")}
-                st = _merge_or_create_entity(s_dir / bid / "outline.md", meta, str(b.get("outline") or ""), title)
-                if st == "created": b_new += 1
-                else: b_enr += 1
-            report.append(f"Pass 6/6 · Books: {b_new} created, {b_enr} enriched")
+            bc, cc = bc_res["books"], bc_res["chapters"]
+            report.append(
+                f"Pass 6/6 · Dynamic Books (+{bc['added']}/~{bc['changed']}/-{bc['deleted']}) & "
+                f"Chapters (+{cc['added']}/~{cc['changed']}/⇄{cc['moved']}/-{cc['deleted']})"
+            )
 
         # Track provenance for unpicking across all 6 passes
         _record_upload_provenance(series_id, job.get("slug") or slug, title, [], ["series-bible.md"])
@@ -1971,11 +2648,19 @@ def _manifest_path(series_id: str, slug: str) -> Path:
     return safe_subpath(_uploads_dir(series_id), f"{slug}.manifest.json")
 
 
-def _record_upload_provenance(series_id: str, slug: str, title: str, created_files: List[str], enriched_files: List[str], rag_key: str = ""):
+def _record_upload_provenance(
+    series_id: str,
+    slug: str,
+    title: str,
+    created_files: List[str],
+    enriched_files: List[str],
+    rag_key: str = "",
+    deleted_backups: Optional[List[Dict[str, Any]]] = None,
+):
     if not slug:
         return
     mp = _manifest_path(series_id, slug)
-    data = {"slug": slug, "title": title, "created_files": [], "enriched_files": [], "rag_keys": []}
+    data = {"slug": slug, "title": title, "created_files": [], "enriched_files": [], "rag_keys": [], "deleted_backups": []}
     if mp.exists():
         try:
             data = json.loads(mp.read_text(encoding="utf-8"))
@@ -1986,6 +2671,8 @@ def _record_upload_provenance(series_id: str, slug: str, title: str, created_fil
     data["enriched_files"] = sorted(set(data.get("enriched_files", []) + enriched_files))
     if rag_key:
         data["rag_keys"] = sorted(set(data.get("rag_keys", []) + [rag_key]))
+    if deleted_backups:
+        data["deleted_backups"] = list(data.get("deleted_backups", [])) + list(deleted_backups)
     mp.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -2147,7 +2834,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 break
             s_dir = safe_subpath(BOOKS_DIR, s_id)
             wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
-            book_dirs = sorted([d for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
+            book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
             if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"}:
                 book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
             elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"} and book_dirs:
@@ -2159,7 +2846,9 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 b_id = b_dir.name
                 ch_dir = b_dir / "chapters"
                 ch_dir.mkdir(parents=True, exist_ok=True)
-                ch_files = sorted(ch_dir.glob("*.md"))
+                if req.action == "reconcile_series":
+                    _renumber_book_chapters(b_dir)
+                ch_files = [fp for _, fp, _ in _sorted_chapter_files(b_dir)]
 
                 # Auto-plan chapters if requested or if a book has <= 1 chapter
                 if req.action == "plan_all_books" or (req.action.startswith("ghostwrite") and len(ch_files) <= 1):
@@ -2175,7 +2864,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             )
                         )
                         completed_items.append(f"Planned {pr['created_count']} chapters for {b_id}")
-                        ch_files = sorted(ch_dir.glob("*.md"))
+                        ch_files = [fp for _, fp, _ in _sorted_chapter_files(b_dir)]
                     except Exception as e:
                         completed_items.append(f"Plan skip {b_id}: {e}")
                     if req.action == "plan_all_books":
@@ -2216,17 +2905,27 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
                         completed_items.append(f"Drafted {b_id}/{cf.name}")
 
-                    elif req.action == "editorial_book":
+                    elif req.action in {"editorial_book", "reconcile_series"}:
                         if wc < 150:
                             continue
-                        job["progress"] = f"Editorial Polish {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        mode_label = "Ghost Editor Reconcile" if req.action == "reconcile_series" else "Editorial Polish"
+                        job["progress"] = f"{mode_label} {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        cont_win = _build_chapter_continuity_window(cf)
+                        ed_instr = (
+                            "Perform a De-AI line-edit, Ground Rules check, AND dynamic continuity reconciliation. "
+                            "Books and chapters in this series change dynamically (added, deleted, moved, or rewritten). "
+                            "Ensure this chapter bridges seamlessly from the immediately preceding chapter and sets up the next chapter, "
+                            "remove any dangling references to deleted/changed books or chapters, keep the chapter heading accurate, "
+                            "sharpen British West Midlands dialogue, strip AI clichés, and return ONLY the improved chapter prose.\n\n"
+                            + (f"=== LIVE BOOK & NEIGHBOURING CHAPTERS ===\n{cont_win}" if cont_win else "")
+                        )
                         res = await run_ai(
                             AIGenerateReq(
                                 series_id=s_id,
                                 mode="polish",
                                 model="planner-deep",
                                 heat_level=int(cmeta.get("heat_level") or 1),
-                                instruction="Perform a De-AI line-edit and Ground Rules continuity polish. Preserve every plot beat, sharpen British West Midlands dialogue, strip AI clichés, and return ONLY the improved chapter prose.",
+                                instruction=ed_instr,
                                 current_text=cbody,
                                 skill_ids=wf_plan.get("stage_5_edit", []),
                                 include_kb=True,
@@ -2234,7 +2933,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             )
                         )
                         cf.write_text(dump_frontmatter(cmeta, res["output"]), encoding="utf-8")
-                        completed_items.append(f"Edited {cf.name} (score {res['lint']['quality_score']}/100)")
+                        completed_items.append(f"{mode_label} {b_id}/{cf.name} (score {res['lint']['quality_score']}/100)")
 
                     elif req.action == "reader_review_book":
                         if wc < 150:
@@ -2328,13 +3027,42 @@ def unpick_and_delete_upload(slug: str, series_id: str = "suburban-secrets"):
     deleted_files = []
     cleaned_files = []
 
-    # 1. Remove files created exclusively by this upload
+    # 1. Remove files created exclusively by this upload (and empty book dirs if outline.md was created by it)
+    restored_items = []
     for rel in manifest.get("created_files", []):
         try:
             fp = safe_subpath(s_dir, rel)
             if fp.exists() and fp.is_file():
                 fp.unlink()
                 deleted_files.append(rel)
+                if fp.name == "outline.md":
+                    b_dir = fp.parent
+                    ch_dir = b_dir / "chapters"
+                    if ch_dir.exists() and not any(ch_dir.iterdir()):
+                        ch_dir.rmdir()
+                    if b_dir.exists() and not any(b_dir.iterdir()):
+                        b_dir.rmdir()
+        except Exception:
+            pass
+
+    # 1b. Restore any books/chapters that were deleted by this upload from kb/.trash/
+    for bk in manifest.get("deleted_backups", []):
+        try:
+            orig_rel = bk.get("original_rel")
+            bkp_rel = bk.get("backup_rel")
+            if not orig_rel or not bkp_rel:
+                continue
+            orig_p = safe_subpath(s_dir, orig_rel)
+            bkp_p = safe_subpath(s_dir, bkp_rel)
+            if bkp_p.exists() and not orig_p.exists():
+                if bk.get("is_dir"):
+                    shutil.copytree(bkp_p, orig_p, dirs_exist_ok=True)
+                else:
+                    orig_p.parent.mkdir(parents=True, exist_ok=True)
+                    files_in_bkp = list(bkp_p.glob("*"))
+                    if files_in_bkp:
+                        shutil.copy2(files_in_bkp[0], orig_p)
+                restored_items.append(orig_rel)
         except Exception:
             pass
 
@@ -2386,8 +3114,13 @@ def unpick_and_delete_upload(slug: str, series_id: str = "suburban-secrets"):
         "title": title,
         "deleted_files": deleted_files,
         "cleaned_files": cleaned_files,
+        "restored_items": restored_items,
         "purged_rag_items": purged_rag,
-        "summary": f"Unpicked '{title}': removed {len(deleted_files)} created files, stripped augmented sections from {len(cleaned_files)} existing files, and purged {purged_rag} RAG items.",
+        "summary": (
+            f"Unpicked '{title}': removed {len(deleted_files)} created files, "
+            f"stripped augmented sections from {len(cleaned_files)} files, "
+            f"restored {len(restored_items)} deleted books/chapters, and purged {purged_rag} RAG items."
+        ),
     }
 
 
@@ -2529,6 +3262,8 @@ async def process_stored_upload(slug: str, req: ProcessUploadReq):
     }
     if req.target in {"characters", "locations", "relationships", "plotlines"}:
         asyncio.create_task(_run_single_ontology_pass(job_id, req.series_id, req.target, title, req.instruction, expanded_body, effective_model))
+    elif req.target == "books_chapters":
+        asyncio.create_task(_run_books_chapters_upload_job(job_id, req.series_id, title, req.instruction, expanded_body, effective_model, slug))
     else:
         asyncio.create_task(_run_augment_job(job_id, req.series_id, req.book_id, req.target, title, req.instruction, expanded_body, [], effective_model))
     return {"job_id": job_id, "status": "running", "title": title, "rag_placeholders_expanded": rag_count}
