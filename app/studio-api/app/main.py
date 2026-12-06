@@ -467,6 +467,8 @@ class ElaborateEntityReq(BaseModel):
     kind: str
     meta: Dict[str, Any]
     body: str = ""
+    section_label: Optional[str] = None
+    section_text: Optional[str] = None
     instruction: str = "Elaborate this with vivid, grounded British detail, hidden tensions, sensory specifics, and concrete hooks for the series."
     model: Optional[str] = None
     skill_ids: List[str] = []
@@ -483,9 +485,9 @@ async def elaborate_entity(req: ElaborateEntityReq):
         for sid in req.skill_ids if sid in all_skills
     ]
     sys_parts = [
-        "You are InkForge, a master British fiction architect helping elaborate a story bible entry.",
-        f"Entity Type: {req.kind}. Keep tone aligned with the series (West Midlands suburban noir, dark comedy, adult intrigue).",
-        "Return rich, well-structured Markdown notes ready to save directly into the entry body.",
+        "You are InkForge, a master British fiction architect helping build rich collateral for an AI novel author.",
+        f"Entity Type: {req.kind}." + (f" Focus specifically on the section: {req.section_label}." if req.section_label else ""),
+        "Return rich, concrete, well-structured Markdown prose/notes ready to save directly into this section.",
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
@@ -493,8 +495,8 @@ async def elaborate_entity(req: ElaborateEntityReq):
 
     user_msg = (
         f"Entry Metadata:\n{json.dumps(req.meta, indent=2)}\n\n"
-        f"Current Notes:\n{req.body}\n\n"
-        f"Elaboration Goal:\n{req.instruction}"
+        + (f"Current '{req.section_label}' Content:\n{req.section_text or ''}\n\n" if req.section_label else f"Current Notes:\n{req.body}\n\n")
+        + f"Elaboration Goal:\n{req.instruction}"
     )
     try:
         async with httpx.AsyncClient(timeout=240.0) as client:
@@ -743,11 +745,12 @@ def list_media_items(series_id: str = "suburban-secrets"):
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT id, source_path, media_type, title, status, error_message,
-                   transcript_preview, chunk_count, duration_seconds, updated_at
-            FROM media_items
-            WHERE series_id = %s
-            ORDER BY updated_at DESC
+            SELECT mi.id, mi.source_path, mi.media_type, mi.title, mi.status, mi.error_message,
+                   mi.transcript_preview, mi.chunk_count, mi.duration_seconds, mi.updated_at,
+                   (SELECT COUNT(*) FROM research_chunks rc WHERE rc.media_item_id = mi.id AND rc.embedding IS NOT NULL) AS embedded_count
+            FROM media_items mi
+            WHERE mi.series_id = %s
+            ORDER BY mi.updated_at DESC
             LIMIT 100
             """,
             (series_id,),
@@ -762,13 +765,137 @@ def list_media_items(series_id: str = "suburban-secrets"):
                 "status": r[4],
                 "error_message": r[5],
                 "transcript_preview": r[6],
-                "chunk_count": r[7],
-                "duration_seconds": r[8],
+                "chunk_count": r[7] or 0,
+                "embedded_count": r[10] or 0,
+                "duration_seconds": r[8] or 0,
                 "updated_at": r[9].isoformat() if r[9] else None,
             }
             for r in rows
         ]
     }
+
+
+@app.get("/api/media/items/{item_id}")
+def get_media_item_detail(item_id: int):
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT mi.id, mi.series_id, mi.source_path, mi.media_type, mi.title, mi.status,
+                   mi.error_message, mi.full_text, mi.chunk_count, mi.duration_seconds,
+                   (SELECT COUNT(*) FROM research_chunks rc WHERE rc.media_item_id = mi.id AND rc.embedding IS NOT NULL) AS embedded_count
+            FROM media_items mi
+            WHERE mi.id = %s
+            """,
+            (item_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, "Media item not found")
+    return {
+        "id": row[0],
+        "series_id": row[1],
+        "source_path": row[2],
+        "media_type": row[3],
+        "title": row[4],
+        "status": row[5],
+        "error_message": row[6],
+        "full_text": row[7] or "",
+        "chunk_count": row[8] or 0,
+        "duration_seconds": row[9] or 0,
+        "embedded_count": row[10] or 0,
+    }
+
+
+@app.delete("/api/media/items/{item_id}")
+def delete_media_item(item_id: int):
+    with get_conn() as conn:
+        conn.execute("DELETE FROM media_items WHERE id = %s", (item_id,))
+    return {"deleted": True, "id": item_id}
+
+
+class IngestFolderReq(BaseModel):
+    folder_path: str
+    series_id: str = "suburban-secrets"
+    max_files: int = 25
+
+
+@app.post("/api/media/ingest-folder")
+def enqueue_media_folder(req: IngestFolderReq):
+    try:
+        target = safe_subpath(MEDIA_DIR, req.folder_path)
+    except ValueError:
+        raise HTTPException(400, "Invalid path")
+    if not target.exists() or not target.is_dir():
+        raise HTTPException(404, "Folder not found")
+    queued = []
+    r = get_redis()
+    with get_conn() as conn:
+        for item in sorted(target.rglob("*")):
+            if not item.is_file() or item.name.startswith("."):
+                continue
+            mtype = _classify_media(item)
+            if not mtype:
+                continue
+            rel = item.relative_to(MEDIA_DIR).as_posix()
+            row = conn.execute(
+                """
+                INSERT INTO media_items (series_id, source_path, media_type, title, status)
+                VALUES (%s, %s, %s, %s, 'queued')
+                ON CONFLICT (source_path) DO UPDATE
+                SET status = 'queued', error_message = NULL, updated_at = NOW()
+                RETURNING id
+                """,
+                (req.series_id, rel, mtype, item.stem),
+            ).fetchone()
+            item_id = row[0]
+            r.rpush("inkforge:media_jobs", json.dumps({"media_item_id": item_id}))
+            queued.append({"id": item_id, "path": rel, "media_type": mtype})
+            if len(queued) >= req.max_files:
+                break
+    return {"queued_count": len(queued), "items": queued}
+
+
+class DistillMediaReq(BaseModel):
+    item_id: int
+    series_id: str = "suburban-secrets"
+    focus: str = "Extract key dialogue cadence, sensory details, power dynamics, and procedural/worldbuilding facts useful as writing collateral."
+
+
+@app.post("/api/media/distill")
+async def distill_media_to_collateral(req: DistillMediaReq):
+    detail = get_media_item_detail(req.item_id)
+    text = detail["full_text"]
+    if not text.strip():
+        raise HTTPException(400, "Item has no extracted text/transcript yet")
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": "creative",
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "You are InkForge's research distiller. Turn raw book excerpts or audio/video transcripts into crisp, structured Markdown writing collateral for a fiction author.",
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Source: {detail['title']} ({detail['media_type']})\nGoal: {req.focus}\n\nExcerpt/Transcript:\n{text[:10000]}",
+                        },
+                    ],
+                    "temperature": 0.5,
+                },
+            )
+            resp.raise_for_status()
+            notes = resp.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM distill failed: {e}")
+
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in detail["title"].lower()).strip("-")[:60]
+    out_file = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/research/{slug or 'research-note'}.md")
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    out_file.write_text(f"# Research Notes: {detail['title']}\n\n*Source: `{detail['source_path']}` ({detail['media_type']})*\n\n{notes}\n", encoding="utf-8")
+    return {"saved": True, "path": out_file.relative_to(BOOKS_DIR).as_posix(), "notes": notes}
 
 
 @app.get("/api/research/search")

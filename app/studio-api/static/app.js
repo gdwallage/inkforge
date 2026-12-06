@@ -302,129 +302,203 @@ function newEntity(kind, defaultParentId = "") {
   mobileShowDetail();
 }
 
+const ENTITY_PAGES = {
+  characters: [
+    { key: "overview", label: "Overview", type: "overview" },
+    { key: "public_face", label: "Public Face", type: "text", field: "public_face" },
+    { key: "secret_life", label: "Secret Life & Desires", type: "text", field: "secret_life" },
+    { key: "voice", label: "Voice & Mannerisms", type: "text", field: "voice" },
+    { key: "arc", label: "Character Arc", type: "text", field: "arc" },
+    { key: "body", label: "Backstory & Notes", type: "body" },
+  ],
+  locations: [
+    { key: "overview", label: "Overview", type: "overview" },
+    { key: "atmosphere", label: "Atmosphere & Sensory", type: "text", field: "atmosphere" },
+    { key: "secrets_here", label: "Secrets & Leverage", type: "text", field: "secrets_here" },
+    { key: "body", label: "Detailed Lore & Layout", type: "body" },
+  ],
+  relationships: [
+    { key: "overview", label: "Overview", type: "overview" },
+    { key: "public_bond", label: "Public Bond", type: "text", field: "public_bond" },
+    { key: "secret_dynamic", label: "Secret Dynamic", type: "text", field: "secret_dynamic" },
+    { key: "power_balance", label: "Power Balance", type: "text", field: "power_balance" },
+    { key: "body", label: "Shared History", type: "body" },
+  ],
+  plotlines: [
+    { key: "overview", label: "Overview & Books", type: "overview" },
+    { key: "characters", label: "Characters & Places", type: "plot_links" },
+    { key: "first_appears", label: "Setup & Escalation", type: "text", field: "first_appears" },
+    { key: "payoff", label: "Payoff & Climax", type: "text", field: "payoff" },
+    { key: "body", label: "Scene Beats & Notes", type: "body" },
+  ],
+};
+
+const draftState = { kind: null, id: "", meta: {}, body: "", activePage: "overview" };
+
 function renderEntityDetail(kind, item, isNew = false) {
   const container = document.getElementById("detail-" + kind);
   if (!item) {
     container.innerHTML = `<div style="color:var(--muted);padding:40px 0;">Select an item on the left or click <strong>+ Add</strong>.</div>`;
     return;
   }
-  const m = item.meta || {};
-  let fieldsHtml = "";
-  let heading = isNew ? `New ${kind.slice(0, -1)}` : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`);
+  draftState.kind = kind;
+  draftState.id = item.id || "";
+  draftState.meta = { ...(item.meta || {}) };
+  draftState.body = item.body || "";
+  draftState.activePage = "overview";
+  paintEntityPage(kind, isNew);
+}
 
-  if (kind === "characters") {
-    fieldsHtml = `
-      <div class="field"><label>Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
-      <div class="field"><label>Age</label><input id="f_age" value="${escAttr(m.age)}" /></div>
-      <div class="field full"><label>Role</label><input id="f_role" value="${escAttr(m.role)}" /></div>
-      <div class="field full"><label>Public Face</label><input id="f_public_face" value="${escAttr(m.public_face)}" /></div>
-      <div class="field full"><label>Secret Life / Desires</label><input id="f_secret_life" value="${escAttr(m.secret_life)}" /></div>
-      <div class="field"><label>Voice & Mannerisms</label><input id="f_voice" value="${escAttr(m.voice)}" /></div>
-      <div class="field"><label>Character Arc</label><input id="f_arc" value="${escAttr(m.arc)}" /></div>
-    `;
-  } else if (kind === "locations") {
-    const parentOpts = `<option value="">(Top-Level Location)</option>` +
-      entityStore.locations
-        .filter(l => l.id !== item.id)
-        .map(l => `<option value="${l.id}" ${m.parent_id === l.id ? "selected" : ""}>${esc(l.meta.name || l.id)}</option>`)
-        .join("");
-    fieldsHtml = `
-      <div class="field"><label>Location Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
-      <div class="field"><label>Inside Location (Parent)</label><select id="f_parent_id">${parentOpts}</select></div>
-      <div class="field"><label>Type (Suburb, Street, Building, Room...)</label><input id="f_location_type" value="${escAttr(m.location_type)}" /></div>
-      <div class="field"><label>Atmosphere & Sensory Feel</label><input id="f_atmosphere" value="${escAttr(m.atmosphere)}" /></div>
-      <div class="field full"><label>Secrets / Leverage Hidden Here</label><input id="f_secrets_here" value="${escAttr(m.secrets_here)}" /></div>
-    `;
-  } else if (kind === "relationships") {
-    fieldsHtml = `
-      <div class="field"><label>Character A</label><input id="f_character_a" value="${escAttr(m.character_a)}" /></div>
-      <div class="field"><label>Character B</label><input id="f_character_b" value="${escAttr(m.character_b)}" /></div>
-      <div class="field full"><label>Public Bond</label><input id="f_public_bond" value="${escAttr(m.public_bond)}" /></div>
-      <div class="field full"><label>Secret Dynamic / Tension</label><input id="f_secret_dynamic" value="${escAttr(m.secret_dynamic)}" /></div>
-      <div class="field full"><label>Power Balance & Leverage Shift</label><input id="f_power_balance" value="${escAttr(m.power_balance)}" /></div>
-    `;
-  } else if (kind === "plotlines") {
-    const activeSeries = getActiveSeriesObj();
-    const sBooks = activeSeries ? (activeSeries.books || []) : [];
-    const selectedBooks = new Set(String(m.books || "").split(",").map(s => s.trim()).filter(Boolean));
-    const bookChecksHtml = sBooks.length
-      ? sBooks.map(b => `<label class="book-check-pill"><input type="checkbox" class="plot-book-chk" value="${escAttr(b.book_id)}" ${selectedBooks.has(b.book_id) ? "checked" : ""} /> Bk ${b.book_number}: ${esc(b.title)}</label>`).join("")
-      : `<span style="color:var(--muted);font-size:0.82rem;">No books in this series yet.</span>`;
-    fieldsHtml = `
-      <div class="field full"><label>Plotline / Thread Title</label><input id="f_title" value="${escAttr(m.title)}" /></div>
-      <div class="field"><label>Scope (Series / Book / Subplot)</label><input id="f_scope" value="${escAttr(m.scope)}" /></div>
-      <div class="field"><label>Status</label>
-        <select id="f_status">
-          <option value="active" ${m.status === "active" ? "selected" : ""}>Active</option>
-          <option value="planned" ${m.status === "planned" ? "selected" : ""}>Planned</option>
-          <option value="resolved" ${m.status === "resolved" ? "selected" : ""}>Resolved</option>
-        </select>
+function captureCurrentPageInput() {
+  const kind = draftState.kind;
+  if (!kind) return;
+  const page = ENTITY_PAGES[kind].find(p => p.key === draftState.activePage);
+  if (!page) return;
+  if (page.type === "text") {
+    const el = document.getElementById("bigPageEditor");
+    if (el) draftState.meta[page.field] = el.value;
+  } else if (page.type === "body") {
+    const el = document.getElementById("bigPageEditor");
+    if (el) draftState.body = el.value;
+  } else if (page.type === "plot_links") {
+    const ch = document.getElementById("f_characters");
+    const loc = document.getElementById("f_locations");
+    if (ch) draftState.meta.characters = ch.value;
+    if (loc) draftState.meta.locations = loc.value;
+  } else if (page.type === "overview") {
+    ["name", "age", "role", "parent_id", "location_type", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
+      const el = document.getElementById("f_" + f);
+      if (el) draftState.meta[f] = el.value.trim();
+    });
+    if (kind === "plotlines") {
+      const chks = document.querySelectorAll(".plot-book-chk");
+      if (chks.length) {
+        draftState.meta.books = Array.from(chks).filter(c => c.checked).map(c => c.value).join(", ");
+      }
+    }
+  }
+}
+
+function switchEntityPage(pageKey) {
+  captureCurrentPageInput();
+  draftState.activePage = pageKey;
+  paintEntityPage(draftState.kind, !draftState.id);
+}
+
+function paintEntityPage(kind, isNew = false) {
+  const container = document.getElementById("detail-" + kind);
+  const m = draftState.meta;
+  const pages = ENTITY_PAGES[kind];
+  const curPage = pages.find(p => p.key === draftState.activePage) || pages[0];
+  const heading = isNew
+    ? `New ${kind.slice(0, -1)}`
+    : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`);
+
+  const tabsHtml = pages.map(p =>
+    `<button class="page-tab ${p.key === curPage.key ? "active" : ""}" onclick="switchEntityPage('${p.key}')">${p.label}</button>`
+  ).join("");
+
+  let pageHtml = "";
+  if (curPage.type === "overview") {
+    if (kind === "characters") {
+      pageHtml = `<div class="form-grid">
+        <div class="field full"><label>Character Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
+        <div class="field"><label>Age</label><input id="f_age" value="${escAttr(m.age)}" /></div>
+        <div class="field"><label>Role in Series</label><input id="f_role" value="${escAttr(m.role)}" /></div>
       </div>
-      <div class="field full"><label>Vertical Span — Books This Thread Cuts Across</label><div class="book-checks">${bookChecksHtml}</div></div>
-      <div class="field"><label>Horizontal — Characters Involved</label><input id="f_characters" value="${escAttr(m.characters)}" /></div>
-      <div class="field"><label>Horizontal — Locations Involved</label><input id="f_locations" value="${escAttr(m.locations)}" /></div>
-      <div class="field"><label>First Appears</label><input id="f_first_appears" value="${escAttr(m.first_appears)}" /></div>
-      <div class="field"><label>Payoff / Climax</label><input id="f_payoff" value="${escAttr(m.payoff)}" /></div>
-    `;
+      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above (<strong>Public Face</strong>, <strong>Secret Life & Desires</strong>, <strong>Voice</strong>, <strong>Arc</strong>, <strong>Backstory</strong>) to write full-page collateral for your AI author.</div>`;
+    } else if (kind === "locations") {
+      const parentOpts = `<option value="">(Top-Level Location)</option>` +
+        entityStore.locations
+          .filter(l => l.id !== draftState.id)
+          .map(l => `<option value="${l.id}" ${m.parent_id === l.id ? "selected" : ""}>${esc(l.meta.name || l.id)}</option>`)
+          .join("");
+      pageHtml = `<div class="form-grid">
+        <div class="field full"><label>Location Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
+        <div class="field"><label>Inside Location (Parent)</label><select id="f_parent_id">${parentOpts}</select></div>
+        <div class="field"><label>Type (Suburb, Street, Building, Room...)</label><input id="f_location_type" value="${escAttr(m.location_type)}" /></div>
+      </div>
+      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above to build full-page <strong>Atmosphere & Sensory</strong>, <strong>Secrets & Leverage</strong>, and <strong>Detailed Lore</strong> collateral.</div>`;
+    } else if (kind === "relationships") {
+      pageHtml = `<div class="form-grid">
+        <div class="field"><label>Character A</label><input id="f_character_a" value="${escAttr(m.character_a)}" /></div>
+        <div class="field"><label>Character B</label><input id="f_character_b" value="${escAttr(m.character_b)}" /></div>
+      </div>
+      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above for dedicated full-page collateral on their <strong>Public Bond</strong>, <strong>Secret Dynamic</strong>, <strong>Power Balance</strong>, and <strong>Shared History</strong>.</div>`;
+    } else if (kind === "plotlines") {
+      const activeSeries = getActiveSeriesObj();
+      const sBooks = activeSeries ? (activeSeries.books || []) : [];
+      const selectedBooks = new Set(String(m.books || "").split(",").map(s => s.trim()).filter(Boolean));
+      const bookChecksHtml = sBooks.length
+        ? sBooks.map(b => `<label class="book-check-pill"><input type="checkbox" class="plot-book-chk" value="${escAttr(b.book_id)}" ${selectedBooks.has(b.book_id) ? "checked" : ""} /> Bk ${b.book_number}: ${esc(b.title)}</label>`).join("")
+        : `<span style="color:var(--muted);font-size:0.82rem;">No books in this series yet.</span>`;
+      pageHtml = `<div class="form-grid">
+        <div class="field full"><label>Plotline / Thread Title</label><input id="f_title" value="${escAttr(m.title)}" /></div>
+        <div class="field"><label>Scope</label><input id="f_scope" value="${escAttr(m.scope)}" /></div>
+        <div class="field"><label>Status</label>
+          <select id="f_status">
+            <option value="active" ${m.status === "active" ? "selected" : ""}>Active</option>
+            <option value="planned" ${m.status === "planned" ? "selected" : ""}>Planned</option>
+            <option value="resolved" ${m.status === "resolved" ? "selected" : ""}>Resolved</option>
+          </select>
+        </div>
+        <div class="field full"><label>Vertical Span — Books This Thread Cuts Across</label><div class="book-checks">${bookChecksHtml}</div></div>
+      </div>`;
+    }
+  } else if (curPage.type === "plot_links") {
+    pageHtml = `
+      <div class="field" style="flex:1;display:flex;flex-direction:column;">
+        <label>Horizontal — Characters Involved & Roles in This Thread</label>
+        <textarea id="f_characters" class="big-editor" style="min-height:150px;">${esc(m.characters || "")}</textarea>
+      </div>
+      <div class="field" style="flex:1;display:flex;flex-direction:column;">
+        <label>Horizontal — Locations Involved</label>
+        <textarea id="f_locations" class="big-editor" style="min-height:150px;">${esc(m.locations || "")}</textarea>
+      </div>`;
+  } else {
+    const val = curPage.type === "body" ? draftState.body : (m[curPage.field] || "");
+    pageHtml = `
+      <textarea id="bigPageEditor" class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>
+      <div class="ai-bar">
+        <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ AI Elaborate: ${curPage.label}</div>
+        <div class="ai-bar-row">
+          <input id="elab_prompt" style="flex:1;" value="Deepen '${curPage.label}' with rich British detail, contradictions, sensory specifics, and story hooks." />
+          <button id="elab_btn" class="btn primary" onclick="elaborateCurrentPage()">Elaborate</button>
+        </div>
+      </div>`;
   }
 
-  const addChildBtn = (kind === "locations" && item.id)
-    ? `<button class="btn sm" onclick="newEntity('locations', '${item.id}')">+ Add Inside Here</button>`
+  const addChildBtn = (kind === "locations" && draftState.id)
+    ? `<button class="btn sm" onclick="newEntity('locations', '${draftState.id}')">+ Inside</button>`
     : "";
 
   container.innerHTML = `
     <div class="detail-top">
       <h2>${esc(heading)}</h2>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${addChildBtn}
-        ${item.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${item.id}')">Delete</button>` : ""}
-        <button class="btn primary" onclick="saveEntity('${kind}', '${item.id || ""}')">Save</button>
+        ${draftState.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${draftState.id}')">Delete</button>` : ""}
+        <button class="btn primary sm" onclick="saveCurrentEntity()">Save</button>
       </div>
     </div>
-
-    <div class="form-grid">${fieldsHtml}</div>
-
-    <div class="field full">
-      <label>Detailed Notes, Backstory & Elaboration</label>
-      <textarea id="f_body" rows="10">${esc(item.body || "")}</textarea>
-    </div>
-
-    <div class="ai-bar">
-      <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ Elaborate with AI (uses your active skills & full Story World)</div>
-      <div class="ai-bar-row">
-        <input id="elab_prompt_${kind}" style="flex:1;" value="Deepen this with authentic British details, hidden contradictions, sensory specifics, and dramatic hooks for Books 1-3." />
-        <button id="elab_btn_${kind}" class="btn primary" onclick="elaborateEntity('${kind}')">Elaborate</button>
-      </div>
-    </div>
+    <div class="page-tabs">${tabsHtml}</div>
+    <div class="section-page">${pageHtml}</div>
   `;
 }
 
-function collectEntityMeta(kind) {
-  const fieldsByKind = {
-    characters: ["name", "age", "role", "public_face", "secret_life", "voice", "arc"],
-    locations: ["name", "parent_id", "location_type", "atmosphere", "secrets_here"],
-    relationships: ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"],
-    plotlines: ["title", "scope", "status", "characters", "locations", "first_appears", "payoff"],
-  };
-  const meta = {};
-  for (const f of fieldsByKind[kind]) {
-    const el = document.getElementById("f_" + f);
-    if (el) meta[f] = el.value.trim();
-  }
-  if (kind === "plotlines") {
-    const checked = Array.from(document.querySelectorAll(".plot-book-chk:checked")).map(c => c.value);
-    meta.books = checked.join(", ");
-  }
-  return meta;
-}
-
-async function saveEntity(kind, existingId) {
-  const meta = collectEntityMeta(kind);
-  const body = document.getElementById("f_body").value;
+async function saveCurrentEntity() {
+  captureCurrentPageInput();
+  const kind = draftState.kind;
   const res = await api(`/api/entities/${kind}`, {
     method: "POST",
-    body: JSON.stringify({ series_id: currentSeriesId, id: existingId || null, meta, body }),
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      id: draftState.id || null,
+      meta: draftState.meta,
+      body: draftState.body,
+    }),
   });
+  draftState.id = res.id;
   activeEntityId[kind] = res.id;
   toast("Saved " + res.id);
   await loadEntities(kind);
@@ -438,27 +512,31 @@ async function deleteEntity(kind, id) {
   await loadEntities(kind);
 }
 
-async function elaborateEntity(kind) {
-  const btn = document.getElementById("elab_btn_" + kind);
-  btn.disabled = true; btn.textContent = "Thinking...";
+async function elaborateCurrentPage() {
+  captureCurrentPageInput();
+  const kind = draftState.kind;
+  const curPage = ENTITY_PAGES[kind].find(p => p.key === draftState.activePage);
+  const btn = document.getElementById("elab_btn");
+  btn.disabled = true; btn.textContent = "Writing...";
   try {
-    const meta = collectEntityMeta(kind);
-    const body = document.getElementById("f_body").value;
-    const instruction = document.getElementById("elab_prompt_" + kind).value;
+    const currentSectionText = curPage.type === "body" ? draftState.body : (draftState.meta[curPage.field] || "");
     const res = await api("/api/ai/elaborate", {
       method: "POST",
       body: JSON.stringify({
         series_id: currentSeriesId,
         kind,
-        meta,
-        body,
-        instruction,
+        meta: draftState.meta,
+        body: draftState.body,
+        section_label: curPage.label,
+        section_text: currentSectionText,
+        instruction: document.getElementById("elab_prompt").value,
         skill_ids: Array.from(selectedSkillIds),
       }),
     });
-    const ta = document.getElementById("f_body");
+    const ta = document.getElementById("bigPageEditor");
     ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
-    toast("AI elaboration added — click Save to keep it");
+    captureCurrentPageInput();
+    toast("AI elaboration added — tap Save");
   } catch (e) {
     toast("AI error: " + e.message);
   } finally {
@@ -663,19 +741,35 @@ function appendAIOutput() {
 }
 
 // ---------------------------------------------------------------------------
-// External Research (/srv/media)
+// External Research (/srv/media, Whisper Transcription, pgvector Embeddings)
 // ---------------------------------------------------------------------------
+let activeMediaItemId = null;
+
+function switchResearchSubtab(tab) {
+  ["media", "transcripts", "search", "substack"].forEach(t => {
+    document.getElementById(`subtab-${t}-btn`)?.classList.toggle("active", t === tab);
+    const pane = document.getElementById(`research-${t}-pane`);
+    if (pane) pane.style.display = t === tab ? (t === "substack" ? "grid" : "flex") : "none";
+  });
+  if (tab === "media") browseMedia(currentMediaPath);
+  if (tab === "transcripts") loadMediaItems();
+  if (tab === "substack") loadSubstackFeeds();
+}
+
 async function browseMedia(path = "") {
   currentMediaPath = path;
   document.getElementById("mediaPath").value = "/srv/media/" + path;
   const q = document.getElementById("mediaFilter").value || "";
   const data = await api(`/api/media/browse?path=${encodeURIComponent(path)}&q=${encodeURIComponent(q)}`);
-  document.getElementById("mediaList").innerHTML = `<table><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>` +
-    data.entries.map(e => `<tr>
-      <td>${e.is_dir ? `<a href="#" style="color:var(--accent);text-decoration:none;" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}');return false;">📁 ${esc(e.name)}</a>` : esc(e.name)}</td>
-      <td><span class="pill">${e.media_type}${e.size_mb ? ` · ${e.size_mb}MB` : ""}</span></td>
-      <td>${e.is_dir ? "" : `<button class="btn sm" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">Ingest</button>`}</td>
-    </tr>`).join("") + `</tbody></table>`;
+  document.getElementById("mediaList").innerHTML = `<table><thead><tr><th>Name</th><th>Type</th><th>Action</th></tr></thead><tbody>` +
+    data.entries.map(e => {
+      const actionLabel = e.media_type === "book" ? "📖 Extract & Embed" : "🎧 Transcribe & Embed";
+      return `<tr>
+        <td>${e.is_dir ? `<a href="#" style="color:var(--accent);text-decoration:none;font-weight:500;" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}');return false;">📁 ${esc(e.name)}</a>` : esc(e.name)}</td>
+        <td><span class="pill">${e.media_type}${e.size_mb ? ` · ${e.size_mb}MB` : ""}</span></td>
+        <td>${e.is_dir ? "" : `<button class="btn primary sm" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">${actionLabel}</button>`}</td>
+      </tr>`;
+    }).join("") + `</tbody></table>`;
 }
 
 function mediaUp() {
@@ -686,21 +780,75 @@ function mediaUp() {
 
 async function ingestMedia(sourcePath) {
   await api("/api/media/ingest", { method: "POST", body: JSON.stringify({ source_path: sourcePath, series_id: currentSeriesId }) });
-  toast("Queued for extraction / Whisper transcription");
-  loadMediaItems();
+  toast("Queued for Whisper transcription & pgvector embedding!");
+  switchResearchSubtab("transcripts");
+}
+
+async function ingestCurrentFolder() {
+  if (!currentMediaPath) return toast("Navigate into a folder first (e.g. Books, Audiobooks, XXX)");
+  if (!confirm(`Queue up to 25 media files inside /srv/media/${currentMediaPath} for transcription & embedding?`)) return;
+  const res = await api("/api/media/ingest-folder", {
+    method: "POST",
+    body: JSON.stringify({ folder_path: currentMediaPath, series_id: currentSeriesId, max_files: 25 }),
+  });
+  toast(`Queued ${res.queued_count} files!`);
+  switchResearchSubtab("transcripts");
 }
 
 async function loadMediaItems() {
   const data = await api("/api/media/items?series_id=" + encodeURIComponent(currentSeriesId));
   const el = document.getElementById("mediaQueue");
-  if (!data.items.length) { el.innerHTML = `<div style="color:var(--muted);font-size:0.84rem;">No research files queued yet.</div>`; return; }
-  el.innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Chunks</th></tr></thead><tbody>` +
-    data.items.map(i => `<tr>
-      <td>${esc(i.title)}</td>
-      <td><span class="pill">${i.media_type}</span></td>
-      <td><span class="pill ${i.status === "ready" ? "pub" : ""}">${i.status}</span></td>
-      <td>${i.chunk_count || 0}</td>
-    </tr>`).join("") + `</tbody></table>`;
+  if (!data.items.length) {
+    el.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No books, audiobooks, or adult videos ingested yet. Go to <strong>📁 Browse /srv/media</strong> and click <strong>Transcribe & Embed</strong> on any file or folder.</div>`;
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Vectors</th><th>Tools</th></tr></thead><tbody>` +
+    data.items.map(i => {
+      const mins = i.duration_seconds ? `${Math.round(i.duration_seconds / 60)}m` : "";
+      return `<tr>
+        <td><strong>${esc(i.title)}</strong>${mins ? ` <span class="pill">${mins}</span>` : ""}</td>
+        <td><span class="pill">${i.media_type}</span></td>
+        <td><span class="pill ${i.status === "ready" ? "pub" : ""}">${i.status}</span></td>
+        <td><span class="pill">${i.embedded_count}/${i.chunk_count} vec</span></td>
+        <td style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${i.status === "ready" ? `<button class="btn sm" onclick="viewTranscript(${i.id})">👁️ Read</button>` : ""}
+          <button class="btn danger sm" onclick="deleteMediaItem(${i.id})">✕</button>
+        </td>
+      </tr>`;
+    }).join("") + `</tbody></table>`;
+}
+
+async function viewTranscript(itemId) {
+  activeMediaItemId = itemId;
+  const d = await api(`/api/media/items/${itemId}`);
+  document.getElementById("transcriptViewerCard").style.display = "flex";
+  document.getElementById("tvTitle").textContent = d.title;
+  document.getElementById("tvMeta").textContent = `${d.media_type} · ${d.source_path} · ${d.embedded_count}/${d.chunk_count} pgvector embeddings`;
+  document.getElementById("tvBody").textContent = d.full_text || "(No transcript text available)";
+}
+
+async function distillActiveMedia() {
+  if (!activeMediaItemId) return;
+  const btn = document.getElementById("tvDistillBtn");
+  btn.disabled = true; btn.textContent = "Distilling...";
+  try {
+    const res = await api("/api/media/distill", {
+      method: "POST",
+      body: JSON.stringify({ item_id: activeMediaItemId, series_id: currentSeriesId }),
+    });
+    document.getElementById("tvBody").textContent = `=== SAVED TO ${res.path} ===\n\n${res.notes}`;
+    toast("Distilled & saved to Story World Research!");
+  } catch (e) {
+    toast("Distill error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "🧠 Distill to AI Collateral";
+  }
+}
+
+async function deleteMediaItem(itemId) {
+  if (!confirm("Remove this indexed item and its embeddings?")) return;
+  await api(`/api/media/items/${itemId}`, { method: "DELETE" });
+  loadMediaItems();
 }
 
 async function searchResearch() {
@@ -708,8 +856,8 @@ async function searchResearch() {
   if (!q) return;
   const data = await api(`/api/research/search?q=${encodeURIComponent(q)}&series_id=${encodeURIComponent(currentSeriesId)}`);
   const box = document.getElementById("ragResults");
-  if (!data.hits.length) { box.textContent = "No matching excerpts found yet."; return; }
-  box.textContent = data.hits.map(h => `[${h.title} (${h.media_type}) · ${h.score.toFixed(2)}]\n${h.content}\n`).join("\n---\n");
+  if (!data.hits.length) { box.textContent = "No matching vector excerpts found yet. Ingest books, audiobooks, or videos first."; return; }
+  box.textContent = data.hits.map(h => `[${h.title} (${h.media_type}) · similarity ${h.score.toFixed(2)}]\n${h.content}\n`).join("\n---\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -739,14 +887,6 @@ async function gitSync() {
 // ---------------------------------------------------------------------------
 let currentSubstackPosts = [];
 let lastSubstackExport = null;
-
-function switchResearchSubtab(tab) {
-  document.getElementById("subtab-media-btn").classList.toggle("active", tab === "media");
-  document.getElementById("subtab-substack-btn").classList.toggle("active", tab === "substack");
-  document.getElementById("research-media-pane").style.display = tab === "media" ? "grid" : "none";
-  document.getElementById("research-substack-pane").style.display = tab === "substack" ? "grid" : "none";
-  if (tab === "substack") loadSubstackFeeds();
-}
 
 async function loadSubstackFeeds() {
   const data = await api(`/api/substack/feeds?series_id=${encodeURIComponent(currentSeriesId)}`);
