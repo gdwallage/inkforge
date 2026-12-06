@@ -3,10 +3,12 @@ import os
 import subprocess
 import tempfile
 import time
+import wave
 from pathlib import Path
 from typing import List, Optional
 
 import httpx
+import numpy as np
 import psycopg
 import redis
 from bs4 import BeautifulSoup
@@ -85,13 +87,18 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg failed: {proc.stderr[-500:]}")
 
+        with wave.open(str(wav_path), "rb") as wf:
+            frames = wf.readframes(wf.getnframes())
+            audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+            duration = wf.getnframes() / float(wf.getframerate() or 16000)
+
         model = get_whisper()
-        segments, info = model.transcribe(str(wav_path), vad_filter=True)
+        segments, info = model.transcribe(audio, vad_filter=True)
         lines = []
         for seg in segments:
             m1, s1 = divmod(int(seg.start), 60)
             lines.append(f"[{m1:02d}:{s1:02d}] {seg.text.strip()}")
-        return "\n".join(lines), float(getattr(info, "duration", 0.0) or 0.0)
+        return "\n".join(lines), float(getattr(info, "duration", duration) or duration)
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> List[str]:
