@@ -231,8 +231,85 @@ class CreateSeriesReq(BaseModel):
     setting: str = ""
 
 
+def _github_owner() -> str:
+    return GITHUB_REPO.split("/")[0] if "/" in GITHUB_REPO else "gdwallage"
+
+
+def _series_repo_name(series_id: str) -> str:
+    return f"{_github_owner()}/inkforge-{series_id}"
+
+
+def _run_git_in(repo_dir: Path, args: List[str]) -> str:
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = GIT_AUTHOR_NAME
+    env["GIT_AUTHOR_EMAIL"] = GIT_AUTHOR_EMAIL
+    env["GIT_COMMITTER_NAME"] = GIT_AUTHOR_NAME
+    env["GIT_COMMITTER_EMAIL"] = GIT_AUTHOR_EMAIL
+    proc = subprocess.run(
+        ["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir)] + args,
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip())
+    return proc.stdout.strip()
+
+
+async def _ensure_series_github_repo(series_id: str, title: str = "") -> Dict[str, Any]:
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    s_dir.mkdir(parents=True, exist_ok=True)
+    repo_full = _series_repo_name(series_id)
+    repo_short = repo_full.split("/")[-1]
+
+    if not (s_dir / ".git").exists():
+        _run_git_in(s_dir, ["init", "-b", "main"])
+
+    # Create private GitHub repo via GitHub API if GITHUB_TOKEN is set
+    created_remote = False
+    if GITHUB_TOKEN:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            r = await client.post(
+                "https://api.github.com/user/repos",
+                headers={
+                    "Authorization": f"Bearer {GITHUB_TOKEN}",
+                    "Accept": "application/vnd.github+json",
+                },
+                json={
+                    "name": repo_short,
+                    "private": True,
+                    "description": f"{title or series_id} — Private InkForge Book Series Repository",
+                },
+            )
+            if r.status_code in (200, 201):
+                created_remote = True
+
+    remote_url = f"https://github.com/{repo_full}.git"
+    try:
+        _run_git_in(s_dir, ["remote", "set-url", "origin", remote_url])
+    except Exception:
+        _run_git_in(s_dir, ["remote", "add", "origin", remote_url])
+
+    _run_git_in(s_dir, ["add", "."])
+    st = _run_git_in(s_dir, ["status", "--porcelain"])
+    if st.strip():
+        _run_git_in(s_dir, ["commit", "-m", f"Initial commit for {title or series_id}"])
+
+    pushed = False
+    if GITHUB_TOKEN:
+        auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+        try:
+            _run_git_in(s_dir, ["push", "-u", auth_url, "HEAD:main"])
+            pushed = True
+        except Exception:
+            pass
+
+    return {"repo": repo_full, "url": f"https://github.com/{repo_full}", "created_remote": created_remote, "pushed": pushed}
+
+
 @app.post("/api/series")
-def create_series(req: CreateSeriesReq):
+async def create_series(req: CreateSeriesReq):
     slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.title.lower()).strip("-")
     while "--" in slug:
         slug = slug.replace("--", "-")
@@ -254,7 +331,12 @@ def create_series(req: CreateSeriesReq):
         dump_frontmatter(meta, f"# Series Bible: {req.title}\n\n"),
         encoding="utf-8",
     )
-    return {"created": True, "series_id": slug}
+    git_info = {}
+    try:
+        git_info = await _ensure_series_github_repo(slug, req.title)
+    except Exception as e:
+        git_info = {"error": str(e)}
+    return {"created": True, "series_id": slug, "github": git_info}
 
 
 class CreateBookReq(BaseModel):
@@ -1901,33 +1983,77 @@ def _run_git(args: List[str]) -> str:
 
 
 @app.get("/api/git/status")
-def git_status():
+def git_status(series_id: str = "suburban-secrets"):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    repo_full = _series_repo_name(series_id)
+    if not (s_dir / ".git").exists():
+        return {
+            "ok": False,
+            "initialized": False,
+            "repo": repo_full,
+            "url": f"https://github.com/{repo_full}",
+            "error": "Series Git repo not initialized yet. Tap 'Init Private Repo' to create it.",
+        }
     try:
-        status = _run_git(["status", "--short"])
-        log = _run_git(["log", "-n", "8", "--oneline"])
-        return {"ok": True, "status": status, "log": log, "repo": GITHUB_REPO}
+        status = _run_git_in(s_dir, ["status", "--short"])
+        log = _run_git_in(s_dir, ["log", "-n", "10", "--oneline"])
+        tags = _run_git_in(s_dir, ["tag", "--sort=-creatordate"])
+        return {
+            "ok": True,
+            "initialized": True,
+            "repo": repo_full,
+            "url": f"https://github.com/{repo_full}",
+            "status": status,
+            "log": log,
+            "tags": tags,
+        }
     except Exception as e:
-        return {"ok": False, "error": str(e), "repo": GITHUB_REPO}
+        return {"ok": False, "initialized": True, "error": str(e), "repo": repo_full}
+
+
+class InitSeriesGitReq(BaseModel):
+    series_id: str
+
+
+@app.post("/api/git/series/init")
+async def init_series_git(req: InitSeriesGitReq):
+    try:
+        return await _ensure_series_github_repo(req.series_id)
+    except Exception as e:
+        raise HTTPException(500, f"Could not initialize series GitHub repo: {e}")
 
 
 class GitPushReq(BaseModel):
-    message: str = "InkForge studio update"
+    series_id: str = "suburban-secrets"
+    message: str = "InkForge series update"
+    tag: str = ""
 
 
 @app.post("/api/git/sync")
-def git_sync(req: GitPushReq):
+async def git_sync(req: GitPushReq):
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    if not (s_dir / ".git").exists():
+        await _ensure_series_github_repo(req.series_id)
+    repo_full = _series_repo_name(req.series_id)
     try:
-        _run_git(["add", "books/", ".agents/", "published/catalog.json", "published/books/"])
-        status = _run_git(["status", "--porcelain"])
+        _run_git_in(s_dir, ["add", "."])
+        status = _run_git_in(s_dir, ["status", "--porcelain"])
         committed = False
         if status.strip():
-            _run_git(["commit", "-m", req.message])
+            _run_git_in(s_dir, ["commit", "-m", req.message])
             committed = True
+        tag_created = None
+        if req.tag.strip():
+            clean_tag = "".join(c if c.isalnum() or c in "-._" else "-" for c in req.tag.strip())
+            _run_git_in(s_dir, ["tag", "-f", clean_tag])
+            tag_created = clean_tag
         pushed = False
         if GITHUB_TOKEN:
-            remote_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{GITHUB_REPO}.git"
-            _run_git(["push", remote_url, "HEAD:main"])
+            auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+            _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
+            if tag_created:
+                _run_git_in(s_dir, ["push", "-f", auth_url, tag_created])
             pushed = True
-        return {"ok": True, "committed": committed, "pushed": pushed}
+        return {"ok": True, "repo": repo_full, "committed": committed, "pushed": pushed, "tag": tag_created}
     except Exception as e:
-        raise HTTPException(500, f"Git sync failed: {e}")
+        raise HTTPException(500, f"Series Git sync failed: {e}")

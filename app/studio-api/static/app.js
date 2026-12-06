@@ -1131,15 +1131,29 @@ async function rebuildPublic() {
 }
 
 async function loadGitStatus() {
-  const res = await api("/api/git/status");
-  document.getElementById("gitStatusBox").textContent =
-    `Repo: ${res.repo}\n\n=== Changes ===\n${res.status || "(clean)"}\n\n=== Recent Commits ===\n${res.log || ""}`;
+  const res = await api(`/api/git/status?series_id=${encodeURIComponent(currentSeriesId)}`);
+  const h = document.getElementById("gitRepoHeading");
+  const l = document.getElementById("gitRepoLink");
+  if (h) h.textContent = `Series GitHub Repo: ${res.repo || currentSeriesId}`;
+  if (l && res.url) l.href = res.url;
+  document.getElementById("gitStatusBox").textContent = res.ok
+    ? `Private Repo: ${res.repo}\n\n=== Modified ===\n${res.status || "(clean)"}\n\n=== Tags ===\n${res.tags || "(none)"}\n\n=== Recent Commits ===\n${res.log || ""}`
+    : `Repo: ${res.repo}\n${res.error || "Not initialized"}`;
+}
+
+async function initSeriesGitRepo() {
+  toast("Creating/linking private GitHub repo for this series...");
+  const res = await api("/api/git/series/init", { method: "POST", body: JSON.stringify({ series_id: currentSeriesId }) });
+  toast("Linked private repo: " + res.repo);
+  loadGitStatus();
 }
 
 async function gitSync() {
-  const message = document.getElementById("gitMsg").value.trim() || "InkForge update";
-  const res = await api("/api/git/sync", { method: "POST", body: JSON.stringify({ message }) });
-  toast(res.pushed ? "Committed & pushed to private GitHub!" : "Committed locally");
+  const message = document.getElementById("gitMsg").value.trim() || "InkForge series update";
+  const tag = (document.getElementById("gitTag")?.value || "").trim();
+  const res = await api("/api/git/sync", { method: "POST", body: JSON.stringify({ series_id: currentSeriesId, message, tag }) });
+  toast(res.pushed ? `Pushed to ${res.repo}${res.tag ? " (tag " + res.tag + ")" : ""}!` : "Committed locally");
+  if (document.getElementById("gitTag")) document.getElementById("gitTag").value = "";
   loadGitStatus();
 }
 

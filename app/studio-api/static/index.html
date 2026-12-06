@@ -522,16 +522,21 @@
         </div>
 
         <div class="card" style="grid-column: 1 / -1;">
-          <h3>Private GitHub Sync (gdwallage/inkforge)</h3>
-          <p style="font-size:0.86rem;color:var(--muted);margin:0;">
-            Commits your characters, locations, relationships, plotlines, skills, research feeds, and chapters privately to GitHub.
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h3 id="gitRepoHeading">Series Private GitHub Version Control</h3>
+            <a id="gitRepoLink" href="https://github.com/gdwallage/inkforge-suburban-secrets" target="_blank" class="btn sm" style="text-decoration:none;">Open Repo ↗</a>
+          </div>
+          <p style="font-size:0.85rem;color:var(--muted);margin:0;">
+            Each book series has its own private GitHub repository for independent version control, commit history, and release tags.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <input id="gitMsg" style="flex:1;min-width:180px;" value="InkForge story world & manuscript update" />
+            <input id="gitMsg" style="flex:2;min-width:180px;" value="Chapter & story world update" />
+            <input id="gitTag" style="flex:1;min-width:120px;" placeholder="Optional tag (e.g. v1.0-ch1)" />
             <button class="btn primary" onclick="gitSync()">Commit & Push</button>
+            <button class="btn" onclick="initSeriesGitRepo()">Init Repo</button>
             <button class="btn" onclick="loadGitStatus()">Refresh</button>
           </div>
-          <div id="gitStatusBox" class="output-box" style="max-height:24vh;">Loading git status...</div>
+          <div id="gitStatusBox" class="output-box" style="max-height:24vh;">Loading series git status...</div>
         </div>
       </div>
     </section>

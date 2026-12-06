@@ -25,5 +25,8 @@ transcripts/
 *.sqlite
 *.db
 
+# Each book series is its own independent private GitHub repository
+books/*/
+
 # Keep published directory structure tracked, ignore generated binaries if large
 published/exports/
