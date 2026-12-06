@@ -30,7 +30,8 @@
 
     <nav class="rail-nav">
       <div class="rail-section-label">Book Workflow</div>
-      <button class="rail-btn active" data-view="pipeline">🗺️ Workflow Planner</button>
+      <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
+      <button class="rail-btn" data-view="pipeline">🗺️ Workflow Planner</button>
       <button class="rail-btn" data-view="idea">1 · Idea & Concept</button>
       <button class="rail-btn" data-view="world">2 · World & Collateral</button>
       <button class="rail-btn" data-view="plotlines">3 · Plot & Beats</button>
@@ -70,8 +71,15 @@
       <button class="btn primary sm" style="margin-left:auto;" onclick="openAugmentModal()" title="Paste huge notes or upload .docx/.pdf/.epub/.md/.txt to design or augment books">📥 Augment / Upload</button>
     </div>
 
+    <!-- READINESS & BUILD DASHBOARD (% + RAG) -->
+    <section id="view-dashboard" class="view active" style="flex-direction:column;overflow-y:auto;">
+      <div id="dashboardContent" class="stage-list" style="max-width:860px;">
+        <div style="color:var(--muted);padding:20px;">Loading book readiness dashboard...</div>
+      </div>
+    </section>
+
     <!-- TOP-LEVEL WORKFLOW PLANNER (STAGE 0 -> STAGE 7) -->
-    <section id="view-pipeline" class="view active" style="flex-direction:column;overflow-y:auto;">
+    <section id="view-pipeline" class="view" style="flex-direction:column;overflow-y:auto;">
       <div class="stage-list" id="pipelineStageList"></div>
     </section>
 
@@ -625,10 +633,10 @@
 
   <!-- MOBILE BOTTOM TAB BAR (Workflow-First) -->
   <nav class="mobile-bottomnav">
-    <button class="bnav-btn active" data-bnav="pipeline" onclick="goView('pipeline')"><span class="ico">🗺️</span><span>Flow</span></button>
+    <button class="bnav-btn active" data-bnav="dashboard" onclick="goView('dashboard')"><span class="ico">📊</span><span>Status</span></button>
+    <button class="bnav-btn" data-bnav="pipeline" onclick="goView('pipeline')"><span class="ico">🗺️</span><span>Flow</span></button>
     <button class="bnav-btn" data-bnav="world" onclick="goView('world')"><span class="ico">🌍</span><span>World</span></button>
     <button class="bnav-btn" data-bnav="authoring" onclick="goView('authoring')"><span class="ico">✍️</span><span>Write</span></button>
-    <button class="bnav-btn" data-bnav="editorial" onclick="goView('editorial')"><span class="ico">🔍</span><span>Edit</span></button>
     <button class="bnav-btn" data-bnav="research" onclick="goView('research')"><span class="ico">⚙️</span><span>Setup</span></button>
   </nav>
 

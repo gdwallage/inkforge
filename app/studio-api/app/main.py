@@ -119,6 +119,197 @@ async def llm_models():
 # ---------------------------------------------------------------------------
 # Series, Books, Chapters & Knowledge Base
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Book Build & Augmentation Readiness Dashboard (% + RAG: Red / Amber / Green)
+# ---------------------------------------------------------------------------
+def _rag_from_pct(pct: int) -> str:
+    if pct >= 75:
+        return "green"
+    if pct >= 40:
+        return "amber"
+    return "red"
+
+
+@app.get("/api/dashboard")
+def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = ""):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+
+    # 1. Series Bible & Voice Guide
+    bible_wc = word_count((s_dir / "series-bible.md").read_text(encoding="utf-8", errors="ignore")) if (s_dir / "series-bible.md").exists() else 0
+    voice_wc = word_count((s_dir / "kb/style/voice-guide.md").read_text(encoding="utf-8", errors="ignore")) if (s_dir / "kb/style/voice-guide.md").exists() else 0
+    idea_pct = min(100, int((min(bible_wc, 400) / 400) * 65 + (min(voice_wc, 150) / 150) * 35))
+
+    # Helper for structured entity richness
+    def score_entities(kind: str, required_fields: List[str], target_count: int) -> Dict[str, Any]:
+        k_dir = s_dir / "kb" / kind
+        items = []
+        filled_ratios = []
+        nested_count = 0
+        if k_dir.exists():
+            for f in sorted(k_dir.glob("*.md")):
+                meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+                if not meta.get("id"):
+                    continue
+                items.append(meta["id"])
+                if meta.get("parent_id"):
+                    nested_count += 1
+                hits = sum(1 for rf in required_fields if str(meta.get(rf, "")).strip())
+                if word_count(body) >= 25:
+                    hits += 1
+                filled_ratios.append(hits / (len(required_fields) + 1))
+        count = len(items)
+        avg_depth = int((sum(filled_ratios) / len(filled_ratios)) * 100) if filled_ratios else 0
+        count_score = min(1.0, count / max(target_count, 1))
+        pct = int((count_score * 0.55 + (avg_depth / 100.0) * 0.45) * 100) if count else 0
+        return {"count": count, "target": target_count, "avg_depth_pct": avg_depth, "nested_count": nested_count, "pct": pct, "rag": _rag_from_pct(pct)}
+
+    chars = score_entities("characters", ["public_face", "secret_life", "voice", "arc"], 6)
+    locs = score_entities("locations", ["location_type", "atmosphere", "secrets_here"], 6)
+    rels = score_entities("relationships", ["public_bond", "secret_dynamic", "power_balance"], 4)
+    plots = score_entities("plotlines", ["scope", "characters", "locations", "payoff"], 4)
+
+    # 2. Book Structure & Manuscript (Words / Print Pages @ 280 words/page)
+    books_dirs = sorted([d for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
+    target_book_dir = None
+    if book_id:
+        cand = s_dir / book_id
+        if cand.exists():
+            target_book_dir = cand
+    if not target_book_dir and books_dirs:
+        target_book_dir = books_dirs[0]
+
+    book_title = target_book_dir.name if target_book_dir else "No Book Yet"
+    target_words = 85000
+    outline_wc = 0
+    chapters_total = 0
+    chapters_drafted = 0
+    chapters_published = 0
+    manuscript_words = 0
+    if target_book_dir:
+        om, ob = parse_frontmatter((target_book_dir / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+        book_title = om.get("title") or target_book_dir.name
+        target_words = int(om.get("target_words") or 85000)
+        outline_wc = word_count(ob)
+        ch_dir = target_book_dir / "chapters"
+        if ch_dir.exists():
+            for cf in sorted(ch_dir.glob("*.md")):
+                cm, cb = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+                chapters_total += 1
+                wc = word_count(cb)
+                manuscript_words += wc
+                if wc >= 250:
+                    chapters_drafted += 1
+                if cm.get("published"):
+                    chapters_published += 1
+
+    words_per_page = 280
+    actual_pages = round(manuscript_words / words_per_page, 1)
+    target_pages = round(target_words / words_per_page)
+    recommended_chapters = max(20, round(target_words / 3500))
+
+    # Structure readiness (outline + planned chapters) vs Manuscript completion
+    struct_pct = min(100, int((min(outline_wc, 300) / 300) * 45 + (min(chapters_total, recommended_chapters) / recommended_chapters) * 55))
+    manuscript_pct = min(100, int((manuscript_words / max(target_words, 1)) * 100))
+
+    # 3. Reviews & Editorial
+    reviews_dir = s_dir / "kb/reviews"
+    review_count = len(list(reviews_dir.glob("*.md"))) if reviews_dir.exists() else 0
+    uploads_dir = s_dir / "kb/uploads"
+    uploads_count = len(list(uploads_dir.glob("*.md"))) if uploads_dir.exists() else 0
+
+    # 4. External Research & pgvector RAG
+    media_ready, media_queued, media_error, embedded_chunks, total_chunks = 0, 0, 0, 0, 0
+    try:
+        with get_conn() as conn:
+            for st, cnt in conn.execute("SELECT status, COUNT(*) FROM media_items WHERE series_id = %s GROUP BY status", (series_id,)).fetchall():
+                if st == "ready": media_ready = cnt
+                elif st in ("queued", "processing"): media_queued += cnt
+                elif st == "error": media_error = cnt
+            vr = conn.execute("SELECT COUNT(*), COUNT(embedding) FROM research_chunks WHERE series_id = %s", (series_id,)).fetchone()
+            if vr:
+                total_chunks, embedded_chunks = vr[0] or 0, vr[1] or 0
+    except Exception:
+        pass
+    research_pct = min(100, int((min(media_ready + uploads_count, 5) / 5) * 50 + (min(embedded_chunks, 40) / 40) * 50))
+
+    # Overall AI-Ready-to-Write-Book Score (Collateral & Architecture Readiness)
+    # Measures whether AI has enough deep collateral to ghostwrite a cohesive, publishable 85k-word novel!
+    collateral_pct = int(
+        idea_pct * 0.15
+        + chars["pct"] * 0.20
+        + locs["pct"] * 0.15
+        + rels["pct"] * 0.15
+        + plots["pct"] * 0.15
+        + struct_pct * 0.15
+        + research_pct * 0.05
+    )
+    collateral_rag = _rag_from_pct(collateral_pct)
+
+    # Publish-Ready Score (includes actual manuscript word count & review passes)
+    publish_pct = int(collateral_pct * 0.35 + manuscript_pct * 0.55 + min(100, review_count * 25) * 0.10)
+    publish_rag = _rag_from_pct(publish_pct)
+
+    pillars = [
+        {"id": "idea", "title": "1 · Series Bible & Voice", "pct": idea_pct, "rag": _rag_from_pct(idea_pct), "detail": f"Bible: {bible_wc}w · Voice Guide: {voice_wc}w", "view": "idea"},
+        {"id": "characters", "title": "2A · Characters", "pct": chars["pct"], "rag": chars["rag"], "detail": f"{chars['count']} cast · {chars['avg_depth_pct']}% collateral depth", "view": "characters"},
+        {"id": "locations", "title": "2B · Nested Locations", "pct": locs["pct"], "rag": locs["rag"], "detail": f"{locs['count']} places ({locs['nested_count']} nested) · {locs['avg_depth_pct']}% depth", "view": "locations"},
+        {"id": "relationships", "title": "2C · Relationships & History", "pct": rels["pct"], "rag": rels["rag"], "detail": f"{rels['count']} dynamics · {rels['avg_depth_pct']}% depth", "view": "relationships"},
+        {"id": "plotlines", "title": "3 · Cross-Cutting Plotlines", "pct": plots["pct"], "rag": plots["rag"], "detail": f"{plots['count']} threads · {plots['avg_depth_pct']}% depth", "view": "plotlines"},
+        {"id": "structure", "title": "3B · Book Outline & Chapter Plan", "pct": struct_pct, "rag": _rag_from_pct(struct_pct), "detail": f"{chapters_total}/{recommended_chapters} chapters planned · outline {outline_wc}w", "view": "idea"},
+        {"id": "manuscript", "title": "4 · Manuscript Draft", "pct": manuscript_pct, "rag": _rag_from_pct(manuscript_pct), "detail": f"{manuscript_words:,} / {target_words:,} words ({actual_pages} / {target_pages} pages) · {chapters_drafted}/{chapters_total} ch drafted", "view": "authoring"},
+        {"id": "research", "title": "0 · Research & RAG Vectors", "pct": research_pct, "rag": _rag_from_pct(research_pct), "detail": f"{media_ready} ready ({media_queued} queued) · {uploads_count} uploads · {embedded_chunks} vectors", "view": "research"},
+    ]
+
+    next_actions = []
+    if idea_pct < 75:
+        next_actions.append({"label": "Deepen Series Bible & Voice Guide", "view": "idea"})
+    if chars["pct"] < 75:
+        next_actions.append({"label": "Upload Character Biographies or elaborate Characters", "view": "characters"})
+    if struct_pct < 75:
+        next_actions.append({"label": "Expand Book Outline & AI-Plan Chapters (24+ chapters)", "view": "authoring"})
+    if manuscript_pct < 75:
+        next_actions.append({"label": f"Ghostwrite Chapters ({chapters_drafted}/{chapters_total} drafted — target ~{target_words:,}w / {target_pages} pages)", "view": "authoring"})
+    if review_count < 3:
+        next_actions.append({"label": "Run Stage 5 Editorial & Stage 6 Reader Reviews", "view": "review"})
+
+    return {
+        "series_id": series_id,
+        "book_title": book_title,
+        "ai_ready_to_write": {
+            "pct": collateral_pct,
+            "rag": collateral_rag,
+            "verdict": (
+                "GREEN — AI has deep enough ontology & structure to ghostwrite a full, cohesive novel."
+                if collateral_rag == "green"
+                else "AMBER — AI can draft chapters, but deepening weaker ontology pillars will improve continuity."
+                if collateral_rag == "amber"
+                else "RED — Add more Series Bible, Cast, Locations & Plotlines before full-book ghostwriting."
+            ),
+        },
+        "publish_readiness": {
+            "pct": publish_pct,
+            "rag": publish_rag,
+            "manuscript_words": manuscript_words,
+            "target_words": target_words,
+            "actual_pages": actual_pages,
+            "target_pages": target_pages,
+            "chapters_drafted": chapters_drafted,
+            "chapters_total": chapters_total,
+            "chapters_published": chapters_published,
+            "reviews_completed": review_count,
+            "benchmarks": [
+                {"label": "Novella", "words": "35,000–45,000w", "pages": "~125–160 pages"},
+                {"label": "Tight Thriller", "words": "65,000–75,000w", "pages": "~230–270 pages"},
+                {"label": "Full Commercial Thriller (Target)", "words": "80,000–90,000w", "pages": "~285–320 pages (24–28 ch)"},
+            ],
+        },
+        "pillars": pillars,
+        "next_actions": next_actions[:5],
+    }
+
+
 @app.get("/api/series")
 def list_series():
     result = []

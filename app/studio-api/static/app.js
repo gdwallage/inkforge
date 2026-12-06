@@ -1,7 +1,7 @@
 let allSeriesData = [];
 let currentSeriesId = "suburban-secrets";
 let currentBookId = ""; // "" = All Books in Series, or specific book_id
-let currentActiveView = "pipeline";
+let currentActiveView = "dashboard";
 let currentFilePath = null;
 let workflowStageSkills = {};
 let editingStageKey = null; // When Skills modal is configuring a specific workflow stage
@@ -56,6 +56,7 @@ function mobileShowDetail() { if (isMobile()) document.body.classList.add("mobil
 function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
 const VIEW_TITLES = {
+  dashboard: "Readiness Dashboard",
   pipeline: "Workflow Planner",
   idea: "1 · Idea & Concept",
   world: "2 · World & Collateral",
@@ -101,6 +102,7 @@ function goView(v) {
   }
 
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
+  if (v === "dashboard") loadDashboard();
   if (v === "pipeline") renderPipelineView();
   if (v === "idea") loadIdeaDoc("bible");
   if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
@@ -134,9 +136,80 @@ async function init() {
   await loadSkills();
   await refreshSeriesCatalog();
   await loadWorkflowPlan();
+  await loadDashboard();
   renderPipelineView();
   await loadEntities("characters");
   await loadEntities("locations");
+}
+
+async function loadDashboard() {
+  const wrap = document.getElementById("dashboardContent");
+  if (!wrap) return;
+  try {
+    const d = await api(`/api/dashboard?series_id=${encodeURIComponent(currentSeriesId)}&book_id=${encodeURIComponent(currentBookId || "")}`);
+    const ai = d.ai_ready_to_write;
+    const pub = d.publish_readiness;
+    const ragDot = r => r === "green" ? "🟢" : r === "amber" ? "🟡" : "🔴";
+
+    const pillarsHtml = d.pillars.map(p => `
+      <div class="card" style="padding:14px;gap:8px;cursor:pointer;" onclick="goView('${p.view}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:0.92rem;">${esc(p.title)}</strong>
+          <span class="rag-badge rag-${p.rag}">${ragDot(p.rag)} ${p.pct}%</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill ${p.rag}" style="width:${p.pct}%"></div></div>
+        <div style="font-size:0.78rem;color:var(--muted);">${esc(p.detail)}</div>
+      </div>
+    `).join("");
+
+    const benchHtml = pub.benchmarks.map(b =>
+      `<div style="display:flex;justify-content:space-between;font-size:0.8rem;padding:4px 0;border-bottom:1px solid var(--border);">
+        <span>${esc(b.label)}</span><span style="color:var(--muted);">${esc(b.words)} · ${esc(b.pages)}</span>
+      </div>`
+    ).join("");
+
+    const nextHtml = d.next_actions.length
+      ? d.next_actions.map(a => `<div class="media-row clickable" onclick="goView('${a.view}')"><div class="media-row-title" style="font-size:0.86rem;">→ ${esc(a.label)}</div><span class="item-chev">›</span></div>`).join("")
+      : `<div style="color:#34d399;font-size:0.88rem;">All readiness pillars are GREEN!</div>`;
+
+    wrap.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(260px, 1fr));gap:12px;">
+        <div class="card" style="padding:18px;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:0.76rem;text-transform:uppercase;color:var(--muted);font-weight:600;">AI Ready to Write Book?</span>
+            <span class="rag-badge rag-${ai.rag}">${ragDot(ai.rag)} ${ai.rag.toUpperCase()} · ${ai.pct}%</span>
+          </div>
+          <div class="prog-track"><div class="prog-fill ${ai.rag}" style="width:${ai.pct}%"></div></div>
+          <div style="font-size:0.84rem;line-height:1.5;color:var(--text);">${esc(ai.verdict)}</div>
+        </div>
+
+        <div class="card" style="padding:18px;gap:10px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:0.76rem;text-transform:uppercase;color:var(--muted);font-weight:600;">Publishable Book Progress</span>
+            <span class="rag-badge rag-${pub.rag}">${ragDot(pub.rag)} ${pub.pct}%</span>
+          </div>
+          <div class="prog-track"><div class="prog-fill ${pub.rag}" style="width:${pub.pct}%"></div></div>
+          <div style="font-size:0.84rem;"><strong>${esc(d.book_title)}</strong>: ${pub.manuscript_words.toLocaleString()} / ${pub.target_words.toLocaleString()} words (<strong>${pub.actual_pages} / ${pub.target_pages} pages</strong>)</div>
+          <div style="font-size:0.78rem;color:var(--muted);">${pub.chapters_drafted}/${pub.chapters_total} chapters drafted · ${pub.chapters_published} published · ${pub.reviews_completed} reader reviews</div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:16px;gap:6px;">
+        <strong style="font-size:0.88rem;margin-bottom:4px;">📏 Commercial Thriller Target Benchmarks (~280 words/page)</strong>
+        ${benchHtml}
+      </div>
+
+      <h3 style="margin:6px 0 0;font-size:0.95rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;">Ontology & Build Pillars (Tap Any to Open)</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(250px, 1fr));gap:10px;">
+        ${pillarsHtml}
+      </div>
+
+      <h3 style="margin:6px 0 0;font-size:0.95rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;">Next Steps to Reach Green</h3>
+      <div style="display:flex;flex-direction:column;gap:8px;">${nextHtml}</div>
+    `;
+  } catch (e) {
+    wrap.innerHTML = `<div style="color:#f87171;padding:16px;">Dashboard error: ${esc(e.message)}</div>`;
+  }
 }
 
 async function loadWorkflowPlan() {
@@ -219,7 +292,8 @@ async function onBookChange(newBookId) {
 }
 
 async function reloadActiveView() {
-  if (currentActiveView === "pipeline") renderPipelineView();
+  if (currentActiveView === "dashboard") await loadDashboard();
+  else if (currentActiveView === "pipeline") renderPipelineView();
   else if (currentActiveView === "idea") loadIdeaDoc(currentIdeaDocType);
   else if (["characters", "locations", "relationships", "plotlines"].includes(currentActiveView)) {
     await loadEntities(currentActiveView);
