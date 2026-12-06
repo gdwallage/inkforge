@@ -1,0 +1,46 @@
+{
+  "series_id": "suburban-secrets",
+  "stage_skills": {
+    "stage_1_idea": [
+      "uk-midlands-realism/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/plan-novel/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.claude/skills/plan-novel/SKILL.md",
+      "vendor/story-skills/skills/premise-workshop/SKILL.md"
+    ],
+    "stage_2_world": [
+      "crime-vice-research/SKILL.md",
+      "intimacy-erotica-craft/SKILL.md",
+      "uk-midlands-realism/SKILL.md",
+      "vendor/creative-writing-skills/plugin/claude/skills/character-sim/SKILL.md",
+      "vendor/creative-writing-skills/plugin/opencode/skills/character-sim/SKILL.md"
+    ],
+    "stage_3_plan": [
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/plan-novel/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.claude/skills/plan-novel/SKILL.md",
+      "vendor/story-skills/skills/adaptation/SKILL.md",
+      "vendor/story-skills/skills/chapter-writing/SKILL.md",
+      "vendor/story-skills/skills/character-management/SKILL.md"
+    ],
+    "stage_4_author": [
+      "crime-vice-research/SKILL.md",
+      "intimacy-erotica-craft/SKILL.md",
+      "uk-midlands-realism/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/write-chapter/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.claude/skills/write-chapter/SKILL.md"
+    ],
+    "stage_5_edit": [
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/continuity-pass/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.claude/skills/continuity-pass/SKILL.md",
+      "vendor/humanizer/SKILL.md",
+      "vendor/sepia/skills/sepia/SKILL.md",
+      "vendor/sepia/skills/sepia-hemingway/SKILL.md",
+      "vendor/sepia/skills/sepia-recreate/SKILL.md"
+    ],
+    "stage_6_review": [
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/revise-chapter/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.claude/skills/revise-chapter/SKILL.md",
+      "vendor/creative-writing-skills/plugin/claude/skills/reader-sim/SKILL.md",
+      "vendor/creative-writing-skills/plugin/opencode/skills/reader-sim/SKILL.md"
+    ]
+  }
+}

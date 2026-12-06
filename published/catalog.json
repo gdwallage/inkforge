@@ -1,0 +1,19 @@
+{
+  "updated_at": "2026-12-06T12:19:29.277402+00:00",
+  "books": [
+    {
+      "book_id": "book-1-bedside-manners",
+      "series_id": "suburban-secrets",
+      "series_title": "Suburban Secrets (The Clean Sheet)",
+      "book_number": 1,
+      "title": "Bedside Manners",
+      "author": "Gary Wallage",
+      "blurb": "When a sharp-eyed cleaner finds a custom latex collar in the senior GP's Jaguar, practice manager Gemma Lewis laughs it off as suburban gossip—until missing prescription pads and her fiancé's locked home safe drag her quiet Midlands cul-de-sac into Birmingham's criminal underworld.",
+      "adult_content": true,
+      "total_words": 613,
+      "chapter_count": 1,
+      "has_epub": true,
+      "epub_url": "/exports/book-1-bedside-manners.epub"
+    }
+  ]
+}

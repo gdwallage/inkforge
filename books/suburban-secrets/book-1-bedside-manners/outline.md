@@ -4,8 +4,8 @@ series_id: suburban-secrets
 book_number: 1
 title: "Bedside Manners"
 target_words: 88000
-status: draft
-published: false
+status: published
+published: true
 adult_content: true
 blurb: "When a sharp-eyed cleaner finds a custom latex collar in the senior GP's Jaguar, practice manager Gemma Lewis laughs it off as suburban gossip—until missing prescription pads and her fiancé's locked home safe drag her quiet Midlands cul-de-sac into Birmingham's criminal underworld."
 ---
