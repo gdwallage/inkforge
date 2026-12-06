@@ -51,7 +51,7 @@ services:
       - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
       - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
       - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
-      - WHISPER_MODEL=${WHISPER_MODEL:-small}
+      - WHISPER_MODEL=${WHISPER_MODEL:-medium}
       - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
       - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
       - MEDIA_DIR=/srv/media

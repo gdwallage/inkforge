@@ -78,14 +78,25 @@ def extract_book_text(path: Path) -> str:
 def extract_and_transcribe(path: Path) -> tuple[str, float]:
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "audio.wav"
+        # Speech-clarity audio preprocessing: strip rumble/hiss, denoise, and dynamically lift quiet/whispered dialogue
+        af_chain = "highpass=f=85,lowpass=f=7800,afftdn=nf=-25,dynaudnorm=f=150:g=15:p=0.9"
         cmd = [
             "ffmpeg", "-y", "-i", str(path),
-            "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            "-vn", "-af", af_chain,
+            "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
             str(wav_path),
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
-            raise RuntimeError(f"ffmpeg failed: {proc.stderr[-500:]}")
+            # Fallback to plain extraction if filter fails on unusual streams
+            cmd_plain = [
+                "ffmpeg", "-y", "-i", str(path),
+                "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+                str(wav_path),
+            ]
+            proc = subprocess.run(cmd_plain, capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise RuntimeError(f"ffmpeg failed: {proc.stderr[-500:]}")
 
         with wave.open(str(wav_path), "rb") as wf:
             frames = wf.readframes(wf.getnframes())
@@ -93,11 +104,32 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
             duration = wf.getnframes() / float(wf.getframerate() or 16000)
 
         model = get_whisper()
-        segments, info = model.transcribe(audio, vad_filter=True)
+        segments, info = model.transcribe(
+            audio,
+            beam_size=5,
+            condition_on_previous_text=False,
+            repetition_penalty=1.15,
+            no_repeat_ngram_size=3,
+            no_speech_threshold=0.75,
+            log_prob_threshold=-1.2,
+            compression_ratio_threshold=2.2,
+            vad_filter=True,
+            vad_parameters={
+                "threshold": 0.28,
+                "min_speech_duration_ms": 200,
+                "min_silence_duration_ms": 600,
+                "speech_pad_ms": 400,
+            },
+        )
         lines = []
+        last_txt = ""
         for seg in segments:
+            txt = seg.text.strip()
+            if not txt or txt.lower() == last_txt.lower():
+                continue
+            last_txt = txt
             m1, s1 = divmod(int(seg.start), 60)
-            lines.append(f"[{m1:02d}:{s1:02d}] {seg.text.strip()}")
+            lines.append(f"[{m1:02d}:{s1:02d}] {txt}")
         return "\n".join(lines), float(getattr(info, "duration", duration) or duration)
 
 
