@@ -327,9 +327,12 @@
     <!-- 6. AI AUTHORING -->
     <section id="view-authoring" class="view">
       <div class="list-pane" style="width:270px;">
-        <div class="list-header">
+        <div class="list-header" style="gap:6px;flex-wrap:wrap;">
           <h2>Manuscript</h2>
-          <button class="btn primary sm" onclick="promptNewChapter()">+ Ch</button>
+          <div style="display:flex;gap:6px;">
+            <button class="btn sm" onclick="aiPlanBookChapters()" title="Use LiteLLM to auto-create chapters from the Book Outline">✨ AI Plan Chs</button>
+            <button class="btn primary sm" onclick="promptNewChapter()">+ Ch</button>
+          </div>
         </div>
         <div id="bookTree" class="list-items"></div>
       </div>
@@ -349,15 +352,25 @@
           <label style="font-size:0.82rem;color:var(--muted);display:flex;align-items:center;gap:4px;">
             <input type="checkbox" id="metaPublished" /> Public
           </label>
-          <button class="btn primary" onclick="saveCurrentFile()">Save</button>
-          <button class="btn" onclick="toggleAIDrawer()">✨ AI Panel</button>
+          <button class="btn primary sm" onclick="saveCurrentFile()">Save</button>
+          <button class="btn sm" onclick="toggleAIDrawer()">⚙️ AI Panel</button>
         </div>
 
-        <textarea id="editorBody" class="prose" placeholder="Select a chapter on the left to write..."></textarea>
+        <textarea id="editorBody" class="prose" placeholder="Select a chapter on the left, then tap 'Write Next Paragraphs' below to let LiteLLM ghostwrite..."></textarea>
 
-        <div style="display:flex;justify-content:space-between;font-size:0.8rem;color:var(--muted);padding:0 4px;">
-          <span id="lintSummary">Words: 0</span>
-          <span id="lintDetails" style="color:var(--accent);"></span>
+        <!-- ALWAYS-VISIBLE LITELLM GHOSTWRITER BAR -->
+        <div class="ai-bar" style="padding:10px 12px;gap:8px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input id="ghostDirection" style="flex:1;min-width:160px;padding:8px 10px;" placeholder="Optional steer for LiteLLM ghostwriter (or leave blank to follow beats)..." />
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button id="gwParaBtn" class="btn primary sm" onclick="ghostwriteChapter('paragraphs')">✍️ Write Next Paragraphs</button>
+            <button id="gwSceneBtn" class="btn sm" onclick="ghostwriteChapter('full_scene')">🎬 Write Full Scene</button>
+            <button id="gwBeatsBtn" class="btn sm" onclick="ghostwriteChapter('beats')">📋 Plan Beats</button>
+            <button class="btn sm" onclick="undoLastGhostwrite()">↩ Undo</button>
+            <span id="lintSummary" style="margin-left:auto;font-size:0.78rem;color:var(--muted);">Words: 0</span>
+          </div>
+          <div id="lintDetails" style="font-size:0.75rem;color:var(--accent);display:none;"></div>
         </div>
       </div>
 

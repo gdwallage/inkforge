@@ -820,6 +820,77 @@ async function runAI() {
   }
 }
 
+let lastEditorSnapshot = null;
+
+async function aiPlanBookChapters() {
+  const s = getActiveSeriesObj();
+  const targetBook = currentBookId || (s && s.books[0] ? s.books[0].book_id : "");
+  if (!targetBook) return toast("Select or create a Book first (+ Book at top)");
+  const count = parseInt(prompt("How many chapters should LiteLLM plan & create from this Book Outline?", "12") || "0", 10);
+  if (!count || count < 1) return;
+  toast(`LiteLLM is planning ${count} chapters... (may take 30–60s)`);
+  try {
+    const res = await api("/api/ai/plan-chapters", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        book_id: targetBook,
+        num_chapters: count,
+        model: document.getElementById("aiModel")?.value || "smart",
+        skill_ids: workflowStageSkills.stage_3_plan || Array.from(selectedSkillIds),
+      }),
+    });
+    toast(`Created ${res.created_count} chapters! (${res.skipped_existing.length} existing kept)`);
+    await loadSeries();
+  } catch (e) {
+    toast("Chapter plan error: " + e.message);
+  }
+}
+
+async function ghostwriteChapter(action) {
+  if (!currentFilePath) return toast("Select a chapter or outline first");
+  const btnMap = { paragraphs: "gwParaBtn", full_scene: "gwSceneBtn", beats: "gwBeatsBtn" };
+  const btn = document.getElementById(btnMap[action]);
+  const origLabel = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Ghostwriting..."; }
+  try {
+    // Save any unsaved edits first so LiteLLM sees the latest text
+    await saveCurrentFile();
+    const ed = document.getElementById("editorBody");
+    lastEditorSnapshot = ed.value;
+
+    const res = await api("/api/ai/ghostwrite", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        chapter_path: currentFilePath,
+        action,
+        direction: document.getElementById("ghostDirection")?.value || "",
+        heat_level: parseInt(document.getElementById("metaHeat")?.value || "1", 10),
+        model: document.getElementById("aiModel")?.value || "smart",
+        skill_ids: workflowStageSkills.stage_4_author || Array.from(selectedSkillIds),
+        include_research: document.getElementById("aiIncludeResearch")?.checked ?? true,
+      }),
+    });
+    ed.value = (ed.value.trimEnd() + "\n\n" + res.prose).trimStart();
+    ed.scrollTop = ed.scrollHeight;
+    await saveCurrentFile();
+    toast(`LiteLLM (${res.model_used}) wrote +${res.lint.word_count} words & saved!`);
+  } catch (e) {
+    toast("Ghostwriter error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
+}
+
+async function undoLastGhostwrite() {
+  if (lastEditorSnapshot === null) return toast("Nothing to undo");
+  document.getElementById("editorBody").value = lastEditorSnapshot;
+  lastEditorSnapshot = null;
+  await saveCurrentFile();
+  toast("Reverted last AI addition");
+}
+
 function appendAIOutput() {
   if (!lastAIOutput) return;
   const ed = document.getElementById("editorBody");

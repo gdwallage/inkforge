@@ -766,6 +766,194 @@ async def run_ai(req: AIGenerateReq):
         raise HTTPException(502, f"LiteLLM request failed ({selected_model}): {e}")
 
 
+class PlanChaptersReq(BaseModel):
+    series_id: str
+    book_id: str
+    num_chapters: int = 12
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+
+
+@app.post("/api/ai/plan-chapters")
+async def ai_plan_chapters(req: PlanChaptersReq):
+    """Uses LiteLLM to plan chapters from the Book Outline + Story World and auto-create chapter files."""
+    outline_path = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}/outline.md")
+    if not outline_path.exists():
+        raise HTTPException(404, "Book outline not found")
+    o_meta, o_body = parse_frontmatter(outline_path.read_text(encoding="utf-8", errors="ignore"))
+    selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+
+    sys_prompt = (
+        "You are InkForge's master novel architect. Return ONLY a valid JSON array of chapter objects "
+        f"(exactly {req.num_chapters} items). Each object must have: "
+        '{"chapter_number": int, "title": str, "pov": str, "tone": str, "heat_level": int (0-5), "beats": str (4-6 concrete scene beats)}. '
+        "No markdown fences, no commentary—pure JSON array only.\n\n"
+        + _load_series_context(req.series_id)
+    )
+    user_prompt = f"Book Title: {o_meta.get('title', req.book_id)}\n\nBook Outline:\n{o_body[:6000]}"
+
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.6,
+                },
+            )
+            resp.raise_for_status()
+            raw_out = resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM chapter planning failed: {e}")
+
+    # Extract JSON array cleanly
+    start = raw_out.find("[")
+    end = raw_out.rfind("]")
+    if start == -1 or end == -1:
+        raise HTTPException(502, f"Model did not return a JSON chapter list: {raw_out[:300]}")
+    try:
+        chapters_plan = json.loads(raw_out[start : end + 1])
+    except Exception as e:
+        raise HTTPException(502, f"Could not parse chapter plan JSON: {e}")
+
+    created = []
+    skipped = []
+    ch_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}/chapters")
+    ch_dir.mkdir(parents=True, exist_ok=True)
+    existing_nums = set()
+    for f in ch_dir.glob("*.md"):
+        cm, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        if cm.get("chapter_number"):
+            existing_nums.add(int(cm["chapter_number"]))
+
+    for idx, ch in enumerate(chapters_plan, start=1):
+        cnum = int(ch.get("chapter_number") or idx)
+        if cnum in existing_nums:
+            skipped.append(cnum)
+            continue
+        title = str(ch.get("title") or f"Chapter {cnum}").strip()
+        slug = "".join(c if c.isalnum() or c == "-" else "-" for c in title.lower()).strip("-")[:50]
+        fname = f"{cnum:02d}-{slug or 'chapter'}.md"
+        cmeta = {
+            "chapter_number": cnum,
+            "title": title,
+            "pov": str(ch.get("pov") or "Gemma Lewis"),
+            "tone": str(ch.get("tone") or "Domestic Dark Comedy / Suburban Noir"),
+            "heat_level": int(ch.get("heat_level") if ch.get("heat_level") is not None else 1),
+            "status": "draft",
+            "published": False,
+            "active_secrets": [],
+        }
+        beats = str(ch.get("beats") or "").strip()
+        cbody = f"# Chapter {cnum}: {title}\n\n<!-- Scene Beat Sheet:\n{beats}\n-->\n"
+        (ch_dir / fname).write_text(dump_frontmatter(cmeta, cbody), encoding="utf-8")
+        created.append({"chapter_number": cnum, "title": title, "file": fname})
+
+    return {"created_count": len(created), "skipped_existing": skipped, "created": created}
+
+
+class GhostwriteReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    action: str = "paragraphs"  # paragraphs | full_scene | beats | rewrite_ending
+    direction: str = ""
+    heat_level: int = 1
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+    include_research: bool = True
+
+
+@app.post("/api/ai/ghostwrite")
+async def ai_ghostwrite(req: GhostwriteReq):
+    """Dedicated LiteLLM Ghostwriter for writing paragraphs, full scenes, or chapter beats."""
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "File not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+
+    selected_model = req.model
+    if not selected_model or selected_model == "smart":
+        selected_model = "creative" if (req.heat_level >= 3 or req.action in {"paragraphs", "full_scene", "rewrite_ending"}) else "chat-large"
+
+    all_skills = {s["id"]: s for s in discover_skills()}
+    skill_blocks = [
+        f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
+        for sid in req.skill_ids if sid in all_skills
+    ]
+
+    action_prompts = {
+        "paragraphs": (
+            "Ghostwrite the NEXT 4–6 rich, immersive paragraphs (approx. 450–700 words) continuing seamlessly from the exact last sentence of the draft. "
+            "If the draft only has a heading/beat sheet so far, write the opening 4–6 paragraphs of Scene 1. "
+            "Output ONLY the story prose paragraphs—no preamble, no meta-commentary."
+        ),
+        "full_scene": (
+            "Ghostwrite a complete, vivid scene (approx. 1,000–1,400 words) following the next uncovered beat in the chapter's beat sheet. "
+            "Show don't tell, sharp dialogue, authentic British West Midlands texture. Output ONLY the story prose."
+        ),
+        "beats": (
+            "Write a crisp 5-beat Scene Beat Sheet for this chapter wrapped in an HTML comment (`<!-- Scene Beat Sheet: ... -->`) "
+            "specifying setting, POV, tension turn, secrets/clues, and ending hook."
+        ),
+        "rewrite_ending": (
+            "Rewrite and elevate the final 2–3 paragraphs of the draft with sharper sensory detail, tighter dialogue, and stronger emotional/suspense punch. "
+            "Output ONLY the improved paragraphs."
+        ),
+    }
+
+    sys_parts = [
+        "You are InkForge, the user's dedicated British fiction ghostwriter.",
+        f"POV: {meta.get('pov', 'Gemma Lewis')} | Tone: {meta.get('tone', 'Suburban Noir / Dark Comedy')} | Heat Level: {req.heat_level}/5.",
+        "Use strict British English spelling and idiom. Never add meta-commentary like 'Here is your scene'.",
+    ]
+    if skill_blocks:
+        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
+    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(req.series_id))
+
+    if req.include_research:
+        q = req.direction or meta.get("title", "") or body[-400:]
+        hits = await _search_research_chunks(req.series_id, q, limit=3)
+        if hits:
+            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
+
+    user_msg = (
+        f"Task: {action_prompts.get(req.action, action_prompts['paragraphs'])}\n"
+        + (f"Author Direction: {req.direction}\n" if req.direction.strip() else "")
+        + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{body[-9000:]}"
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": "\n\n".join(sys_parts)},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "temperature": 0.85 if req.action in {"paragraphs", "full_scene"} else 0.6,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            prose = data["choices"][0]["message"]["content"].strip()
+            return {
+                "model_used": data.get("model", selected_model),
+                "prose": prose,
+                "lint": lint_prose(prose),
+            }
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
+
+
 # ---------------------------------------------------------------------------
 # /srv/media Browser, Ingestion Queue & RAG Search
 # ---------------------------------------------------------------------------
