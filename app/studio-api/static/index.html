@@ -575,7 +575,7 @@
               <label>Or Paste Large Text (Saved safely before processing)</label>
               <span id="augWordCount" style="font-size:0.75rem;color:var(--muted);">0 words</span>
             </div>
-            <textarea id="augText" class="big-editor" style="min-height:220px;" oninput="updateAugCount()" placeholder="Paste whole character biographies, location notes, brainstorms, or outlines..."></textarea>
+            <textarea id="augText" class="big-editor" style="min-height:220px;" oninput="updateAugCount()" placeholder="Paste whole character biographies, location notes, brainstorms, or outlines...&#10;&#10;Tip: Use {{RAG: topic}} anywhere (e.g. {{RAG: BDSM dungeon protocols}} or {{RAG: HMRC money laundering}}) to auto-inject matching pgvector research!"></textarea>
           </div>
           <button id="augStoreBtn" class="btn primary" onclick="storeUploadOnly()">💾 Save to Stored Uploads (Instant)</button>
         </div>

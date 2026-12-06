@@ -1,3 +1,4 @@
+import re
 import json
 import os
 import subprocess
@@ -1219,9 +1220,13 @@ async def ai_ghostwrite(req: GhostwriteReq):
         if hits:
             sys_parts.append("=== RESEARCH EXCERPTS (/srv/media) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
 
+    # Expand any {{RAG: query}} placeholders in the chapter/direction before ghostwriting
+    body, _ = await _expand_rag_placeholders(req.series_id, body)
+    direction_exp, _ = await _expand_rag_placeholders(req.series_id, req.direction)
+
     user_msg = (
         f"Task: {action_prompts.get(req.action, action_prompts['paragraphs'])}\n"
-        + (f"Author Direction: {req.direction}\n" if req.direction.strip() else "")
+        + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
         + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{body[-9000:]}"
     )
 
@@ -1829,6 +1834,36 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
         job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
 
 
+RAG_PLACEHOLDER_RE = re.compile(r"\{\{\s*RAG\s*:\s*([^}]+?)\s*\}\}", flags=re.IGNORECASE)
+
+
+async def _expand_rag_placeholders(series_id: str, text: str, per_placeholder: int = 3) -> tuple[str, int]:
+    """Finds {{RAG: query}} placeholders in uploaded text/chapters and expands them inline with live pgvector research excerpts."""
+    matches = list(RAG_PLACEHOLDER_RE.finditer(text))
+    if not matches:
+        return text, 0
+    expanded_count = 0
+    out = text
+    # Cache identical queries
+    cache: Dict[str, str] = {}
+    for m in matches:
+        full_tag = m.group(0)
+        query = m.group(1).strip()
+        if query not in cache:
+            hits = await _search_research_chunks(series_id, query, limit=per_placeholder)
+            if hits:
+                block = "\n".join(
+                    f"> [{h['title']} ({h['media_type']}, {round(h['score']*100)}%)] {h['content']}"
+                    for h in hits
+                )
+                cache[query] = f"\n[RAG EXPANSION FOR '{query}':\n{block}\n]\n"
+                expanded_count += 1
+            else:
+                cache[query] = f"\n[RAG EXPANSION FOR '{query}': no matching indexed research yet]\n"
+        out = out.replace(full_tag, cache[query], 1)
+    return out, expanded_count
+
+
 @app.post("/api/uploads/{slug}/process")
 async def process_stored_upload(slug: str, req: ProcessUploadReq):
     target_file = safe_subpath(_uploads_dir(req.series_id), f"{slug}.md")
@@ -1838,21 +1873,24 @@ async def process_stored_upload(slug: str, req: ProcessUploadReq):
     title = meta.get("title") or slug
     effective_model = "planner-deep" if (not req.model or req.model == "smart") else req.model
 
+    # Automatically expand any {{RAG: query}} placeholders using pgvector research
+    expanded_body, rag_count = await _expand_rag_placeholders(req.series_id, body)
+
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
         "title": title,
         "target": req.target,
         "status": "running",
-        "progress": f"Starting {req.target} on '{title}' ({word_count(body):,} words)...",
+        "progress": f"Starting {req.target} on '{title}' ({word_count(expanded_body):,} words" + (f", {rag_count} RAG placeholders expanded)..." if rag_count else ")..."),
         "summary": "",
         "error": None,
     }
     if req.target in {"characters", "locations", "relationships", "plotlines"}:
-        asyncio.create_task(_run_single_ontology_pass(job_id, req.series_id, req.target, title, req.instruction, body, effective_model))
+        asyncio.create_task(_run_single_ontology_pass(job_id, req.series_id, req.target, title, req.instruction, expanded_body, effective_model))
     else:
-        asyncio.create_task(_run_augment_job(job_id, req.series_id, req.book_id, req.target, title, req.instruction, body, [], effective_model))
-    return {"job_id": job_id, "status": "running", "title": title}
+        asyncio.create_task(_run_augment_job(job_id, req.series_id, req.book_id, req.target, title, req.instruction, expanded_body, [], effective_model))
+    return {"job_id": job_id, "status": "running", "title": title, "rag_placeholders_expanded": rag_count}
 
 
 @app.post("/api/augment")
