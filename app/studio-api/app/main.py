@@ -1436,6 +1436,9 @@ async def site_wide_augment(
             "summary": f"Indexed {total_words:,} words into {len(chunks)} chunks ({embedded} pgvector embeddings ready for AI Ghostwriter).",
         }
 
+    # Normalize 'smart' to our deepest planner model
+    effective_model = "planner-deep" if (not model or model == "smart") else model
+
     # For very large inputs (>18,000 chars), first condense in batches via LiteLLM so we don't overflow model context
     working_material = combined
     if len(combined) > 18000:
@@ -1447,7 +1450,7 @@ async def site_wide_augment(
                     f"{LITELLM_BASE_URL}/chat/completions",
                     headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
                     json={
-                        "model": model or "planner-deep",
+                        "model": effective_model,
                         "messages": [
                             {"role": "system", "content": "Distill this author design dump into dense, concrete bullet points preserving EVERY character name, location, secret, relationship, plot twist, and stylistic detail."},
                             {"role": "user", "content": f"Part {idx}/{len(segments)}:\n{seg}"},
@@ -1473,7 +1476,7 @@ async def site_wide_augment(
                 series_id=series_id,
                 book_id=target_book,
                 direction=(instruction or "Integrate all of the following new design material into an expanded, cohesive Act I / II / III book outline.") + f"\n\n=== UPLOADED MATERIAL ({title}) ===\n{working_material[:16000]}",
-                model=model or "planner-deep",
+                model=effective_model,
             )
         )
         return {
@@ -1490,7 +1493,7 @@ async def site_wide_augment(
             series_id=series_id,
             premise=(f"Author Goal: {instruction}\n\n" if instruction.strip() else "") + working_material[:18000],
             num_books=3,
-            model=model or "planner-deep",
+            model=effective_model,
         )
     )
     c = res.get("counts", {})
