@@ -124,82 +124,113 @@
       </div>
     </section>
 
-    <!-- 5. EXTERNAL RESEARCH (4-Tab Research, Whisper Transcription & Embeddings Workbench) -->
-    <section id="view-research" class="view" style="flex-direction:column;">
-      <div class="subtabs" style="overflow-x:auto;">
-        <button class="subtab-btn active" id="subtab-media-btn" onclick="switchResearchSubtab('media')">📁 Browse /srv/media</button>
-        <button class="subtab-btn" id="subtab-transcripts-btn" onclick="switchResearchSubtab('transcripts')">🎙️ Transcripts & Embeddings</button>
-        <button class="subtab-btn" id="subtab-search-btn" onclick="switchResearchSubtab('search')">🔎 Vector Search (RAG)</button>
-        <button class="subtab-btn" id="subtab-substack-btn" onclick="switchResearchSubtab('substack')">📰 Substack</button>
-      </div>
-
-      <!-- TAB 5A: Browse /srv/media -->
-      <div id="research-media-pane" class="research-pane">
-        <div class="shortcut-bar">
-          <button class="btn sm" onclick="browseMedia('books')">📚 Books</button>
-          <button class="btn sm" onclick="browseMedia('audiobooks')">🎧 Audiobooks</button>
-          <button class="btn sm" onclick="browseMedia('xxx')">🔞 XXX Movies</button>
-          <button class="btn sm" onclick="browseMedia('AdultTube')">🎬 AdultTube</button>
-          <button class="btn sm" onclick="browseMedia('tvshows-nsfw')">📺 TV NSFW</button>
-          <button class="btn sm" onclick="browseMedia('')">🏠 Root</button>
+    <!-- 5. EXTERNAL RESEARCH (Clean Segmented Hub -> Single-Purpose Pages) -->
+    <section id="view-research" class="view" style="flex-direction:column;overflow-y:auto;">
+      <!-- 5.0 RESEARCH HUB -->
+      <div id="r-page-hub" class="hub-grid">
+        <div class="hub-card" onclick="openResearchPage('sources')">
+          <div class="hub-ico">📁</div>
+          <div class="hub-title">Media Library (/srv/media)</div>
+          <div class="hub-desc">Browse Books, Audiobooks, XXX Movies & AdultTube to extract text or transcribe audio.</div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button class="btn sm" onclick="mediaUp()">⬆ Up</button>
-          <input id="mediaPath" style="flex:1;min-width:160px;" readonly />
-          <input id="mediaFilter" placeholder="Filter..." oninput="browseMedia(currentMediaPath)" style="width:140px;" />
-          <button class="btn primary sm" onclick="ingestCurrentFolder()">⚡ Ingest Folder (up to 25)</button>
+        <div class="hub-card" onclick="openResearchPage('queue')">
+          <div class="hub-ico">🎙️</div>
+          <div class="hub-title">Transcripts & Embeddings</div>
+          <div class="hub-desc">Track Whisper jobs, check pgvector embeddings, read full transcripts & distill to AI collateral.</div>
         </div>
-        <div id="mediaList" class="card" style="flex:1;overflow-y:auto;padding:8px 12px;"></div>
-      </div>
-
-      <!-- TAB 5B: Transcripts & pgvector Embeddings -->
-      <div id="research-transcripts-pane" class="research-pane" style="display:none;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <div style="font-size:0.86rem;color:var(--muted);">
-            Audio & video files are extracted via <strong>ffmpeg</strong>, transcribed via <strong>faster-whisper</strong>, and embedded via LiteLLM into <strong>pgvector</strong>.
-          </div>
-          <button class="btn sm" onclick="loadMediaItems()">↻ Refresh Status</button>
+        <div class="hub-card" onclick="openResearchPage('search')">
+          <div class="hub-ico">🔎</div>
+          <div class="hub-title">Vector Search (RAG)</div>
+          <div class="hub-desc">Semantic search across all embedded books, audio/video transcripts & Substack posts.</div>
         </div>
-        <div id="mediaQueue" class="card" style="overflow-y:auto;max-height:38vh;padding:8px 12px;"></div>
-        <div id="transcriptViewerCard" class="card" style="display:none;flex:1;">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <strong id="tvTitle">Transcript</strong>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn primary sm" id="tvDistillBtn" onclick="distillActiveMedia()">🧠 Distill to AI Collateral</button>
-              <button class="btn sm" onclick="document.getElementById('transcriptViewerCard').style.display='none'">Close</button>
-            </div>
-          </div>
-          <div id="tvMeta" style="font-size:0.78rem;color:var(--muted);"></div>
-          <div id="tvBody" class="transcript-box"></div>
+        <div class="hub-card" onclick="openResearchPage('substack')">
+          <div class="hub-ico">📰</div>
+          <div class="hub-title">Substack Inspiration</div>
+          <div class="hub-desc">Follow Substack writers, read posts & embed inspiration directly into your Research RAG.</div>
         </div>
       </div>
 
-      <!-- TAB 5C: Semantic Vector Search (pgvector) -->
-      <div id="research-search-pane" class="research-pane" style="display:none;">
+      <!-- 5.1 PICK MEDIA CATEGORY -->
+      <div id="r-page-sources" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
+          <h3>Choose Media Source</h3>
+        </div>
+        <div class="media-row clickable" onclick="openMediaFolder('books')"><div class="media-row-info"><div class="media-row-title">📚 Books</div><div class="media-row-meta">EPUB, PDF, TXT, Markdown</div></div><span class="item-chev">›</span></div>
+        <div class="media-row clickable" onclick="openMediaFolder('audiobooks')"><div class="media-row-info"><div class="media-row-title">🎧 Audiobooks</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+        <div class="media-row clickable" onclick="openMediaFolder('xxx')"><div class="media-row-info"><div class="media-row-title">🔞 XXX Movies</div><div class="media-row-meta">Extract audio via ffmpeg & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+        <div class="media-row clickable" onclick="openMediaFolder('AdultTube')"><div class="media-row-info"><div class="media-row-title">🎬 AdultTube</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+        <div class="media-row clickable" onclick="openMediaFolder('tvshows-nsfw')"><div class="media-row-info"><div class="media-row-title">📺 TV Shows (NSFW)</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+        <div class="media-row clickable" onclick="openMediaFolder('')"><div class="media-row-info"><div class="media-row-title">🏠 All /srv/media</div><div class="media-row-meta">Browse root directory</div></div><span class="item-chev">›</span></div>
+      </div>
+
+      <!-- 5.2 BROWSE FOLDER (Clean Card List, Zero Tables) -->
+      <div id="r-page-browse" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="mediaBackOrSources()">← Back</button>
+          <h3 id="mediaFolderHeading">/srv/media</h3>
+          <button class="btn primary sm" onclick="ingestCurrentFolder()">⚡ Ingest All</button>
+        </div>
+        <input id="mediaFilter" placeholder="Filter files in this folder..." oninput="browseMedia(currentMediaPath)" />
+        <div id="mediaList" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
+      </div>
+
+      <!-- 5.3 TRANSCRIPTS & EMBEDDINGS QUEUE (Clean Card List) -->
+      <div id="r-page-queue" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
+          <h3>Transcripts & Embeddings</h3>
+          <button class="btn sm" onclick="loadMediaItems()">↻</button>
+        </div>
+        <div id="mediaQueue" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
+      </div>
+
+      <!-- 5.4 DEDICATED FULL-SCREEN TRANSCRIPT READER -->
+      <div id="r-page-reader" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('queue')">← Queue</button>
+          <h3 id="tvTitle">Transcript</h3>
+          <button class="btn primary sm" id="tvDistillBtn" onclick="distillActiveMedia()">🧠 Distill</button>
+        </div>
+        <div id="tvMeta" style="font-size:0.78rem;color:var(--muted);"></div>
+        <div id="tvBody" class="transcript-box"></div>
+      </div>
+
+      <!-- 5.5 VECTOR SEARCH (RAG) -->
+      <div id="r-page-search" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
+          <h3>Vector Search (pgvector)</h3>
+        </div>
         <div style="display:flex;gap:8px;">
-          <input id="ragQuery" style="flex:1;" placeholder="Search across all embedded books, audiobook transcripts, adult movie transcripts & Substack..." />
-          <button class="btn primary" onclick="searchResearch()">Search Vectors</button>
+          <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." />
+          <button class="btn primary" onclick="searchResearch()">Search</button>
         </div>
-        <div id="ragResults" class="transcript-box" style="max-height:68vh;">Run a semantic search across your embedded research collateral.</div>
+        <div id="ragResults" style="display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto;">
+          <div style="color:var(--muted);font-size:0.86rem;">Enter a topic or phrase to search your embedded research collateral.</div>
+        </div>
       </div>
 
-      <!-- TAB 5D: Substack Inspiration -->
-      <div id="research-substack-pane" class="two-col" style="display:none;">
-        <div class="card">
-          <h3>Saved Substack Publications</h3>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <input id="substackUrlInput" style="flex:1;min-width:180px;" placeholder="Substack URL or handle (e.g. https://name.substack.com)" />
-            <button class="btn primary" onclick="addSubstackFeed()">Add & Read</button>
-          </div>
-          <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
+      <!-- 5.6 SUBSTACK PUBLICATIONS -->
+      <div id="r-page-substack" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
+          <h3>Substack Inspiration</h3>
         </div>
+        <div style="display:flex;gap:8px;">
+          <input id="substackUrlInput" style="flex:1;" placeholder="Substack URL or handle..." />
+          <button class="btn primary" onclick="addSubstackFeed()">Add</button>
+        </div>
+        <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
+      </div>
 
-        <div class="card">
-          <h3 id="substackFeedTitle">Recent Posts</h3>
-          <div id="substackPostsList" style="display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto;">
-            <div style="color:var(--muted);font-size:0.86rem;">Add a Substack publication on the left to read posts and embed inspiration into your AI Research RAG.</div>
-          </div>
+      <!-- 5.7 SUBSTACK POSTS READER -->
+      <div id="r-page-substack-posts" class="research-pane" style="display:none;">
+        <div class="r-header">
+          <button class="btn sm" onclick="openResearchPage('substack')">← Substacks</button>
+          <h3 id="substackFeedTitle">Posts</h3>
         </div>
+        <div id="substackPostsList" style="display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto;"></div>
       </div>
     </section>
 

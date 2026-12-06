@@ -75,7 +75,7 @@ function goView(v) {
   toggleMobileRail(false);
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
   if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
-  if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); loadSubstackFeeds(); }
+  if (v === "research") { openResearchPage("hub"); }
   if (v === "authoring") loadSeries();
   if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
 }
@@ -741,90 +741,115 @@ function appendAIOutput() {
 }
 
 // ---------------------------------------------------------------------------
-// External Research (/srv/media, Whisper Transcription, pgvector Embeddings)
+// External Research — Clean Segmented Hub -> Dedicated Single-Purpose Pages
 // ---------------------------------------------------------------------------
 let activeMediaItemId = null;
+const RESEARCH_PAGES = ["hub", "sources", "browse", "queue", "reader", "search", "substack", "substack-posts"];
 
-function switchResearchSubtab(tab) {
-  ["media", "transcripts", "search", "substack"].forEach(t => {
-    document.getElementById(`subtab-${t}-btn`)?.classList.toggle("active", t === tab);
-    const pane = document.getElementById(`research-${t}-pane`);
-    if (pane) pane.style.display = t === tab ? (t === "substack" ? "grid" : "flex") : "none";
+function openResearchPage(page) {
+  RESEARCH_PAGES.forEach(p => {
+    const el = document.getElementById("r-page-" + p);
+    if (el) el.style.display = p === page ? (p === "hub" ? "grid" : "flex") : "none";
   });
-  if (tab === "media") browseMedia(currentMediaPath);
-  if (tab === "transcripts") loadMediaItems();
-  if (tab === "substack") loadSubstackFeeds();
+  if (page === "queue") loadMediaItems();
+  if (page === "substack") loadSubstackFeeds();
+}
+
+function openMediaFolder(path) {
+  openResearchPage("browse");
+  browseMedia(path);
+}
+
+function mediaBackOrSources() {
+  if (!currentMediaPath || !currentMediaPath.includes("/")) {
+    openResearchPage("sources");
+    return;
+  }
+  const parts = currentMediaPath.split("/");
+  parts.pop();
+  browseMedia(parts.join("/"));
 }
 
 async function browseMedia(path = "") {
   currentMediaPath = path;
-  document.getElementById("mediaPath").value = "/srv/media/" + path;
-  const q = document.getElementById("mediaFilter").value || "";
+  const heading = document.getElementById("mediaFolderHeading");
+  if (heading) heading.textContent = "/srv/media/" + path;
+  const q = (document.getElementById("mediaFilter")?.value || "");
   const data = await api(`/api/media/browse?path=${encodeURIComponent(path)}&q=${encodeURIComponent(q)}`);
-  document.getElementById("mediaList").innerHTML = `<table><thead><tr><th>Name</th><th>Type</th><th>Action</th></tr></thead><tbody>` +
-    data.entries.map(e => {
-      const actionLabel = e.media_type === "book" ? "📖 Extract & Embed" : "🎧 Transcribe & Embed";
-      return `<tr>
-        <td>${e.is_dir ? `<a href="#" style="color:var(--accent);text-decoration:none;font-weight:500;" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}');return false;">📁 ${esc(e.name)}</a>` : esc(e.name)}</td>
-        <td><span class="pill">${e.media_type}${e.size_mb ? ` · ${e.size_mb}MB` : ""}</span></td>
-        <td>${e.is_dir ? "" : `<button class="btn primary sm" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">${actionLabel}</button>`}</td>
-      </tr>`;
-    }).join("") + `</tbody></table>`;
-}
-
-function mediaUp() {
-  if (!currentMediaPath) return;
-  const parts = currentMediaPath.split("/"); parts.pop();
-  browseMedia(parts.join("/"));
+  const wrap = document.getElementById("mediaList");
+  if (!data.entries.length) {
+    wrap.innerHTML = `<div style="color:var(--muted);padding:16px;font-size:0.88rem;">No supported files or folders here.</div>`;
+    return;
+  }
+  wrap.innerHTML = data.entries.map(e => {
+    if (e.is_dir) {
+      return `<div class="media-row clickable" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}')">
+        <div class="media-row-info"><div class="media-row-title">📁 ${esc(e.name)}</div><div class="media-row-meta">Folder</div></div>
+        <span class="item-chev">›</span>
+      </div>`;
+    }
+    const btnText = e.media_type === "book" ? "📖 Extract" : "🎧 Transcribe";
+    return `<div class="media-row">
+      <div class="media-row-info">
+        <div class="media-row-title">${esc(e.name)}</div>
+        <div class="media-row-meta"><span class="pill">${e.media_type}</span>${e.size_mb ? `<span>${e.size_mb} MB</span>` : ""}</div>
+      </div>
+      <button class="btn primary sm" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">${btnText}</button>
+    </div>`;
+  }).join("");
 }
 
 async function ingestMedia(sourcePath) {
   await api("/api/media/ingest", { method: "POST", body: JSON.stringify({ source_path: sourcePath, series_id: currentSeriesId }) });
-  toast("Queued for Whisper transcription & pgvector embedding!");
-  switchResearchSubtab("transcripts");
+  toast("Queued for Whisper transcription & embedding!");
+  openResearchPage("queue");
 }
 
 async function ingestCurrentFolder() {
-  if (!currentMediaPath) return toast("Navigate into a folder first (e.g. Books, Audiobooks, XXX)");
-  if (!confirm(`Queue up to 25 media files inside /srv/media/${currentMediaPath} for transcription & embedding?`)) return;
+  if (!currentMediaPath) return toast("Open a subfolder first");
+  if (!confirm(`Queue up to 25 files in /srv/media/${currentMediaPath} for transcription & embedding?`)) return;
   const res = await api("/api/media/ingest-folder", {
     method: "POST",
     body: JSON.stringify({ folder_path: currentMediaPath, series_id: currentSeriesId, max_files: 25 }),
   });
   toast(`Queued ${res.queued_count} files!`);
-  switchResearchSubtab("transcripts");
+  openResearchPage("queue");
 }
 
 async function loadMediaItems() {
   const data = await api("/api/media/items?series_id=" + encodeURIComponent(currentSeriesId));
   const el = document.getElementById("mediaQueue");
   if (!data.items.length) {
-    el.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No books, audiobooks, or adult videos ingested yet. Go to <strong>📁 Browse /srv/media</strong> and click <strong>Transcribe & Embed</strong> on any file or folder.</div>`;
+    el.innerHTML = `<div class="media-row"><div class="media-row-info"><div class="media-row-title">No items queued yet</div><div class="media-row-meta">Go back to Media Library to transcribe audiobooks, adult movies, or extract books.</div></div></div>`;
     return;
   }
-  el.innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Vectors</th><th>Tools</th></tr></thead><tbody>` +
-    data.items.map(i => {
-      const mins = i.duration_seconds ? `${Math.round(i.duration_seconds / 60)}m` : "";
-      return `<tr>
-        <td><strong>${esc(i.title)}</strong>${mins ? ` <span class="pill">${mins}</span>` : ""}</td>
-        <td><span class="pill">${i.media_type}</span></td>
-        <td><span class="pill ${i.status === "ready" ? "pub" : ""}">${i.status}</span></td>
-        <td><span class="pill">${i.embedded_count}/${i.chunk_count} vec</span></td>
-        <td style="display:flex;gap:6px;flex-wrap:wrap;">
-          ${i.status === "ready" ? `<button class="btn sm" onclick="viewTranscript(${i.id})">👁️ Read</button>` : ""}
-          <button class="btn danger sm" onclick="deleteMediaItem(${i.id})">✕</button>
-        </td>
-      </tr>`;
-    }).join("") + `</tbody></table>`;
+  el.innerHTML = data.items.map(i => {
+    const mins = i.duration_seconds ? `${Math.round(i.duration_seconds / 60)} min` : "";
+    return `<div class="media-row ${i.status === "ready" ? "clickable" : ""}" ${i.status === "ready" ? `onclick="viewTranscript(${i.id})"` : ""}>
+      <div class="media-row-info">
+        <div class="media-row-title">${esc(i.title)}</div>
+        <div class="media-row-meta">
+          <span class="pill">${i.media_type}</span>
+          <span class="pill ${i.status === "ready" ? "pub" : ""}">${i.status}</span>
+          <span class="pill">${i.embedded_count}/${i.chunk_count} vectors</span>
+          ${mins ? `<span>${mins}</span>` : ""}
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;" onclick="event.stopPropagation()">
+        ${i.status === "ready" ? `<button class="btn sm" onclick="viewTranscript(${i.id})">Read</button>` : ""}
+        <button class="btn danger sm" onclick="deleteMediaItem(${i.id})">✕</button>
+      </div>
+    </div>`;
+  }).join("");
 }
 
 async function viewTranscript(itemId) {
   activeMediaItemId = itemId;
   const d = await api(`/api/media/items/${itemId}`);
-  document.getElementById("transcriptViewerCard").style.display = "flex";
   document.getElementById("tvTitle").textContent = d.title;
-  document.getElementById("tvMeta").textContent = `${d.media_type} · ${d.source_path} · ${d.embedded_count}/${d.chunk_count} pgvector embeddings`;
-  document.getElementById("tvBody").textContent = d.full_text || "(No transcript text available)";
+  document.getElementById("tvMeta").textContent = `${d.media_type} · ${d.embedded_count}/${d.chunk_count} pgvector embeddings · ${d.source_path}`;
+  document.getElementById("tvBody").textContent = d.full_text || "(No transcript text yet)";
+  openResearchPage("reader");
 }
 
 async function distillActiveMedia() {
@@ -837,16 +862,16 @@ async function distillActiveMedia() {
       body: JSON.stringify({ item_id: activeMediaItemId, series_id: currentSeriesId }),
     });
     document.getElementById("tvBody").textContent = `=== SAVED TO ${res.path} ===\n\n${res.notes}`;
-    toast("Distilled & saved to Story World Research!");
+    toast("Distilled & saved to Research!");
   } catch (e) {
     toast("Distill error: " + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = "🧠 Distill to AI Collateral";
+    btn.disabled = false; btn.textContent = "🧠 Distill";
   }
 }
 
 async function deleteMediaItem(itemId) {
-  if (!confirm("Remove this indexed item and its embeddings?")) return;
+  if (!confirm("Remove this item and its embeddings?")) return;
   await api(`/api/media/items/${itemId}`, { method: "DELETE" });
   loadMediaItems();
 }
@@ -856,8 +881,16 @@ async function searchResearch() {
   if (!q) return;
   const data = await api(`/api/research/search?q=${encodeURIComponent(q)}&series_id=${encodeURIComponent(currentSeriesId)}`);
   const box = document.getElementById("ragResults");
-  if (!data.hits.length) { box.textContent = "No matching vector excerpts found yet. Ingest books, audiobooks, or videos first."; return; }
-  box.textContent = data.hits.map(h => `[${h.title} (${h.media_type}) · similarity ${h.score.toFixed(2)}]\n${h.content}\n`).join("\n---\n");
+  if (!data.hits.length) {
+    box.innerHTML = `<div style="color:var(--muted);padding:12px;">No matching vector excerpts found yet.</div>`;
+    return;
+  }
+  box.innerHTML = data.hits.map(h => `
+    <div class="card">
+      <div class="media-row-meta"><strong style="color:var(--text);">${esc(h.title)}</strong> <span class="pill">${h.media_type}</span> <span class="pill pub">${Math.round(h.score * 100)}% match</span></div>
+      <div style="font-size:0.88rem;line-height:1.65;color:var(--text);white-space:pre-wrap;">${esc(h.content)}</div>
+    </div>
+  `).join("");
 }
 
 // ---------------------------------------------------------------------------
@@ -921,6 +954,7 @@ async function removeSubstackFeed(feedUrl) {
 }
 
 async function readSubstackFeed(url) {
+  openResearchPage("substack-posts");
   document.getElementById("substackFeedTitle").textContent = "Loading posts...";
   try {
     const data = await api(`/api/substack/fetch?url=${encodeURIComponent(url)}`);
