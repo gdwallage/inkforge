@@ -542,52 +542,53 @@
     </section>
   </main>
 
-  <!-- SITE-WIDE LARGE INPUT & FILE UPLOAD AUGMENT MODAL -->
+  <!-- SITE-WIDE UPLOADS LIBRARY & AUGMENTER MODAL -->
   <div id="augmentModal" class="modal-backdrop" onclick="if(event.target===this) closeAugmentModal()">
     <div class="modal" style="width:860px;max-height:92dvh;">
       <div class="modal-head">
-        <strong>📥 Site-Wide Book Augmenter & File Upload</strong>
+        <strong>📥 Uploads & Book Augmenter</strong>
         <button class="btn sm" onclick="closeAugmentModal()">Close</button>
       </div>
+      <div class="sub-nav-bar" style="padding:8px 16px;">
+        <button class="page-tab active" id="aug-tab-upload" onclick="switchAugTab('upload')">1 · Upload & Store</button>
+        <button class="page-tab" id="aug-tab-library" onclick="switchAugTab('library')">2 · Stored Uploads (<span id="storedUploadCount">0</span>)</button>
+        <button class="page-tab" id="aug-tab-jobs" onclick="switchAugTab('jobs')">3 · Active Jobs</button>
+      </div>
       <div class="modal-body" style="gap:12px;">
-        <div class="form-grid">
+        <!-- TAB 1: UPLOAD & STORE (Instant, separated from processing) -->
+        <div id="aug-pane-upload" style="display:flex;flex-direction:column;gap:12px;">
           <div class="field">
-            <label>What should LiteLLM do with this?</label>
-            <select id="augMode">
-              <option value="augment_series">🌱 Design / Augment Series (Books, Cast, Locations, Plots)</option>
-              <option value="augment_book">📘 Augment Active Book Outline (Act I / II / III)</option>
-              <option value="index_rag">📚 Index into Research RAG (pgvector Embeddings)</option>
-              <option value="save_research">📝 Save directly to kb/research/ (Private GitHub)</option>
-            </select>
+            <label>Title / Label (e.g. "Gemma & Maria Full Biographies")</label>
+            <input id="augTitle" placeholder="Character Biographies / World Notes..." />
           </div>
           <div class="field">
-            <label>Title / Label</label>
-            <input id="augTitle" value="Design Brainstorm & Notes" />
+            <label>Upload Files (.txt, .md, .docx, .pdf, .epub, .json)</label>
+            <input id="augFiles" type="file" multiple accept=".txt,.md,.markdown,.docx,.pdf,.epub,.json,.csv,.html" />
           </div>
+          <div class="field">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label>Or Paste Large Text (Saved safely before processing)</label>
+              <span id="augWordCount" style="font-size:0.75rem;color:var(--muted);">0 words</span>
+            </div>
+            <textarea id="augText" class="big-editor" style="min-height:220px;" oninput="updateAugCount()" placeholder="Paste whole character biographies, location notes, brainstorms, or outlines..."></textarea>
+          </div>
+          <button id="augStoreBtn" class="btn primary" onclick="storeUploadOnly()">💾 Save to Stored Uploads (Instant)</button>
         </div>
 
-        <div class="field">
-          <label>Upload Files (.txt, .md, .docx, .pdf, .epub, .json)</label>
-          <input id="augFiles" type="file" multiple accept=".txt,.md,.markdown,.docx,.pdf,.epub,.json,.csv,.html" />
+        <!-- TAB 2: STORED UPLOADS LIBRARY (Choose how to process any stored upload!) -->
+        <div id="aug-pane-library" style="display:none;flex-direction:column;gap:10px;">
+          <div style="font-size:0.82rem;color:var(--muted);">Stored privately in this series's GitHub repo (<code>kb/uploads/</code>). Tap an action on any upload to process it into your Story World.</div>
+          <div id="storedUploadsList" style="display:flex;flex-direction:column;gap:10px;"></div>
         </div>
 
-        <div class="field">
-          <label>Optional Instruction for LiteLLM</label>
-          <input id="augInstruction" placeholder="e.g. Merge these character arcs and UK locations into Book 1 & 2 without losing existing plotlines..." />
-        </div>
-
-        <div class="field" style="flex:1;">
+        <!-- TAB 3: LIVE & RECENT JOBS -->
+        <div id="aug-pane-jobs" style="display:none;flex-direction:column;gap:10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;">
-            <label>Large Text Input (Paste anything — 100 to 100,000+ words)</label>
-            <span id="augWordCount" style="font-size:0.75rem;color:var(--muted);">0 words</span>
+            <span style="font-size:0.82rem;color:var(--muted);">Background jobs keep running even if your phone sleeps.</span>
+            <button class="btn sm" onclick="loadAugmentJobs()">↻ Refresh</button>
           </div>
-          <textarea id="augText" class="big-editor" style="min-height:240px;" oninput="updateAugCount()" placeholder="Paste massive brainstorms, AI research dumps, outlines, character notes, or full drafts here..."></textarea>
+          <div id="augmentJobsList" style="display:flex;flex-direction:column;gap:10px;"></div>
         </div>
-
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
-          <button id="augRunBtn" class="btn primary" style="flex:1;" onclick="runSiteAugment()">🚀 Run Augmentation</button>
-        </div>
-        <div id="augResult" class="output-box" style="display:none;max-height:140px;"></div>
       </div>
     </div>
   </div>

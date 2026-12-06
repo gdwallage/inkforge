@@ -1529,67 +1529,146 @@ async function runReaderReview() {
 }
 
 // ---------------------------------------------------------------------------
-// Site-Wide Large Input & File Upload Augmenter
+// Site-Wide Stored Uploads Library & Targeted Ontology Augmenter
 // ---------------------------------------------------------------------------
-function openAugmentModal() {
+function openAugmentModal(tab = "upload") {
   document.getElementById("augmentModal").classList.add("open");
-  document.getElementById("augResult").style.display = "none";
+  loadStoredUploads();
+  switchAugTab(tab);
 }
 function closeAugmentModal() {
   document.getElementById("augmentModal").classList.remove("open");
+}
+function switchAugTab(tab) {
+  ["upload", "library", "jobs"].forEach(t => {
+    document.getElementById(`aug-tab-${t}`)?.classList.toggle("active", t === tab);
+    const p = document.getElementById(`aug-pane-${t}`);
+    if (p) p.style.display = t === tab ? "flex" : "none";
+  });
+  if (tab === "library") loadStoredUploads();
+  if (tab === "jobs") loadAugmentJobs();
 }
 function updateAugCount() {
   const txt = document.getElementById("augText").value.trim();
   const words = txt ? txt.split(/\s+/).length : 0;
   document.getElementById("augWordCount").textContent = `${words.toLocaleString()} words`;
 }
-async function runSiteAugment() {
-  const btn = document.getElementById("augRunBtn");
-  const resBox = document.getElementById("augResult");
+
+async function storeUploadOnly() {
+  const btn = document.getElementById("augStoreBtn");
   const fd = new FormData();
   fd.append("series_id", currentSeriesId);
-  fd.append("book_id", currentBookId || "");
-  fd.append("mode", document.getElementById("augMode").value);
-  fd.append("title", document.getElementById("augTitle").value.trim() || "Uploaded Material");
-  fd.append("instruction", document.getElementById("augInstruction").value.trim());
+  fd.append("title", document.getElementById("augTitle").value.trim());
   fd.append("text", document.getElementById("augText").value);
-  fd.append("model", document.getElementById("aiModel")?.value || "planner-deep");
   const fileInput = document.getElementById("augFiles");
   for (const f of fileInput.files) fd.append("files", f);
 
-  btn.disabled = true; btn.textContent = "Running in Background...";
-  resBox.style.display = "block";
-  resBox.textContent = "Uploading & starting Cloudflare-proof background augmentation...";
+  btn.disabled = true; btn.textContent = "Saving...";
   try {
-    const r = await fetch("/api/augment", { method: "POST", body: fd });
-    const startData = await r.json();
-    if (!r.ok) throw new Error(startData.detail || "Augment failed to start");
-
-    const jobId = startData.job_id;
-    resBox.textContent = `Started (${startData.word_count.toLocaleString()} words)... polling live progress...`;
-
-    while (true) {
-      await new Promise(resolve => setTimeout(resolve, 2500));
-      const jr = await fetch(`/api/augment/jobs/${jobId}`);
-      const jd = await jr.json();
-      if (jd.status === "running") {
-        resBox.textContent = `⏳ ${jd.progress}`;
-        continue;
-      }
-      if (jd.status === "error") {
-        throw new Error(jd.error || "Augmentation failed");
-      }
-      resBox.textContent = `✓ ${jd.summary}`;
-      toast("Ontology augmentation complete!");
-      await refreshSeriesCatalog();
-      await reloadActiveView();
-      break;
-    }
+    const r = await fetch("/api/uploads", { method: "POST", body: fd });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.detail || "Upload failed");
+    document.getElementById("augTitle").value = "";
+    document.getElementById("augText").value = "";
+    fileInput.value = "";
+    updateAugCount();
+    toast(`Stored "${d.title}" (${d.word_count.toLocaleString()} words)!`);
+    switchAugTab("library");
   } catch (e) {
-    resBox.textContent = "Error: " + e.message;
-    toast("Augment error: " + e.message);
+    toast("Upload error: " + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = "🚀 Run Augmentation";
+    btn.disabled = false; btn.textContent = "💾 Save to Stored Uploads (Instant)";
+  }
+}
+
+async function loadStoredUploads() {
+  const data = await api(`/api/uploads?series_id=${encodeURIComponent(currentSeriesId)}`);
+  const items = data.uploads || [];
+  const badge = document.getElementById("storedUploadCount");
+  if (badge) badge.textContent = items.length;
+  const wrap = document.getElementById("storedUploadsList");
+  if (!wrap) return;
+  if (!items.length) {
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No uploads stored yet. Use <strong>1 · Upload & Store</strong> to save character biographies, outlines, or files first.</div>`;
+    return;
+  }
+  wrap.innerHTML = items.map(u => `
+    <div class="card" style="padding:14px;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <strong style="font-size:0.95rem;">📄 ${esc(u.title)}</strong>
+          <div style="font-size:0.76rem;color:var(--muted);">${u.word_count.toLocaleString()} words ${u.files?.length ? "· " + esc(u.files.join(", ")) : ""}</div>
+        </div>
+        <button class="btn danger sm" onclick="deleteStoredUpload('${escAttr(u.slug)}')">✕</button>
+      </div>
+      <div style="font-size:0.8rem;color:var(--muted);line-height:1.45;">${esc(u.preview)}...</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','augment_series')">🌱 Full 6-Pass Ontology</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','characters')">👤 Characters</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','locations')">📍 Locations</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','relationships')">🔗 Relationships</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','plotlines')">🧵 Plotlines</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','augment_book')">📘 Book Plan</button>
+        <button class="btn sm" onclick="processStoredUpload('${escAttr(u.slug)}','index_rag')">📚 Index RAG</button>
+      </div>
+    </div>
+  `).join("");
+}
+
+async function deleteStoredUpload(slug) {
+  if (!confirm("Delete this stored upload?")) return;
+  await api(`/api/uploads/${encodeURIComponent(slug)}?series_id=${encodeURIComponent(currentSeriesId)}`, { method: "DELETE" });
+  loadStoredUploads();
+}
+
+async function processStoredUpload(slug, target) {
+  const res = await api(`/api/uploads/${encodeURIComponent(slug)}/process`, {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      book_id: currentBookId || "",
+      target,
+      model: document.getElementById("aiModel")?.value || "planner-deep",
+    }),
+  });
+  toast(`Started background job: ${target}`);
+  switchAugTab("jobs");
+  pollAugmentJob(res.job_id);
+}
+
+async function loadAugmentJobs() {
+  const data = await api("/api/augment/jobs");
+  const wrap = document.getElementById("augmentJobsList");
+  const jobs = data.jobs || [];
+  if (!jobs.length) {
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No active or recent jobs.</div>`;
+    return;
+  }
+  wrap.innerHTML = jobs.map(j => `
+    <div class="card" style="padding:12px;gap:6px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>${esc(j.title || j.job_id)} <span class="pill">${esc(j.target || "augment")}</span></strong>
+        <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+      </div>
+      <div style="font-size:0.82rem;color:var(--accent);">${esc(j.progress || "")}</div>
+      ${j.summary ? `<div class="output-box" style="max-height:150px;">${esc(j.summary)}</div>` : ""}
+    </div>
+  `).join("");
+}
+
+async function pollAugmentJob(jobId) {
+  while (true) {
+    await new Promise(r => setTimeout(r, 3000));
+    try {
+      const jd = await api(`/api/augment/jobs/${jobId}`);
+      if (document.getElementById("augmentModal").classList.contains("open")) loadAugmentJobs();
+      if (jd.status !== "running") {
+        toast(jd.status === "done" ? "Upload processing complete!" : "Job failed: " + jd.error);
+        await refreshSeriesCatalog();
+        await reloadActiveView();
+        break;
+      }
+    } catch { break; }
   }
 }
 

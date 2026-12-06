@@ -1673,12 +1673,186 @@ async def _run_augment_job(
         job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
 
 
+@app.get("/api/augment/jobs")
+def list_augment_jobs():
+    return {"jobs": list(reversed(list(AUGMENT_JOBS.values())))[:20]}
+
+
 @app.get("/api/augment/jobs/{job_id}")
 def get_augment_job(job_id: str):
     job = AUGMENT_JOBS.get(job_id)
     if not job:
         raise HTTPException(404, "Augment job not found")
     return job
+
+
+# ---------------------------------------------------------------------------
+# Stored Uploads Library (Separate Upload from Processing!)
+# ---------------------------------------------------------------------------
+def _uploads_dir(series_id: str) -> Path:
+    d = safe_subpath(BOOKS_DIR, f"{series_id}/kb/uploads")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@app.get("/api/uploads")
+def list_stored_uploads(series_id: str = "suburban-secrets"):
+    u_dir = _uploads_dir(series_id)
+    items = []
+    for f in sorted(u_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        raw = f.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        items.append({
+            "slug": f.stem,
+            "title": meta.get("title") or f.stem,
+            "files": meta.get("files") or [],
+            "word_count": word_count(body),
+            "preview": body[:240],
+        })
+    return {"uploads": items}
+
+
+@app.post("/api/uploads")
+async def store_upload(
+    series_id: str = Form("suburban-secrets"),
+    title: str = Form(""),
+    text: str = Form(""),
+    files: List[UploadFile] = File(default=[]),
+):
+    """Instant upload & storage (<1s): extracts text from files/paste and stores in kb/uploads/ for later processing."""
+    parts: List[str] = []
+    file_names: List[str] = []
+    if text.strip():
+        parts.append(text.strip())
+    for uf in files:
+        if not uf.filename:
+            continue
+        raw_bytes = await uf.read()
+        extracted = _extract_uploaded_bytes(uf.filename, raw_bytes).strip()
+        if extracted:
+            file_names.append(uf.filename)
+            parts.append(f"=== FILE: {uf.filename} ===\n{extracted}")
+    combined = "\n\n".join(parts).strip()
+    if not combined:
+        raise HTTPException(400, "Paste text or select at least one file to upload.")
+
+    label = title.strip() or (file_names[0] if file_names else "Uploaded Collateral")
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in label.lower()).strip("-")[:60] or "upload"
+    u_dir = _uploads_dir(series_id)
+    target = u_dir / f"{slug}.md"
+    if target.exists():
+        slug = f"{slug}-{uuid.uuid4().hex[:4]}"
+        target = u_dir / f"{slug}.md"
+
+    meta = {"title": label, "files": file_names, "word_count": word_count(combined)}
+    target.write_text(dump_frontmatter(meta, combined), encoding="utf-8")
+    return {"stored": True, "slug": slug, "title": label, "word_count": word_count(combined), "files": file_names}
+
+
+@app.get("/api/uploads/{slug}")
+def read_stored_upload(slug: str, series_id: str = "suburban-secrets"):
+    target = safe_subpath(_uploads_dir(series_id), f"{slug}.md")
+    if not target.exists():
+        raise HTTPException(404, "Upload not found")
+    meta, body = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
+    return {"slug": slug, "title": meta.get("title") or slug, "word_count": word_count(body), "body": body}
+
+
+@app.delete("/api/uploads/{slug}")
+def delete_stored_upload(slug: str, series_id: str = "suburban-secrets"):
+    target = safe_subpath(_uploads_dir(series_id), f"{slug}.md")
+    if target.exists():
+        target.unlink()
+    return {"deleted": True, "slug": slug}
+
+
+class ProcessUploadReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str = ""
+    target: str = "augment_series"  # augment_series | characters | locations | relationships | plotlines | augment_book | index_rag
+    instruction: str = ""
+    model: str = "planner-deep"
+
+
+async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: str, title: str, instruction: str, combined: str, effective_model: str):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        existing_ctx = _load_series_context(series_id)[:5000]
+        user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED MATERIAL ({title}) ===\n{combined[:18000]}"
+
+        def slugify(s: str) -> str:
+            out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
+            while "--" in out:
+                out = out.replace("--", "-")
+            return out or "item"
+
+        prompts = {
+            "characters": 'Extract ALL new AND enriched existing characters from the uploaded biographies/notes. Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]',
+            "locations": 'Extract ALL new AND enriched nested locations (use parent_id slug for locations inside locations). Return ONLY a JSON array: [{"id":"slug","name":"","parent_id":"","location_type":"Suburb/Building/Room","atmosphere":"","secrets_here":"","notes":""}]',
+            "relationships": 'Extract ALL new AND enriched character relationships & shared histories. Return ONLY a JSON array: [{"character_a":"","character_b":"","public_bond":"","secret_dynamic":"","power_balance":"","history":""}]',
+            "plotlines": 'Extract ALL new AND enriched plotlines & threads. Return ONLY a JSON array: [{"title":"","scope":"Series/Book 1","status":"active","book_numbers":[1,2],"characters":"","locations":"","first_appears":"","payoff":"","notes":""}]',
+        }
+        job["progress"] = f"Processing {target_kind} from '{title}' with {effective_model}..."
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            items = await _llm_json_array(client, effective_model, prompts[target_kind] + "\n\n" + existing_ctx, user_mat)
+
+        created, enriched = 0, 0
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            if target_kind == "characters" and it.get("name"):
+                cid = slugify(it["name"])
+                meta = {k: str(it.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
+                meta["id"] = cid
+                st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(it.get("backstory") or ""), title)
+            elif target_kind == "locations" and (it.get("name") or it.get("id")):
+                lid = slugify(it.get("id") or it.get("name"))
+                meta = {"id": lid, "name": str(it.get("name") or lid), "parent_id": slugify(it["parent_id"]) if it.get("parent_id") else "", "location_type": str(it.get("location_type") or "Place"), "atmosphere": str(it.get("atmosphere") or ""), "secrets_here": str(it.get("secrets_here") or "")}
+                st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(it.get("notes") or ""), title)
+            elif target_kind == "relationships" and it.get("character_a"):
+                rid = slugify(f"{it.get('character_a','a')}-{it.get('character_b','b')}")
+                meta = {k: str(it.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
+                meta["id"] = rid
+                st = _merge_or_create_entity(s_dir / "kb/relationships" / f"{rid}.md", meta, str(it.get("history") or ""), title)
+            elif target_kind == "plotlines" and it.get("title"):
+                pid = slugify(it["title"])
+                meta = {"id": pid, "title": str(it["title"]), "scope": str(it.get("scope") or "Series"), "status": str(it.get("status") or "active"), "books": "", "characters": str(it.get("characters") or ""), "locations": str(it.get("locations") or ""), "first_appears": str(it.get("first_appears") or ""), "payoff": str(it.get("payoff") or "")}
+                st = _merge_or_create_entity(s_dir / "kb/plotlines" / f"{pid}.md", meta, str(it.get("notes") or ""), title)
+            else:
+                continue
+            if st == "created": created += 1
+            else: enriched += 1
+
+        job.update(status="done", progress="Complete!", summary=f"{target_kind.title()} updated from '{title}': {created} created, {enriched} enriched.")
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
+
+
+@app.post("/api/uploads/{slug}/process")
+async def process_stored_upload(slug: str, req: ProcessUploadReq):
+    target_file = safe_subpath(_uploads_dir(req.series_id), f"{slug}.md")
+    if not target_file.exists():
+        raise HTTPException(404, "Stored upload not found")
+    meta, body = parse_frontmatter(target_file.read_text(encoding="utf-8", errors="ignore"))
+    title = meta.get("title") or slug
+    effective_model = "planner-deep" if (not req.model or req.model == "smart") else req.model
+
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": title,
+        "target": req.target,
+        "status": "running",
+        "progress": f"Starting {req.target} on '{title}' ({word_count(body):,} words)...",
+        "summary": "",
+        "error": None,
+    }
+    if req.target in {"characters", "locations", "relationships", "plotlines"}:
+        asyncio.create_task(_run_single_ontology_pass(job_id, req.series_id, req.target, title, req.instruction, body, effective_model))
+    else:
+        asyncio.create_task(_run_augment_job(job_id, req.series_id, req.book_id, req.target, title, req.instruction, body, [], effective_model))
+    return {"job_id": job_id, "status": "running", "title": title}
 
 
 @app.post("/api/augment")
