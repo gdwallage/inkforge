@@ -2120,6 +2120,175 @@ async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_
         job.update(status="error", progress="Failed", error=str(e), summary=f"Harmonisation error: {e}")
 
 
+# ---------------------------------------------------------------------------
+# 1-Click Autonomous Book Factory (Background Autopilot Jobs)
+# ---------------------------------------------------------------------------
+CANCELLED_JOBS: set[str] = set()
+
+
+class AutopilotReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str = ""
+    action: str  # ghostwrite_book | ghostwrite_series | ghostwrite_all_series | plan_all_books | editorial_book | reader_review_book
+    segments_per_chapter: int = 4
+    model: str = "smart"
+
+
+async def _run_autopilot_job(job_id: str, req: AutopilotReq):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        series_ids = [req.series_id]
+        if req.action == "ghostwrite_all_series":
+            series_ids = sorted([d.name for d in BOOKS_DIR.iterdir() if d.is_dir()])
+
+        completed_items = []
+        for s_id in series_ids:
+            if job_id in CANCELLED_JOBS:
+                break
+            s_dir = safe_subpath(BOOKS_DIR, s_id)
+            wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
+            book_dirs = sorted([d for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
+            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"}:
+                book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
+            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"} and book_dirs:
+                book_dirs = book_dirs[:1]
+
+            for b_dir in book_dirs:
+                if job_id in CANCELLED_JOBS:
+                    break
+                b_id = b_dir.name
+                ch_dir = b_dir / "chapters"
+                ch_dir.mkdir(parents=True, exist_ok=True)
+                ch_files = sorted(ch_dir.glob("*.md"))
+
+                # Auto-plan chapters if requested or if a book has <= 1 chapter
+                if req.action == "plan_all_books" or (req.action.startswith("ghostwrite") and len(ch_files) <= 1):
+                    job["progress"] = f"Planning chapters for {s_id} / {b_id}..."
+                    try:
+                        pr = await ai_plan_chapters(
+                            PlanChaptersReq(
+                                series_id=s_id,
+                                book_id=b_id,
+                                num_chapters=24,
+                                model="planner-deep",
+                                skill_ids=wf_plan.get("stage_3_plan", []),
+                            )
+                        )
+                        completed_items.append(f"Planned {pr['created_count']} chapters for {b_id}")
+                        ch_files = sorted(ch_dir.glob("*.md"))
+                    except Exception as e:
+                        completed_items.append(f"Plan skip {b_id}: {e}")
+                    if req.action == "plan_all_books":
+                        continue
+
+                for idx, cf in enumerate(ch_files, start=1):
+                    if job_id in CANCELLED_JOBS:
+                        break
+                    rel_path = f"{s_id}/{b_id}/chapters/{cf.name}"
+                    cmeta, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+                    wc = word_count(cbody)
+
+                    if req.action.startswith("ghostwrite"):
+                        # Skip chapters already substantially drafted (>= 1500 words) so it's 100% restartable!
+                        if wc >= 1500:
+                            continue
+                        heat = int(cmeta.get("heat_level") or 1)
+                        segs = max(2, min(req.segments_per_chapter, 6))
+                        for seg in range(1, segs + 1):
+                            if job_id in CANCELLED_JOBS:
+                                break
+                            job["progress"] = f"Ghostwriting {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) · Segment {seg}/{segs}..."
+                            res = await ai_ghostwrite(
+                                GhostwriteReq(
+                                    series_id=s_id,
+                                    chapter_path=rel_path,
+                                    action="paragraphs",
+                                    direction=f"Segment {seg} of {segs} for this chapter. Follow the chapter beat sheet cleanly and obey all Ground Rules.",
+                                    heat_level=heat,
+                                    model=req.model or "smart",
+                                    skill_ids=wf_plan.get("stage_4_author", []),
+                                    include_research=True,
+                                )
+                            )
+                            raw_now = cf.read_text(encoding="utf-8", errors="ignore")
+                            m_now, b_now = parse_frontmatter(raw_now)
+                            new_b = (b_now.rstrip() + "\n\n" + res["prose"]).lstrip()
+                            cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
+                        completed_items.append(f"Drafted {b_id}/{cf.name}")
+
+                    elif req.action == "editorial_book":
+                        if wc < 150:
+                            continue
+                        job["progress"] = f"Editorial Polish {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        res = await run_ai(
+                            AIGenerateReq(
+                                series_id=s_id,
+                                mode="polish",
+                                model="planner-deep",
+                                heat_level=int(cmeta.get("heat_level") or 1),
+                                instruction="Perform a De-AI line-edit and Ground Rules continuity polish. Preserve every plot beat, sharpen British West Midlands dialogue, strip AI clichés, and return ONLY the improved chapter prose.",
+                                current_text=cbody,
+                                skill_ids=wf_plan.get("stage_5_edit", []),
+                                include_kb=True,
+                                include_research=False,
+                            )
+                        )
+                        cf.write_text(dump_frontmatter(cmeta, res["output"]), encoding="utf-8")
+                        completed_items.append(f"Edited {cf.name} (score {res['lint']['quality_score']}/100)")
+
+                    elif req.action == "reader_review_book":
+                        if wc < 150:
+                            continue
+                        job["progress"] = f"Reader Review {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        res = await run_reader_review(
+                            ReaderReviewReq(
+                                series_id=s_id,
+                                chapter_path=rel_path,
+                                persona="Crime Thriller & Suburban Noir Fan",
+                                skill_ids=wf_plan.get("stage_6_review", []),
+                                model="planner-deep",
+                            )
+                        )
+                        completed_items.append(f"Reviewed {cf.name} -> {res['saved_path']}")
+
+        was_cancelled = job_id in CANCELLED_JOBS
+        CANCELLED_JOBS.discard(job_id)
+        job.update(
+            status="done",
+            progress="Stopped by user" if was_cancelled else "Autopilot Complete!",
+            summary=(
+                f"{'Stopped early' if was_cancelled else 'Completed'} ({len(completed_items)} items):\n- "
+                + ("\n- ".join(completed_items[:30]) if completed_items else "Nothing pending (all items already up to date).")
+            ),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Autopilot error: {e}")
+
+
+@app.post("/api/autopilot/run")
+async def start_autopilot(req: AutopilotReq):
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Autopilot: {req.action.replace('_', ' ').title()}",
+        "target": req.action,
+        "status": "running",
+        "progress": f"Starting {req.action}...",
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_autopilot_job(job_id, req))
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.post("/api/autopilot/cancel/{job_id}")
+def cancel_autopilot(job_id: str):
+    CANCELLED_JOBS.add(job_id)
+    if job_id in AUGMENT_JOBS:
+        AUGMENT_JOBS[job_id]["progress"] = "Stopping after current step..."
+    return {"cancelling": True, "job_id": job_id}
+
+
 @app.post("/api/ai/harmonise")
 async def start_harmonise(req: HarmoniseReq):
     effective_model = "planner-deep" if (not req.model or req.model == "smart") else req.model

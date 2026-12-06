@@ -220,16 +220,32 @@ async function loadDashboard() {
     const pub = d.publish_readiness;
     const ragDot = r => r === "green" ? "🟢" : r === "amber" ? "🟡" : "🔴";
 
-    const pillarsHtml = d.pillars.map(p => `
+    const pillarAction = {
+      idea: { label: "✨ Harmonise Bible", fn: "runPreGhostwriteHarmonise('bible')" },
+      characters: { label: "✨ Harmonise Cast", fn: "runPreGhostwriteHarmonise('characters')" },
+      locations: { label: "✨ Harmonise Places", fn: "runPreGhostwriteHarmonise('locations')" },
+      relationships: { label: "✨ Harmonise Links", fn: "runPreGhostwriteHarmonise('relationships')" },
+      plotlines: { label: "✨ Harmonise Plots", fn: "runPreGhostwriteHarmonise('plotlines')" },
+      structure: { label: "📑 Plan All Chapters", fn: "runAutopilot('plan_all_books')" },
+      manuscript: { label: "✍️ Ghostwrite Book", fn: "runAutopilot('ghostwrite_book')" },
+      research: { label: "⚡ Sync All Research", fn: "runLibrarySync('all')" },
+    };
+
+    const pillarsHtml = d.pillars.map(p => {
+      const act = pillarAction[p.id];
+      return `
       <div class="card" style="padding:14px;gap:8px;cursor:pointer;" onclick="goView('${p.view}')">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <strong style="font-size:0.92rem;">${esc(p.title)}</strong>
           <span class="rag-badge rag-${p.rag}">${ragDot(p.rag)} ${p.pct}%</span>
         </div>
         <div class="prog-track"><div class="prog-fill ${p.rag}" style="width:${p.pct}%"></div></div>
-        <div style="font-size:0.78rem;color:var(--muted);">${esc(p.detail)}</div>
-      </div>
-    `).join("");
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;color:var(--muted);flex:1;">${esc(p.detail)}</span>
+          ${act ? `<button class="btn sm" onclick="event.stopPropagation();${act.fn}">${act.label}</button>` : ""}
+        </div>
+      </div>`;
+    }).join("");
 
     const benchHtml = pub.benchmarks.map(b =>
       `<div style="display:flex;justify-content:space-between;font-size:0.8rem;padding:4px 0;border-bottom:1px solid var(--border);">
@@ -260,6 +276,22 @@ async function loadDashboard() {
           <div class="prog-track"><div class="prog-fill ${pub.rag}" style="width:${pub.pct}%"></div></div>
           <div style="font-size:0.84rem;"><strong>${esc(d.book_title)}</strong>: ${pub.manuscript_words.toLocaleString()} / ${pub.target_words.toLocaleString()} words (<strong>${pub.actual_pages} / ${pub.target_pages} pages</strong>)</div>
           <div style="font-size:0.78rem;color:var(--muted);">${pub.chapters_drafted}/${pub.chapters_total} chapters drafted · ${pub.chapters_published} published · ${pub.reviews_completed} reader reviews</div>
+        </div>
+      </div>
+
+      <div class="card" style="padding:16px;gap:10px;border-color:rgba(245,158,11,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <strong style="font-size:0.92rem;color:var(--accent);">🚀 1-Click Autonomous Book Factory (Background Jobs)</strong>
+          <button class="btn sm" onclick="openAugmentModal('jobs')">📋 View Active Jobs</button>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn sm" onclick="runPreGhostwriteHarmonise('all')">🎼 1-Click Harmonise World</button>
+          <button class="btn sm" onclick="runAutopilot('plan_all_books')">📑 1-Click Plan All Chapters</button>
+          <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">✍️ 1-Click Ghostwrite Book</button>
+          <button class="btn sm" onclick="runAutopilot('ghostwrite_series')">📚 Ghostwrite All Books (Series)</button>
+          <button class="btn sm" onclick="runAutopilot('ghostwrite_all_series')">🌐 Ghostwrite ALL Series</button>
+          <button class="btn sm" onclick="runAutopilot('editorial_book')">🔍 1-Click Editor Review</button>
+          <button class="btn sm" onclick="runAutopilot('reader_review_book')">👁️ 1-Click Reader Review</button>
         </div>
       </div>
 
@@ -1775,6 +1807,37 @@ async function loadStoredUploads() {
   `).join("");
 }
 
+async function runAutopilot(action) {
+  const labels = {
+    plan_all_books: "AI-plan all chapters across every book in this series",
+    ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (4 segments per chapter, auto-saved)",
+    ghostwrite_series: "Ghostwrite ALL undrafted chapters across EVERY Book in this Series",
+    ghostwrite_all_series: "Ghostwrite ALL undrafted chapters across EVERY Series in InkForge",
+    editorial_book: "Run Stage 5 De-AI & Ground Rules Editorial Polish across every drafted chapter in the active Book",
+    reader_review_book: "Run Stage 6 Simulated Beta Reader Reviews across every drafted chapter in the active Book",
+  };
+  if (!confirm(`Start 1-Click Background Job?\n\n${labels[action] || action}\n\nRuns safely in the background (Cloudflare-proof & restartable—already drafted chapters are skipped).`)) return;
+  const res = await api("/api/autopilot/run", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      book_id: currentBookId || "",
+      action,
+      segments_per_chapter: 4,
+      model: document.getElementById("aiModel")?.value || "smart",
+    }),
+  });
+  toast("Autopilot job started!");
+  openAugmentModal("jobs");
+  pollAugmentJob(res.job_id);
+}
+
+async function cancelAutopilotJob(jobId) {
+  await api(`/api/autopilot/cancel/${encodeURIComponent(jobId)}`, { method: "POST" });
+  toast("Stopping job after current step...");
+  loadAugmentJobs();
+}
+
 async function runPreGhostwriteHarmonise(scope = "all") {
   if (!confirm("Run Pre-Ghostwrite Harmonisation?\n\nLiteLLM will weave all stitched 'Augmented' sections into seamless, clean, human-readable prose across your Characters, Locations, Relationships, Plotlines & Series Bible (enforcing Ground Rules).")) return;
   const res = await api("/api/ai/harmonise", {
@@ -1830,9 +1893,12 @@ async function loadAugmentJobs() {
   }
   wrap.innerHTML = jobs.map(j => `
     <div class="card" style="padding:12px;gap:6px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <strong>${esc(j.title || j.job_id)} <span class="pill">${esc(j.target || "augment")}</span></strong>
-        <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          ${j.status === "running" ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>` : ""}
+          <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+        </div>
       </div>
       <div style="font-size:0.82rem;color:var(--accent);">${esc(j.progress || "")}</div>
       ${j.summary ? `<div class="output-box" style="max-height:150px;">${esc(j.summary)}</div>` : ""}
