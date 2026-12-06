@@ -13,9 +13,10 @@
   <div class="mobile-topbar">
     <button class="btn sm" onclick="toggleMobileRail()">☰</button>
     <div class="mobile-brand">
-      <strong id="mobileSectionTitle">Characters</strong>
+      <strong id="mobileSectionTitle">Workflow Planner</strong>
     </div>
     <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← Back</button>
+    <button class="btn primary sm" onclick="openAugmentModal()" title="Large Input / File Upload Augment">📥</button>
     <button class="btn sm" onclick="openSkillsModal()">🧩</button>
   </div>
   <div id="railBackdrop" class="rail-backdrop" onclick="toggleMobileRail(false)"></div>
@@ -66,6 +67,7 @@
         <select id="bookSelect" class="ctx-select" onchange="onBookChange(this.value)"></select>
         <button class="btn sm" onclick="promptNewBook()" title="Create a new book in this series">+ Book</button>
       </div>
+      <button class="btn primary sm" style="margin-left:auto;" onclick="openAugmentModal()" title="Paste huge notes or upload .docx/.pdf/.epub/.md/.txt to design or augment books">📥 Augment / Upload</button>
     </div>
 
     <!-- TOP-LEVEL WORKFLOW PLANNER (STAGE 0 -> STAGE 7) -->
@@ -534,6 +536,56 @@
       </div>
     </section>
   </main>
+
+  <!-- SITE-WIDE LARGE INPUT & FILE UPLOAD AUGMENT MODAL -->
+  <div id="augmentModal" class="modal-backdrop" onclick="if(event.target===this) closeAugmentModal()">
+    <div class="modal" style="width:860px;max-height:92dvh;">
+      <div class="modal-head">
+        <strong>📥 Site-Wide Book Augmenter & File Upload</strong>
+        <button class="btn sm" onclick="closeAugmentModal()">Close</button>
+      </div>
+      <div class="modal-body" style="gap:12px;">
+        <div class="form-grid">
+          <div class="field">
+            <label>What should LiteLLM do with this?</label>
+            <select id="augMode">
+              <option value="augment_series">🌱 Design / Augment Series (Books, Cast, Locations, Plots)</option>
+              <option value="augment_book">📘 Augment Active Book Outline (Act I / II / III)</option>
+              <option value="index_rag">📚 Index into Research RAG (pgvector Embeddings)</option>
+              <option value="save_research">📝 Save directly to kb/research/ (Private GitHub)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Title / Label</label>
+            <input id="augTitle" value="Design Brainstorm & Notes" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Upload Files (.txt, .md, .docx, .pdf, .epub, .json)</label>
+          <input id="augFiles" type="file" multiple accept=".txt,.md,.markdown,.docx,.pdf,.epub,.json,.csv,.html" />
+        </div>
+
+        <div class="field">
+          <label>Optional Instruction for LiteLLM</label>
+          <input id="augInstruction" placeholder="e.g. Merge these character arcs and UK locations into Book 1 & 2 without losing existing plotlines..." />
+        </div>
+
+        <div class="field" style="flex:1;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label>Large Text Input (Paste anything — 100 to 100,000+ words)</label>
+            <span id="augWordCount" style="font-size:0.75rem;color:var(--muted);">0 words</span>
+          </div>
+          <textarea id="augText" class="big-editor" style="min-height:240px;" oninput="updateAugCount()" placeholder="Paste massive brainstorms, AI research dumps, outlines, character notes, or full drafts here..."></textarea>
+        </div>
+
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+          <button id="augRunBtn" class="btn primary" style="flex:1;" onclick="runSiteAugment()">🚀 Run Augmentation</button>
+        </div>
+        <div id="augResult" class="output-box" style="display:none;max-height:140px;"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- CLEAN SKILLS MODAL (Keeps 105+ skills out of the way until needed) -->
   <div id="skillsModal" class="modal-backdrop" onclick="if(event.target===this) closeSkillsModal()">

@@ -1514,6 +1514,54 @@ async function runReaderReview() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Site-Wide Large Input & File Upload Augmenter
+// ---------------------------------------------------------------------------
+function openAugmentModal() {
+  document.getElementById("augmentModal").classList.add("open");
+  document.getElementById("augResult").style.display = "none";
+}
+function closeAugmentModal() {
+  document.getElementById("augmentModal").classList.remove("open");
+}
+function updateAugCount() {
+  const txt = document.getElementById("augText").value.trim();
+  const words = txt ? txt.split(/\s+/).length : 0;
+  document.getElementById("augWordCount").textContent = `${words.toLocaleString()} words`;
+}
+async function runSiteAugment() {
+  const btn = document.getElementById("augRunBtn");
+  const resBox = document.getElementById("augResult");
+  const fd = new FormData();
+  fd.append("series_id", currentSeriesId);
+  fd.append("book_id", currentBookId || "");
+  fd.append("mode", document.getElementById("augMode").value);
+  fd.append("title", document.getElementById("augTitle").value.trim() || "Uploaded Material");
+  fd.append("instruction", document.getElementById("augInstruction").value.trim());
+  fd.append("text", document.getElementById("augText").value);
+  fd.append("model", document.getElementById("aiModel")?.value || "planner-deep");
+  const fileInput = document.getElementById("augFiles");
+  for (const f of fileInput.files) fd.append("files", f);
+
+  btn.disabled = true; btn.textContent = "Processing with LiteLLM...";
+  resBox.style.display = "block";
+  resBox.textContent = "Reading files / batching large input with LiteLLM... (this may take 30–90s for huge documents)";
+  try {
+    const r = await fetch("/api/augment", { method: "POST", body: fd });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.detail || "Augment failed");
+    resBox.textContent = "✓ " + data.summary;
+    toast("Augmentation complete!");
+    await refreshSeriesCatalog();
+    await reloadActiveView();
+  } catch (e) {
+    resBox.textContent = "Error: " + e.message;
+    toast("Augment error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "🚀 Run Augmentation";
+  }
+}
+
 function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
 function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 

@@ -6,10 +6,15 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 import redis
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+import io
+import zipfile
+from bs4 import BeautifulSoup
+from pypdf import PdfReader
+from docx import Document as DocxDocument
 
 from .db import get_conn, init_db
 from .publisher import rebuild_published_snapshot
@@ -1224,6 +1229,195 @@ async def ai_ghostwrite_batched(req: BatchedGhostwriteReq):
         "segments": segment_results,
         "body": final_body,
         "lint": lint_prose(final_body),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Site-Wide Large Input & File Upload Augmentation (Design / Augment / RAG)
+# ---------------------------------------------------------------------------
+def _extract_uploaded_bytes(filename: str, data: bytes) -> str:
+    ext = Path(filename or "").suffix.lower()
+    if ext in {".txt", ".md", ".markdown", ".json", ".yaml", ".yml", ".csv", ".html", ".htm"}:
+        text = data.decode("utf-8", errors="ignore")
+        if ext in {".html", ".htm"}:
+            return BeautifulSoup(text, "html.parser").get_text(separator="\n")
+        return text
+    if ext == ".pdf":
+        reader = PdfReader(io.BytesIO(data))
+        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+    if ext == ".docx":
+        doc = DocxDocument(io.BytesIO(data))
+        return "\n\n".join(p.text for p in doc.paragraphs if p.text.strip())
+    if ext == ".epub":
+        parts = []
+        with zipfile.ZipFile(io.BytesIO(data)) as zf:
+            for name in sorted(zf.namelist()):
+                if name.lower().endswith((".xhtml", ".html", ".htm")):
+                    soup = BeautifulSoup(zf.read(name), "html.parser")
+                    parts.append(soup.get_text(separator="\n"))
+        return "\n\n".join(parts)
+    # Fallback: attempt UTF-8 text decode
+    return data.decode("utf-8", errors="ignore")
+
+
+def _chunk_large_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> List[str]:
+    clean = " ".join(text.split())
+    if not clean:
+        return []
+    chunks, start, n = [], 0, len(clean)
+    while start < n:
+        end = min(start + chunk_size, n)
+        chunks.append(clean[start:end])
+        if end == n:
+            break
+        start = max(0, end - overlap)
+    return chunks
+
+
+@app.post("/api/augment")
+async def site_wide_augment(
+    series_id: str = Form("suburban-secrets"),
+    book_id: str = Form(""),
+    mode: str = Form("augment_series"),  # augment_series | augment_book | index_rag | save_research
+    title: str = Form("Uploaded Design Material"),
+    instruction: str = Form(""),
+    text: str = Form(""),
+    model: str = Form("planner-deep"),
+    files: List[UploadFile] = File(default=[]),
+):
+    """Accepts massive pasted text and/or multiple uploaded files (.txt/.md/.docx/.pdf/.epub) to augment a series, book, or Research RAG."""
+    parts: List[str] = []
+    file_names: List[str] = []
+    if text.strip():
+        parts.append(text.strip())
+    for uf in files:
+        if not uf.filename:
+            continue
+        raw_bytes = await uf.read()
+        extracted = _extract_uploaded_bytes(uf.filename, raw_bytes).strip()
+        if extracted:
+            file_names.append(uf.filename)
+            parts.append(f"=== FILE: {uf.filename} ===\n{extracted}")
+
+    combined = "\n\n".join(parts).strip()
+    if not combined:
+        raise HTTPException(400, "Please paste text or upload at least one readable file.")
+
+    total_chars = len(combined)
+    total_words = word_count(combined)
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in (title or "upload").lower()).strip("-")[:60] or "upload"
+
+    # Always archive a clean copy in kb/research/ if save_research OR index_rag
+    if mode == "save_research":
+        out_f = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
+        out_f.parent.mkdir(parents=True, exist_ok=True)
+        out_f.write_text(f"# {title}\n\n{combined}\n", encoding="utf-8")
+        return {
+            "mode": mode,
+            "files_processed": file_names,
+            "word_count": total_words,
+            "summary": f"Saved {total_words:,} words directly to {out_f.relative_to(BOOKS_DIR).as_posix()}",
+        }
+
+    if mode == "index_rag":
+        chunks = _chunk_large_text(combined)
+        src_key = f"upload:{series_id}:{slug}"
+        with get_conn() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO media_items (series_id, source_path, media_type, title, status, transcript_preview, full_text, chunk_count)
+                VALUES (%s, %s, 'upload', %s, 'ready', %s, %s, %s)
+                ON CONFLICT (source_path) DO UPDATE
+                SET title = EXCLUDED.title, status = 'ready', transcript_preview = EXCLUDED.transcript_preview,
+                    full_text = EXCLUDED.full_text, chunk_count = EXCLUDED.chunk_count, updated_at = NOW()
+                RETURNING id
+                """,
+                (series_id, src_key, title, combined[:800], combined[:250000], len(chunks)),
+            ).fetchone()
+            item_id = row[0]
+            conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
+            embedded = 0
+            for idx, ch in enumerate(chunks):
+                emb = await _embed_query(ch)
+                if emb is not None:
+                    embedded += 1
+                conn.execute(
+                    "INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding) VALUES (%s, %s, %s, %s, %s)",
+                    (item_id, series_id, idx, ch, emb),
+                )
+        return {
+            "mode": mode,
+            "files_processed": file_names,
+            "word_count": total_words,
+            "chunks": len(chunks),
+            "embedded": embedded,
+            "summary": f"Indexed {total_words:,} words into {len(chunks)} chunks ({embedded} pgvector embeddings ready for AI Ghostwriter).",
+        }
+
+    # For very large inputs (>18,000 chars), first condense in batches via LiteLLM so we don't overflow model context
+    working_material = combined
+    if len(combined) > 18000:
+        segments = _chunk_large_text(combined, chunk_size=12000, overlap=300)[:8]
+        digests = []
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            for idx, seg in enumerate(segments, start=1):
+                r = await client.post(
+                    f"{LITELLM_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                    json={
+                        "model": model or "planner-deep",
+                        "messages": [
+                            {"role": "system", "content": "Distill this author design dump into dense, concrete bullet points preserving EVERY character name, location, secret, relationship, plot twist, and stylistic detail."},
+                            {"role": "user", "content": f"Part {idx}/{len(segments)}:\n{seg}"},
+                        ],
+                        "temperature": 0.3,
+                    },
+                )
+                r.raise_for_status()
+                digests.append(r.json()["choices"][0]["message"]["content"])
+        working_material = "\n\n".join(digests)
+
+    if mode == "augment_book":
+        target_book = book_id
+        if not target_book:
+            # Default to first book in series
+            s_dir = safe_subpath(BOOKS_DIR, series_id)
+            b_dirs = sorted([d.name for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()])
+            if not b_dirs:
+                raise HTTPException(400, "No book found in this series. Create a book first or use 'Design / Augment Series'.")
+            target_book = b_dirs[0]
+        res = await ai_seed_book_outline(
+            SeedBookOutlineReq(
+                series_id=series_id,
+                book_id=target_book,
+                direction=(instruction or "Integrate all of the following new design material into an expanded, cohesive Act I / II / III book outline.") + f"\n\n=== UPLOADED MATERIAL ({title}) ===\n{working_material[:16000]}",
+                model=model or "planner-deep",
+            )
+        )
+        return {
+            "mode": mode,
+            "book_id": target_book,
+            "files_processed": file_names,
+            "word_count": total_words,
+            "summary": f"Augmented Book outline ({target_book}) from {total_words:,} words of uploaded material!",
+        }
+
+    # Default: augment_series -> feeds into ai_seed_series (non-destructive merge of books, characters, nested locations, relationships & plotlines!)
+    res = await ai_seed_series(
+        SeedSeriesReq(
+            series_id=series_id,
+            premise=(f"Author Goal: {instruction}\n\n" if instruction.strip() else "") + working_material[:18000],
+            num_books=3,
+            model=model or "planner-deep",
+        )
+    )
+    c = res.get("counts", {})
+    return {
+        "mode": mode,
+        "files_processed": file_names,
+        "word_count": total_words,
+        "counts": c,
+        "summary": f"Processed {total_words:,} words ({total_chars:,} chars) -> added {c.get('books',0)} books, {c.get('characters',0)} characters, {c.get('locations',0)} locations, {c.get('relationships',0)} relationships, {c.get('plotlines',0)} plotlines & updated Series Bible!",
     }
 
 
