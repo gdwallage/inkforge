@@ -70,7 +70,15 @@ def health():
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    return FileResponse("/app/static/index.html")
+    html = Path("/app/static/index.html").read_text(encoding="utf-8")
+    css_v = int(Path("/app/static/styles.css").stat().st_mtime)
+    js_v = int(Path("/app/static/app.js").stat().st_mtime)
+    html = html.replace("/static/styles.css", f"/static/styles.css?v={css_v}")
+    html = html.replace("/static/app.js", f"/static/app.js?v={js_v}")
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
 
 
 @app.get("/api/me")

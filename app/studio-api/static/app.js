@@ -53,24 +53,36 @@ function toggleMobileRail(force) {
 function mobileShowDetail() { if (isMobile()) document.body.classList.add("mobile-detail"); }
 function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
+const VIEW_TITLES = {
+  characters: "Characters",
+  locations: "Locations",
+  relationships: "Relationships",
+  plotlines: "Plotlines",
+  research: "External Research",
+  authoring: "AI Authoring",
+  publish: "Publish & GitHub",
+};
+
+function goView(v) {
+  currentActiveView = v;
+  document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v));
+  document.querySelectorAll(".bnav-btn").forEach(b => b.classList.toggle("active", b.dataset.bnav === v));
+  document.querySelectorAll(".view").forEach(vw => vw.classList.remove("active"));
+  const target = document.getElementById("view-" + v);
+  if (target) target.classList.add("active");
+  document.getElementById("mobileSectionTitle").textContent = VIEW_TITLES[v] || v;
+  mobileBackToList();
+  toggleMobileRail(false);
+  if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
+  if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
+  if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); loadSubstackFeeds(); }
+  if (v === "authoring") loadSeries();
+  if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
+}
+
 // Left Navigation Rail
 document.querySelectorAll(".rail-btn").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".rail-btn").forEach(b => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-    btn.classList.add("active");
-    const v = btn.dataset.view;
-    currentActiveView = v;
-    document.getElementById("view-" + v).classList.add("active");
-    document.getElementById("mobileSectionTitle").textContent = btn.textContent.trim();
-    mobileBackToList();
-    toggleMobileRail(false);
-    if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
-    if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
-    if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); loadSubstackFeeds(); }
-    if (v === "authoring") loadSeries();
-    if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
-  });
+  btn.addEventListener("click", () => goView(btn.dataset.view));
 });
 
 async function init() {
@@ -222,8 +234,11 @@ function renderEntityList(kind) {
         const indent = depth * 18;
         const prefix = depth > 0 ? "↳ " : "";
         html.push(`<div class="item-card ${active}" style="margin-left:${indent}px;" onclick="selectEntity('locations','${it.id}')">
-          <div class="item-title">${prefix}${esc(it.meta.name || it.id)}</div>
-          <div class="item-sub">${esc(it.meta.location_type || "Place")}</div>
+          <div class="item-main">
+            <div class="item-title">${prefix}${esc(it.meta.name || it.id)}</div>
+            <div class="item-sub">${esc(it.meta.location_type || "Place")}</div>
+          </div>
+          <span class="item-chev">›</span>
         </div>`);
         walk(it.id, depth + 1);
       }
@@ -260,8 +275,11 @@ function renderEntityList(kind) {
       sub = it.meta.public_bond || "";
     }
     return `<div class="item-card ${active}" onclick="selectEntity('${kind}','${it.id}')">
-      <div class="item-title">${esc(title)}</div>
-      <div class="item-sub">${esc(sub)}</div>
+      <div class="item-main">
+        <div class="item-title">${esc(title)}</div>
+        <div class="item-sub">${esc(sub)}</div>
+      </div>
+      <span class="item-chev">›</span>
     </div>`;
   }).join("");
 }

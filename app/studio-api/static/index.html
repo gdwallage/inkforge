@@ -11,9 +11,12 @@
 <body>
   <!-- MOBILE TOP BAR -->
   <div class="mobile-topbar">
-    <button class="btn sm" onclick="toggleMobileRail()">☰ Menu</button>
-    <strong id="mobileSectionTitle">Characters</strong>
-    <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← List</button>
+    <button class="btn sm" onclick="toggleMobileRail()">☰</button>
+    <div class="mobile-brand">
+      <strong id="mobileSectionTitle">Characters</strong>
+    </div>
+    <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← Back</button>
+    <button class="btn sm" onclick="openSkillsModal()">🧩</button>
   </div>
   <div id="railBackdrop" class="rail-backdrop" onclick="toggleMobileRail(false)"></div>
 
@@ -334,6 +337,15 @@
       </div>
     </div>
   </div>
+
+  <!-- MOBILE BOTTOM TAB BAR -->
+  <nav class="mobile-bottomnav">
+    <button class="bnav-btn active" data-bnav="characters" onclick="goView('characters')"><span class="ico">👤</span><span>Cast</span></button>
+    <button class="bnav-btn" data-bnav="locations" onclick="goView('locations')"><span class="ico">📍</span><span>Places</span></button>
+    <button class="bnav-btn" data-bnav="plotlines" onclick="goView('plotlines')"><span class="ico">🧵</span><span>Plots</span></button>
+    <button class="bnav-btn" data-bnav="authoring" onclick="goView('authoring')"><span class="ico">✍️</span><span>Write</span></button>
+    <button class="bnav-btn" data-bnav="more" onclick="toggleMobileRail()"><span class="ico">☰</span><span>More</span></button>
+  </nav>
 
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>
