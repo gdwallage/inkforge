@@ -1756,7 +1756,9 @@ async function loadStoredUploads() {
           <strong style="font-size:0.95rem;">📄 ${esc(u.title)}</strong>
           <div style="font-size:0.76rem;color:var(--muted);">${u.word_count.toLocaleString()} words ${u.files?.length ? "· " + esc(u.files.join(", ")) : ""}</div>
         </div>
-        <button class="btn danger sm" onclick="deleteStoredUpload('${escAttr(u.slug)}')">✕</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn danger sm" onclick="unpickAndDeleteUpload('${escAttr(u.slug)}','${escAttr(u.title)}')" title="Remove ideas created by this upload across the entire ontology & RAG, then delete upload">🧶 Unpick & Delete</button>
+        </div>
       </div>
       <div style="font-size:0.8rem;color:var(--muted);line-height:1.45;">${esc(u.preview)}...</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1770,6 +1772,15 @@ async function loadStoredUploads() {
       </div>
     </div>
   `).join("");
+}
+
+async function unpickAndDeleteUpload(slug, title) {
+  if (!confirm(`Unpick "${title}"?\n\nThis will:\n1. Remove files created exclusively by this upload\n2. Surgically strip its '## Augmented (${title})' sections from existing Characters, Locations, Relationships, Plotlines & Books\n3. Purge its pgvector RAG chunks\n4. Delete the stored upload.`)) return;
+  const res = await api(`/api/uploads/${encodeURIComponent(slug)}/unpick?series_id=${encodeURIComponent(currentSeriesId)}`, { method: "POST" });
+  toast(res.summary);
+  await loadStoredUploads();
+  await refreshSeriesCatalog();
+  await reloadActiveView();
 }
 
 async function deleteStoredUpload(slug) {

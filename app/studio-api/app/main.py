@@ -1666,6 +1666,7 @@ async def _run_augment_job(
                     )
                     if (idx + 1) % 10 == 0:
                         job["progress"] = f"Embedded {idx+1}/{len(chunks)} chunks..."
+            _record_upload_provenance(series_id, job.get("slug") or slug, title, [], [], rag_key=src_key)
             job.update(status="done", progress="Indexed!", summary=f"Indexed {total_words:,} words into {len(chunks)} chunks ({embedded} pgvector embeddings).")
             return
 
@@ -1873,6 +1874,8 @@ async def _run_augment_job(
                 else: b_enr += 1
             report.append(f"Pass 6/6 · Books: {b_new} created, {b_enr} enriched")
 
+        # Track provenance for unpicking across all 6 passes
+        _record_upload_provenance(series_id, job.get("slug") or slug, title, [], ["series-bible.md"])
         summary = f"Completed 6-Pass Ontology Augmentation ({total_words:,} words):\n- " + "\n- ".join(report)
         job.update(status="done", progress="All 6 Passes Complete!", summary=summary, report=report)
     except Exception as e:
@@ -1964,6 +1967,135 @@ def read_stored_upload(slug: str, series_id: str = "suburban-secrets"):
     return {"slug": slug, "title": meta.get("title") or slug, "word_count": word_count(body), "body": body}
 
 
+def _manifest_path(series_id: str, slug: str) -> Path:
+    return safe_subpath(_uploads_dir(series_id), f"{slug}.manifest.json")
+
+
+def _record_upload_provenance(series_id: str, slug: str, title: str, created_files: List[str], enriched_files: List[str], rag_key: str = ""):
+    if not slug:
+        return
+    mp = _manifest_path(series_id, slug)
+    data = {"slug": slug, "title": title, "created_files": [], "enriched_files": [], "rag_keys": []}
+    if mp.exists():
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    data["title"] = title or data.get("title") or slug
+    data["created_files"] = sorted(set(data.get("created_files", []) + created_files))
+    data["enriched_files"] = sorted(set(data.get("enriched_files", []) + enriched_files))
+    if rag_key:
+        data["rag_keys"] = sorted(set(data.get("rag_keys", []) + [rag_key]))
+    mp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _strip_augmented_section(body: str, title_label: str) -> tuple[str, bool]:
+    """Surgically removes '## Augmented (<title_label>)' sections up to the next '## ' heading or EOF."""
+    marker = f"## Augmented ({title_label})"
+    if marker not in body:
+        return body, False
+    lines = body.splitlines()
+    out = []
+    skipping = False
+    removed = False
+    for ln in lines:
+        if ln.strip() == marker:
+            skipping = True
+            removed = True
+            continue
+        if skipping and ln.startswith("## "):
+            skipping = False
+        if not skipping:
+            out.append(ln)
+    cleaned = "\n".join(out).strip()
+    return cleaned, removed
+
+
+@app.post("/api/uploads/{slug}/unpick")
+def unpick_and_delete_upload(slug: str, series_id: str = "suburban-secrets"):
+    """Unpicking exercise: removes files created by this upload, surgically strips its '## Augmented (...)' blocks from enriched files, purges its pgvector RAG chunks, and deletes the upload."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    u_file = safe_subpath(_uploads_dir(series_id), f"{slug}.md")
+    mp = _manifest_path(series_id, slug)
+
+    title = slug
+    manifest = {"created_files": [], "enriched_files": [], "rag_keys": [f"upload:{series_id}:{slug}"]}
+    if u_file.exists():
+        meta, _ = parse_frontmatter(u_file.read_text(encoding="utf-8", errors="ignore"))
+        title = meta.get("title") or slug
+    if mp.exists():
+        try:
+            manifest = json.loads(mp.read_text(encoding="utf-8"))
+            title = manifest.get("title") or title
+        except Exception:
+            pass
+
+    deleted_files = []
+    cleaned_files = []
+
+    # 1. Remove files created exclusively by this upload
+    for rel in manifest.get("created_files", []):
+        try:
+            fp = safe_subpath(s_dir, rel)
+            if fp.exists() and fp.is_file():
+                fp.unlink()
+                deleted_files.append(rel)
+        except Exception:
+            pass
+
+    # 2. Surgically strip '## Augmented (<title>)' across manifest enriched files AND scan all series .md files
+    candidate_files = set()
+    for rel in manifest.get("enriched_files", []):
+        try:
+            candidate_files.add(safe_subpath(s_dir, rel))
+        except Exception:
+            pass
+    for fp in s_dir.rglob("*.md"):
+        if ".git" not in fp.parts and "uploads" not in fp.parts:
+            candidate_files.add(fp)
+
+    for fp in sorted(candidate_files):
+        if not fp.exists() or not fp.is_file():
+            continue
+        raw = fp.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        new_body, changed = _strip_augmented_section(body, title)
+        if changed:
+            fp.write_text(dump_frontmatter(meta, new_body), encoding="utf-8")
+            cleaned_files.append(fp.relative_to(s_dir).as_posix())
+
+    # 3. Purge pgvector RAG embeddings for this upload
+    purged_rag = 0
+    rag_keys = set(manifest.get("rag_keys", [])) | {f"upload:{series_id}:{slug}"}
+    try:
+        with get_conn() as conn:
+            for rk in rag_keys:
+                cur = conn.execute("DELETE FROM media_items WHERE source_path = %s RETURNING id", (rk,))
+                purged_rag += len(cur.fetchall())
+    except Exception:
+        pass
+
+    # 4. Remove archived research copy, upload file, and manifest
+    archived = s_dir / "kb/research" / f"{slug}.md"
+    if archived.exists():
+        archived.unlink()
+        deleted_files.append(archived.relative_to(s_dir).as_posix())
+    if u_file.exists():
+        u_file.unlink()
+    if mp.exists():
+        mp.unlink()
+
+    return {
+        "unpicked": True,
+        "slug": slug,
+        "title": title,
+        "deleted_files": deleted_files,
+        "cleaned_files": cleaned_files,
+        "purged_rag_items": purged_rag,
+        "summary": f"Unpicked '{title}': removed {len(deleted_files)} created files, stripped augmented sections from {len(cleaned_files)} existing files, and purged {purged_rag} RAG items.",
+    }
+
+
 @app.delete("/api/uploads/{slug}")
 def delete_stored_upload(slug: str, series_id: str = "suburban-secrets"):
     target = safe_subpath(_uploads_dir(series_id), f"{slug}.md")
@@ -2004,32 +2136,44 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
             items = await _llm_json_array(client, effective_model, prompts[target_kind] + "\n\n" + existing_ctx, user_mat)
 
         created, enriched = 0, 0
+        created_paths, enriched_paths = [], []
         for it in items:
             if not isinstance(it, dict):
                 continue
+            target_fp = None
             if target_kind == "characters" and it.get("name"):
                 cid = slugify(it["name"])
                 meta = {k: str(it.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
                 meta["id"] = cid
-                st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(it.get("backstory") or ""), title)
+                target_fp = s_dir / "kb/characters" / f"{cid}.md"
+                st = _merge_or_create_entity(target_fp, meta, str(it.get("backstory") or ""), title)
             elif target_kind == "locations" and (it.get("name") or it.get("id")):
                 lid = slugify(it.get("id") or it.get("name"))
                 meta = {"id": lid, "name": str(it.get("name") or lid), "parent_id": slugify(it["parent_id"]) if it.get("parent_id") else "", "location_type": str(it.get("location_type") or "Place"), "atmosphere": str(it.get("atmosphere") or ""), "secrets_here": str(it.get("secrets_here") or "")}
-                st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(it.get("notes") or ""), title)
+                target_fp = s_dir / "kb/locations" / f"{lid}.md"
+                st = _merge_or_create_entity(target_fp, meta, str(it.get("notes") or ""), title)
             elif target_kind == "relationships" and it.get("character_a"):
                 rid = slugify(f"{it.get('character_a','a')}-{it.get('character_b','b')}")
                 meta = {k: str(it.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
                 meta["id"] = rid
-                st = _merge_or_create_entity(s_dir / "kb/relationships" / f"{rid}.md", meta, str(it.get("history") or ""), title)
+                target_fp = s_dir / "kb/relationships" / f"{rid}.md"
+                st = _merge_or_create_entity(target_fp, meta, str(it.get("history") or ""), title)
             elif target_kind == "plotlines" and it.get("title"):
                 pid = slugify(it["title"])
                 meta = {"id": pid, "title": str(it["title"]), "scope": str(it.get("scope") or "Series"), "status": str(it.get("status") or "active"), "books": "", "characters": str(it.get("characters") or ""), "locations": str(it.get("locations") or ""), "first_appears": str(it.get("first_appears") or ""), "payoff": str(it.get("payoff") or "")}
-                st = _merge_or_create_entity(s_dir / "kb/plotlines" / f"{pid}.md", meta, str(it.get("notes") or ""), title)
+                target_fp = s_dir / "kb/plotlines" / f"{pid}.md"
+                st = _merge_or_create_entity(target_fp, meta, str(it.get("notes") or ""), title)
             else:
                 continue
-            if st == "created": created += 1
-            else: enriched += 1
+            rel_p = target_fp.relative_to(s_dir).as_posix()
+            if st == "created":
+                created += 1
+                created_paths.append(rel_p)
+            else:
+                enriched += 1
+                enriched_paths.append(rel_p)
 
+        _record_upload_provenance(series_id, job.get("slug", ""), title, created_paths, enriched_paths)
         job.update(status="done", progress="Complete!", summary=f"{target_kind.title()} updated from '{title}': {created} created, {enriched} enriched.")
     except Exception as e:
         job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
@@ -2080,6 +2224,7 @@ async def process_stored_upload(slug: str, req: ProcessUploadReq):
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
+        "slug": slug,
         "title": title,
         "target": req.target,
         "status": "running",
