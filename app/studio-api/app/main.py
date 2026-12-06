@@ -212,6 +212,75 @@ def save_workspace_file(req: SaveFileReq):
     return {"saved": True, "path": req.path, "lint": lint_prose(body)}
 
 
+class CreateSeriesReq(BaseModel):
+    title: str
+    genre: str = "Fiction"
+    setting: str = ""
+
+
+@app.post("/api/series")
+def create_series(req: CreateSeriesReq):
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.title.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    if not slug:
+        raise HTTPException(400, "Invalid series title")
+    s_dir = safe_subpath(BOOKS_DIR, slug)
+    if s_dir.exists():
+        raise HTTPException(409, "Series already exists")
+    for sub in ["kb/characters", "kb/locations", "kb/relationships", "kb/plotlines", "kb/secrets", "kb/style", "kb/research"]:
+        (s_dir / sub).mkdir(parents=True, exist_ok=True)
+    meta = {
+        "series_id": slug,
+        "title": req.title,
+        "genre": req.genre,
+        "setting": req.setting,
+        "status": "active",
+    }
+    (s_dir / "series-bible.md").write_text(
+        dump_frontmatter(meta, f"# Series Bible: {req.title}\n\n"),
+        encoding="utf-8",
+    )
+    return {"created": True, "series_id": slug}
+
+
+class CreateBookReq(BaseModel):
+    series_id: str
+    book_number: int = 1
+    title: str
+    target_words: int = 85000
+    adult_content: bool = True
+    blurb: str = ""
+
+
+@app.post("/api/books")
+def create_book(req: CreateBookReq):
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.title.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    book_id = f"book-{req.book_number}-{slug or 'untitled'}"
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{book_id}")
+    if b_dir.exists():
+        raise HTTPException(409, "Book already exists")
+    (b_dir / "chapters").mkdir(parents=True, exist_ok=True)
+    meta = {
+        "book_id": book_id,
+        "series_id": req.series_id,
+        "book_number": req.book_number,
+        "title": req.title,
+        "target_words": req.target_words,
+        "status": "draft",
+        "published": False,
+        "adult_content": req.adult_content,
+        "blurb": req.blurb,
+    }
+    (b_dir / "outline.md").write_text(
+        dump_frontmatter(meta, f"# Book {req.book_number}: {req.title} — Outline\n\n"),
+        encoding="utf-8",
+    )
+    return {"created": True, "book_id": book_id}
+
+
 class CreateChapterReq(BaseModel):
     series_id: str
     book_id: str

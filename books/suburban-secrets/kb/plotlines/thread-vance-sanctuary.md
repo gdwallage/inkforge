@@ -2,6 +2,8 @@
 id: thread-vance-sanctuary
 title: "Dr. Vance's Double Life & The Sanctuary Blackmail"
 scope: "Books 1 & 3 Subplot"
+books: "book-1-bedside-manners, book-3-the-ledger-and-the-lace"
+locations: "Oakridge Health Centre, The Sanctuary"
 status: "active"
 characters: "Dr. Julian Vance, Gemma Lewis, Maria Campbell, Darren Hollis"
 first_appears: "Book 1, Ch 1"

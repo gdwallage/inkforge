@@ -25,17 +25,17 @@
     </div>
 
     <nav class="rail-nav">
-      <div class="rail-section-label">Story World</div>
+      <div class="rail-section-label">Horizontal · World</div>
       <button class="rail-btn active" data-view="characters">👤 Characters</button>
       <button class="rail-btn" data-view="locations">📍 Locations</button>
       <button class="rail-btn" data-view="relationships">🔗 Relationships</button>
-      <button class="rail-btn" data-view="plotlines">🧵 Plotlines</button>
-
-      <div class="rail-section-label">Research & Craft</div>
       <button class="rail-btn" data-view="research">📚 External Research</button>
-      <button class="rail-btn" data-view="authoring">✍️ AI Authoring</button>
 
-      <div class="rail-section-label">Release</div>
+      <div class="rail-section-label">Cross-Cutting</div>
+      <button class="rail-btn" data-view="plotlines">🧵 Plotlines & Threads</button>
+
+      <div class="rail-section-label">Vertical · Writing</div>
+      <button class="rail-btn" data-view="authoring">✍️ AI Authoring</button>
       <button class="rail-btn" data-view="publish">🚀 Publish & GitHub</button>
     </nav>
 
@@ -50,6 +50,21 @@
 
   <!-- MAIN STAGE -->
   <main class="stage">
+    <!-- TOP-DOWN HIERARCHY BAR: SERIES -> BOOK -->
+    <div class="context-bar">
+      <div class="ctx-group">
+        <span class="ctx-label">Series</span>
+        <select id="seriesSelect" class="ctx-select" onchange="onSeriesChange(this.value)"></select>
+        <button class="btn sm" onclick="promptNewSeries()" title="Create a new book series">+ Series</button>
+      </div>
+      <span class="ctx-sep">›</span>
+      <div class="ctx-group">
+        <span class="ctx-label">Book</span>
+        <select id="bookSelect" class="ctx-select" onchange="onBookChange(this.value)"></select>
+        <button class="btn sm" onclick="promptNewBook()" title="Create a new book in this series">+ Book</button>
+      </div>
+    </div>
+
     <!-- 1. CHARACTERS -->
     <section id="view-characters" class="view active">
       <div class="list-pane">

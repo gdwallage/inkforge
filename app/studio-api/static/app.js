@@ -1,5 +1,7 @@
+let allSeriesData = [];
 let currentSeriesId = "suburban-secrets";
-let currentBookId = "book-1-bedside-manners";
+let currentBookId = ""; // "" = All Books in Series, or specific book_id
+let currentActiveView = "characters";
 let currentFilePath = null;
 let currentMeta = {};
 let currentMediaPath = "";
@@ -58,6 +60,7 @@ document.querySelectorAll(".rail-btn").forEach(btn => {
     document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
     btn.classList.add("active");
     const v = btn.dataset.view;
+    currentActiveView = v;
     document.getElementById("view-" + v).classList.add("active");
     document.getElementById("mobileSectionTitle").textContent = btn.textContent.trim();
     mobileBackToList();
@@ -86,8 +89,96 @@ async function init() {
   } catch {}
 
   await loadSkills();
+  await refreshSeriesCatalog();
   await loadEntities("characters");
   await loadEntities("locations");
+}
+
+function getActiveSeriesObj() {
+  return allSeriesData.find(s => s.series_id === currentSeriesId) || allSeriesData[0] || null;
+}
+
+async function refreshSeriesCatalog() {
+  const data = await api("/api/series");
+  allSeriesData = data.series || [];
+  if (!allSeriesData.some(s => s.series_id === currentSeriesId) && allSeriesData.length) {
+    currentSeriesId = allSeriesData[0].series_id;
+  }
+  const sSel = document.getElementById("seriesSelect");
+  sSel.innerHTML = allSeriesData.map(s =>
+    `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}</option>`
+  ).join("");
+
+  const activeSeries = getActiveSeriesObj();
+  document.getElementById("seriesNameLabel").textContent = activeSeries ? activeSeries.title : "InkForge";
+
+  const books = activeSeries ? (activeSeries.books || []) : [];
+  if (currentBookId && !books.some(b => b.book_id === currentBookId)) {
+    currentBookId = "";
+  }
+  const bSel = document.getElementById("bookSelect");
+  bSel.innerHTML = `<option value="">All Books in Series (${books.length})</option>` +
+    books.map(b =>
+      `<option value="${escAttr(b.book_id)}" ${b.book_id === currentBookId ? "selected" : ""}>Book ${b.book_number}: ${esc(b.title)}</option>`
+    ).join("");
+}
+
+async function onSeriesChange(newSeriesId) {
+  currentSeriesId = newSeriesId;
+  currentBookId = "";
+  currentFilePath = null;
+  activeEntityId.characters = null;
+  activeEntityId.locations = null;
+  activeEntityId.relationships = null;
+  activeEntityId.plotlines = null;
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+  toast("Switched series");
+}
+
+async function onBookChange(newBookId) {
+  currentBookId = newBookId;
+  await reloadActiveView();
+}
+
+async function reloadActiveView() {
+  if (["characters", "locations", "relationships", "plotlines"].includes(currentActiveView)) {
+    await loadEntities(currentActiveView);
+  } else if (currentActiveView === "authoring") {
+    await loadSeries();
+  } else if (currentActiveView === "research") {
+    loadMediaItems(); loadSubstackFeeds();
+  } else if (currentActiveView === "publish") {
+    loadSubstackChapterChoices();
+  }
+}
+
+async function promptNewSeries() {
+  const title = prompt("New Book Series Title?", "");
+  if (!title || !title.trim()) return;
+  const genre = prompt("Genre?", "Psychological Thriller / Noir") || "Fiction";
+  const setting = prompt("Primary Setting?", "") || "";
+  const res = await api("/api/series", { method: "POST", body: JSON.stringify({ title: title.trim(), genre, setting }) });
+  currentSeriesId = res.series_id;
+  currentBookId = "";
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+  toast("Created series: " + title.trim());
+}
+
+async function promptNewBook() {
+  const activeSeries = getActiveSeriesObj();
+  const nextNum = activeSeries ? (activeSeries.books.length + 1) : 1;
+  const title = prompt(`Book ${nextNum} Title?`, "");
+  if (!title || !title.trim()) return;
+  const res = await api("/api/books", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, book_number: nextNum, title: title.trim() }),
+  });
+  currentBookId = res.book_id;
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+  toast(`Created Book ${nextNum}: ${title.trim()}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +243,15 @@ function renderEntityList(kind) {
     return;
   }
 
-  wrap.innerHTML = items.map(it => {
+  let visibleItems = items;
+  if (kind === "plotlines" && currentBookId) {
+    visibleItems = items.filter(it => {
+      const bStr = String(it.meta.books || "");
+      return !bStr.trim() || bStr.includes(currentBookId);
+    });
+  }
+
+  wrap.innerHTML = visibleItems.map(it => {
     const active = it.id === activeEntityId[kind] ? "active" : "";
     let title = it.meta.name || it.meta.title || it.id;
     let sub = it.meta.role || it.meta.scope || "";
@@ -227,9 +326,15 @@ function renderEntityDetail(kind, item, isNew = false) {
       <div class="field full"><label>Power Balance & Leverage Shift</label><input id="f_power_balance" value="${escAttr(m.power_balance)}" /></div>
     `;
   } else if (kind === "plotlines") {
+    const activeSeries = getActiveSeriesObj();
+    const sBooks = activeSeries ? (activeSeries.books || []) : [];
+    const selectedBooks = new Set(String(m.books || "").split(",").map(s => s.trim()).filter(Boolean));
+    const bookChecksHtml = sBooks.length
+      ? sBooks.map(b => `<label class="book-check-pill"><input type="checkbox" class="plot-book-chk" value="${escAttr(b.book_id)}" ${selectedBooks.has(b.book_id) ? "checked" : ""} /> Bk ${b.book_number}: ${esc(b.title)}</label>`).join("")
+      : `<span style="color:var(--muted);font-size:0.82rem;">No books in this series yet.</span>`;
     fieldsHtml = `
       <div class="field full"><label>Plotline / Thread Title</label><input id="f_title" value="${escAttr(m.title)}" /></div>
-      <div class="field"><label>Scope (Series / Book 1 / Subplot)</label><input id="f_scope" value="${escAttr(m.scope)}" /></div>
+      <div class="field"><label>Scope (Series / Book / Subplot)</label><input id="f_scope" value="${escAttr(m.scope)}" /></div>
       <div class="field"><label>Status</label>
         <select id="f_status">
           <option value="active" ${m.status === "active" ? "selected" : ""}>Active</option>
@@ -237,7 +342,9 @@ function renderEntityDetail(kind, item, isNew = false) {
           <option value="resolved" ${m.status === "resolved" ? "selected" : ""}>Resolved</option>
         </select>
       </div>
-      <div class="field full"><label>Characters Involved</label><input id="f_characters" value="${escAttr(m.characters)}" /></div>
+      <div class="field full"><label>Vertical Span — Books This Thread Cuts Across</label><div class="book-checks">${bookChecksHtml}</div></div>
+      <div class="field"><label>Horizontal — Characters Involved</label><input id="f_characters" value="${escAttr(m.characters)}" /></div>
+      <div class="field"><label>Horizontal — Locations Involved</label><input id="f_locations" value="${escAttr(m.locations)}" /></div>
       <div class="field"><label>First Appears</label><input id="f_first_appears" value="${escAttr(m.first_appears)}" /></div>
       <div class="field"><label>Payoff / Climax</label><input id="f_payoff" value="${escAttr(m.payoff)}" /></div>
     `;
@@ -279,12 +386,16 @@ function collectEntityMeta(kind) {
     characters: ["name", "age", "role", "public_face", "secret_life", "voice", "arc"],
     locations: ["name", "parent_id", "location_type", "atmosphere", "secrets_here"],
     relationships: ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"],
-    plotlines: ["title", "scope", "status", "characters", "first_appears", "payoff"],
+    plotlines: ["title", "scope", "status", "characters", "locations", "first_appears", "payoff"],
   };
   const meta = {};
   for (const f of fieldsByKind[kind]) {
     const el = document.getElementById("f_" + f);
     if (el) meta[f] = el.value.trim();
+  }
+  if (kind === "plotlines") {
+    const checked = Array.from(document.querySelectorAll(".plot-book-chk:checked")).map(c => c.value);
+    meta.books = checked.join(", ");
   }
   return meta;
 }
@@ -404,34 +515,46 @@ function toggleAIDrawer() {
 }
 
 async function loadSeries() {
-  const data = await api("/api/series");
+  await refreshSeriesCatalog();
+  const s = getActiveSeriesObj();
   const tree = document.getElementById("bookTree");
   tree.innerHTML = "";
-  for (const s of data.series) {
-    currentSeriesId = s.series_id;
-    document.getElementById("seriesNameLabel").textContent = s.title;
-    for (const b of s.books) {
-      const bEl = document.createElement("div");
-      bEl.className = "item-card";
-      bEl.innerHTML = `<div class="item-title">Book ${b.book_number}: ${esc(b.title)}</div>
-        <div class="item-sub">${b.total_words.toLocaleString()} words · ${b.published ? "Public" : "Draft"}</div>`;
-      bEl.onclick = () => openFile(`${s.series_id}/${b.book_id}/outline.md`, b.book_id);
-      tree.appendChild(bEl);
+  if (!s) return;
 
-      for (const ch of b.chapters) {
-        const chPath = `${s.series_id}/${b.book_id}/chapters/${ch.file}`;
-        const cEl = document.createElement("div");
-        cEl.className = "item-card" + (chPath === currentFilePath ? " active" : "");
-        cEl.style.marginLeft = "14px";
-        cEl.innerHTML = `<div class="item-title">Ch ${ch.chapter_number}: ${esc(ch.title)}</div>
-          <div class="item-sub">${ch.word_count}w · ${ch.published ? "Public" : "Draft"}</div>`;
-        cEl.onclick = () => openFile(chPath, b.book_id);
-        tree.appendChild(cEl);
-      }
+  const visibleBooks = currentBookId
+    ? s.books.filter(b => b.book_id === currentBookId)
+    : s.books;
+
+  if (!visibleBooks.length) {
+    tree.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:0.84rem;">No books in this series yet. Click <strong>+ Book</strong> at the top.</div>`;
+    return;
+  }
+
+  for (const b of visibleBooks) {
+    const bEl = document.createElement("div");
+    bEl.className = "item-card" + (`${s.series_id}/${b.book_id}/outline.md` === currentFilePath ? " active" : "");
+    bEl.innerHTML = `<div class="item-title">Book ${b.book_number}: ${esc(b.title)}</div>
+      <div class="item-sub">${b.total_words.toLocaleString()} words · ${b.published ? "Public" : "Draft"}</div>`;
+    bEl.onclick = () => openFile(`${s.series_id}/${b.book_id}/outline.md`, b.book_id);
+    tree.appendChild(bEl);
+
+    for (const ch of b.chapters) {
+      const chPath = `${s.series_id}/${b.book_id}/chapters/${ch.file}`;
+      const cEl = document.createElement("div");
+      cEl.className = "item-card" + (chPath === currentFilePath ? " active" : "");
+      cEl.style.marginLeft = "14px";
+      cEl.innerHTML = `<div class="item-title">Ch ${ch.chapter_number}: ${esc(ch.title)}</div>
+        <div class="item-sub">${ch.word_count}w · ${ch.published ? "Public" : "Draft"}</div>`;
+      cEl.onclick = () => openFile(chPath, b.book_id);
+      tree.appendChild(cEl);
     }
   }
-  if (!currentFilePath) {
-    openFile("suburban-secrets/book-1-bedside-manners/chapters/01-the-glovebox.md", "book-1-bedside-manners", false).catch(() => {});
+  if (!currentFilePath && visibleBooks[0]) {
+    const firstBook = visibleBooks[0];
+    const firstPath = firstBook.chapters.length
+      ? `${s.series_id}/${firstBook.book_id}/chapters/${firstBook.chapters[0].file}`
+      : `${s.series_id}/${firstBook.book_id}/outline.md`;
+    openFile(firstPath, firstBook.book_id, false).catch(() => {});
   }
 }
 
@@ -471,16 +594,19 @@ async function saveCurrentFile() {
 }
 
 async function promptNewChapter() {
+  const activeSeries = getActiveSeriesObj();
+  const targetBook = currentBookId || (activeSeries && activeSeries.books[0] ? activeSeries.books[0].book_id : "");
+  if (!targetBook) return toast("Create a book first (+ Book at top)");
   const num = parseInt(prompt("Chapter number?", "2") || "0", 10);
   if (!num) return;
   const title = prompt("Chapter title?", "New Chapter");
   if (!title) return;
   const res = await api("/api/chapters", {
     method: "POST",
-    body: JSON.stringify({ series_id: currentSeriesId, book_id: currentBookId, chapter_number: num, title }),
+    body: JSON.stringify({ series_id: currentSeriesId, book_id: targetBook, chapter_number: num, title }),
   });
   await loadSeries();
-  openFile(res.path, currentBookId);
+  openFile(res.path, targetBook);
 }
 
 async function runAI() {
