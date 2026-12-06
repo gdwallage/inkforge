@@ -283,18 +283,153 @@ class AIGenerateReq(BaseModel):
 def _load_series_context(series_id: str) -> str:
     s_dir = safe_subpath(BOOKS_DIR, series_id)
     chunks = []
-    for rel in [
-        "series-bible.md",
-        "kb/style/voice-guide.md",
-        "kb/characters/cast.md",
-        "kb/locations/locations.md",
-        "kb/secrets/matrix.md",
-    ]:
+    for rel in ["series-bible.md", "kb/style/voice-guide.md", "kb/secrets/matrix.md"]:
         p = s_dir / rel
         if p.exists():
-            txt = p.read_text(encoding="utf-8", errors="ignore")[:3000]
+            txt = p.read_text(encoding="utf-8", errors="ignore")[:2200]
             chunks.append(f"### {rel}\n{txt}")
+
+    for kind, heading in [
+        ("characters", "CHARACTERS"),
+        ("locations", "LOCATIONS (HIERARCHICAL)"),
+        ("relationships", "RELATIONSHIPS & HISTORY"),
+        ("plotlines", "PLOTLINES & THREADS"),
+    ]:
+        k_dir = s_dir / "kb" / kind
+        if not k_dir.exists():
+            continue
+        lines = []
+        for f in sorted(k_dir.glob("*.md")):
+            meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+            if not meta.get("id"):
+                continue
+            label = meta.get("name") or meta.get("title") or (
+                f"{meta.get('character_a', '')} <-> {meta.get('character_b', '')}"
+            )
+            parent = f" [inside: {meta['parent_id']}]" if meta.get("parent_id") else ""
+            summary_fields = " | ".join(
+                f"{k}: {v}" for k, v in meta.items()
+                if k not in {"id", "name", "title", "parent_id"} and v
+            )
+            snippet = " ".join(body.split())[:260]
+            lines.append(f"- **{label}**{parent} ({summary_fields}) — {snippet}")
+        if lines:
+            chunks.append(f"### {heading}\n" + "\n".join(lines))
+
     return "\n\n".join(chunks)
+
+
+# ---------------------------------------------------------------------------
+# Structured Entities: Characters, Nested Locations, Relationships, Plotlines
+# ---------------------------------------------------------------------------
+ENTITY_KINDS = {"characters", "locations", "relationships", "plotlines"}
+
+
+@app.get("/api/entities/{kind}")
+def list_entities(kind: str, series_id: str = "suburban-secrets"):
+    if kind not in ENTITY_KINDS:
+        raise HTTPException(400, "Unsupported entity kind")
+    k_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}")
+    items = []
+    if k_dir.exists():
+        for f in sorted(k_dir.glob("*.md")):
+            meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+            if not meta.get("id"):
+                continue
+            items.append({"id": meta["id"], "file": f.name, "meta": meta, "body": body})
+    return {"kind": kind, "items": items}
+
+
+class SaveEntityReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    id: Optional[str] = None
+    meta: Dict[str, Any]
+    body: str = ""
+
+
+@app.post("/api/entities/{kind}")
+def save_entity(kind: str, req: SaveEntityReq):
+    if kind not in ENTITY_KINDS:
+        raise HTTPException(400, "Unsupported entity kind")
+    raw_id = req.id or req.meta.get("id") or req.meta.get("name") or req.meta.get("title") or (
+        f"{req.meta.get('character_a', 'rel')}-{req.meta.get('character_b', 'pair')}"
+    )
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in str(raw_id).lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    if not slug:
+        raise HTTPException(400, "Invalid entity id")
+    meta = dict(req.meta)
+    meta["id"] = slug
+    target = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/{kind}/{slug}.md")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
+    return {"saved": True, "id": slug}
+
+
+@app.delete("/api/entities/{kind}/{entity_id}")
+def delete_entity(kind: str, entity_id: str, series_id: str = "suburban-secrets"):
+    if kind not in ENTITY_KINDS:
+        raise HTTPException(400, "Unsupported entity kind")
+    target = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}/{entity_id}.md")
+    if target.exists():
+        target.unlink()
+    return {"deleted": True, "id": entity_id}
+
+
+class ElaborateEntityReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    kind: str
+    meta: Dict[str, Any]
+    body: str = ""
+    instruction: str = "Elaborate this with vivid, grounded British detail, hidden tensions, sensory specifics, and concrete hooks for the series."
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+
+
+@app.post("/api/ai/elaborate")
+async def elaborate_entity(req: ElaborateEntityReq):
+    if req.kind not in ENTITY_KINDS:
+        raise HTTPException(400, "Unsupported entity kind")
+    selected_model = req.model if (req.model and req.model != "smart") else "creative"
+    all_skills = {s["id"]: s for s in discover_skills()}
+    skill_blocks = [
+        f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
+        for sid in req.skill_ids if sid in all_skills
+    ]
+    sys_parts = [
+        "You are InkForge, a master British fiction architect helping elaborate a story bible entry.",
+        f"Entity Type: {req.kind}. Keep tone aligned with the series (West Midlands suburban noir, dark comedy, adult intrigue).",
+        "Return rich, well-structured Markdown notes ready to save directly into the entry body.",
+    ]
+    if skill_blocks:
+        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
+    sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id))
+
+    user_msg = (
+        f"Entry Metadata:\n{json.dumps(req.meta, indent=2)}\n\n"
+        f"Current Notes:\n{req.body}\n\n"
+        f"Elaboration Goal:\n{req.instruction}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": "\n\n".join(sys_parts)},
+                        {"role": "user", "content": user_msg},
+                    ],
+                    "temperature": 0.8,
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            return {"model_used": data.get("model", selected_model), "output": data["choices"][0]["message"]["content"]}
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM elaborate failed ({selected_model}): {e}")
 
 
 async def _embed_query(text: str) -> Optional[List[float]]:

@@ -2,95 +2,413 @@ let currentSeriesId = "suburban-secrets";
 let currentBookId = "book-1-bedside-manners";
 let currentFilePath = null;
 let currentMeta = {};
-let currentKbPath = null;
 let currentMediaPath = "";
 let lastAIOutput = "";
+
 let allSkills = [];
+let selectedSkillIds = new Set([
+  "uk-midlands-realism/SKILL.md",
+  "crime-vice-research/SKILL.md",
+  "intimacy-erotica-craft/SKILL.md",
+]);
+
+const entityStore = {
+  characters: [],
+  locations: [],
+  relationships: [],
+  plotlines: [],
+};
+const activeEntityId = {
+  characters: null,
+  locations: null,
+  relationships: null,
+  plotlines: null,
+};
 
 function toast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.style.display = "block";
-  setTimeout(() => { el.style.display = "none"; }, 3200);
+  setTimeout(() => { el.style.display = "none"; }, 3000);
 }
 
-document.querySelectorAll(".nav-tabs button").forEach(btn => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".nav-tabs button").forEach(b => b.classList.remove("active"));
-    document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-    if (btn.dataset.tab === "media") { browseMedia(currentMediaPath); loadMediaItems(); }
-    if (btn.dataset.tab === "publish") { loadGitStatus(); }
-  });
-});
-
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  const res = await fetch(url, { headers: { "Content-Type": "application/json" }, ...opts });
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || "API error");
   return data;
 }
 
+// Left Navigation Rail
+document.querySelectorAll(".rail-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".rail-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+    btn.classList.add("active");
+    const v = btn.dataset.view;
+    document.getElementById("view-" + v).classList.add("active");
+    if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
+    if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); }
+    if (v === "authoring") loadSeries();
+    if (v === "publish") loadGitStatus();
+  });
+});
+
 async function init() {
   try {
     const me = await api("/api/me");
-    document.getElementById("userBadge").textContent = me.username;
     if (me.public_url) document.getElementById("publicLink").href = me.public_url;
   } catch {}
 
   try {
     const llm = await api("/api/llm/models");
     document.getElementById("llmDot").classList.toggle("ok", llm.online);
+    document.getElementById("llmLabel").textContent = llm.online ? "LiteLLM Online" : "LiteLLM Offline";
     const sel = document.getElementById("aiModel");
-    sel.innerHTML = `<option value="smart">Smart Route (by Heat)</option>` +
+    sel.innerHTML = `<option value="smart">Smart Route</option>` +
       llm.models.map(m => `<option value="${m}">${m}</option>`).join("");
   } catch {}
 
-  await loadSeries();
   await loadSkills();
+  await loadEntities("characters");
+  await loadEntities("locations");
+}
+
+// ---------------------------------------------------------------------------
+// Structured Story World Entities (Characters, Nested Locations, Relationships, Plotlines)
+// ---------------------------------------------------------------------------
+async function loadEntities(kind) {
+  const data = await api(`/api/entities/${kind}?series_id=${encodeURIComponent(currentSeriesId)}`);
+  entityStore[kind] = data.items || [];
+  renderEntityList(kind);
+  if (!activeEntityId[kind] && entityStore[kind].length) {
+    selectEntity(kind, entityStore[kind][0].id);
+  } else if (activeEntityId[kind]) {
+    const found = entityStore[kind].find(i => i.id === activeEntityId[kind]);
+    if (found) renderEntityDetail(kind, found);
+    else if (entityStore[kind].length) selectEntity(kind, entityStore[kind][0].id);
+    else renderEntityDetail(kind, null);
+  } else {
+    renderEntityDetail(kind, null);
+  }
+}
+
+function renderEntityList(kind) {
+  const wrap = document.getElementById("list-" + kind);
+  const items = entityStore[kind];
+  if (!items.length) {
+    wrap.innerHTML = `<div style="padding:14px;color:var(--muted);font-size:0.84rem;">No entries yet. Click + Add.</div>`;
+    return;
+  }
+
+  if (kind === "locations") {
+    // Render nested tree (locations inside locations!)
+    const byParent = {};
+    for (const it of items) {
+      const p = it.meta.parent_id || "";
+      (byParent[p] = byParent[p] || []).push(it);
+    }
+    const html = [];
+    function walk(parentId, depth) {
+      for (const it of (byParent[parentId] || [])) {
+        const active = it.id === activeEntityId.locations ? "active" : "";
+        const indent = depth * 18;
+        const prefix = depth > 0 ? "↳ " : "";
+        html.push(`<div class="item-card ${active}" style="margin-left:${indent}px;" onclick="selectEntity('locations','${it.id}')">
+          <div class="item-title">${prefix}${esc(it.meta.name || it.id)}</div>
+          <div class="item-sub">${esc(it.meta.location_type || "Place")}</div>
+        </div>`);
+        walk(it.id, depth + 1);
+      }
+    }
+    walk("", 0);
+    // Catch any orphaned items whose parent was deleted
+    const renderedIds = new Set(html.join("").match(/selectEntity\('locations','([^']+)'\)/g)?.map(m => m.split("'")[3]) || []);
+    for (const it of items) {
+      if (!renderedIds.has(it.id)) {
+        html.push(`<div class="item-card ${it.id === activeEntityId.locations ? 'active' : ''}" onclick="selectEntity('locations','${it.id}')">
+          <div class="item-title">${esc(it.meta.name || it.id)}</div>
+          <div class="item-sub">${esc(it.meta.location_type || "Place")}</div>
+        </div>`);
+      }
+    }
+    wrap.innerHTML = html.join("");
+    return;
+  }
+
+  wrap.innerHTML = items.map(it => {
+    const active = it.id === activeEntityId[kind] ? "active" : "";
+    let title = it.meta.name || it.meta.title || it.id;
+    let sub = it.meta.role || it.meta.scope || "";
+    if (kind === "relationships") {
+      title = `${it.meta.character_a || "?"} ↔ ${it.meta.character_b || "?"}`;
+      sub = it.meta.public_bond || "";
+    }
+    return `<div class="item-card ${active}" onclick="selectEntity('${kind}','${it.id}')">
+      <div class="item-title">${esc(title)}</div>
+      <div class="item-sub">${esc(sub)}</div>
+    </div>`;
+  }).join("");
+}
+
+function selectEntity(kind, id) {
+  activeEntityId[kind] = id;
+  renderEntityList(kind);
+  const item = entityStore[kind].find(i => i.id === id) || null;
+  renderEntityDetail(kind, item);
+}
+
+function newEntity(kind, defaultParentId = "") {
+  activeEntityId[kind] = null;
+  renderEntityList(kind);
+  const blank = { id: "", meta: {}, body: "" };
+  if (kind === "locations") blank.meta.parent_id = defaultParentId;
+  if (kind === "plotlines") blank.meta.status = "active";
+  renderEntityDetail(kind, blank, true);
+}
+
+function renderEntityDetail(kind, item, isNew = false) {
+  const container = document.getElementById("detail-" + kind);
+  if (!item) {
+    container.innerHTML = `<div style="color:var(--muted);padding:40px 0;">Select an item on the left or click <strong>+ Add</strong>.</div>`;
+    return;
+  }
+  const m = item.meta || {};
+  let fieldsHtml = "";
+  let heading = isNew ? `New ${kind.slice(0, -1)}` : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`);
+
+  if (kind === "characters") {
+    fieldsHtml = `
+      <div class="field"><label>Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
+      <div class="field"><label>Age</label><input id="f_age" value="${escAttr(m.age)}" /></div>
+      <div class="field full"><label>Role</label><input id="f_role" value="${escAttr(m.role)}" /></div>
+      <div class="field full"><label>Public Face</label><input id="f_public_face" value="${escAttr(m.public_face)}" /></div>
+      <div class="field full"><label>Secret Life / Desires</label><input id="f_secret_life" value="${escAttr(m.secret_life)}" /></div>
+      <div class="field"><label>Voice & Mannerisms</label><input id="f_voice" value="${escAttr(m.voice)}" /></div>
+      <div class="field"><label>Character Arc</label><input id="f_arc" value="${escAttr(m.arc)}" /></div>
+    `;
+  } else if (kind === "locations") {
+    const parentOpts = `<option value="">(Top-Level Location)</option>` +
+      entityStore.locations
+        .filter(l => l.id !== item.id)
+        .map(l => `<option value="${l.id}" ${m.parent_id === l.id ? "selected" : ""}>${esc(l.meta.name || l.id)}</option>`)
+        .join("");
+    fieldsHtml = `
+      <div class="field"><label>Location Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
+      <div class="field"><label>Inside Location (Parent)</label><select id="f_parent_id">${parentOpts}</select></div>
+      <div class="field"><label>Type (Suburb, Street, Building, Room...)</label><input id="f_location_type" value="${escAttr(m.location_type)}" /></div>
+      <div class="field"><label>Atmosphere & Sensory Feel</label><input id="f_atmosphere" value="${escAttr(m.atmosphere)}" /></div>
+      <div class="field full"><label>Secrets / Leverage Hidden Here</label><input id="f_secrets_here" value="${escAttr(m.secrets_here)}" /></div>
+    `;
+  } else if (kind === "relationships") {
+    fieldsHtml = `
+      <div class="field"><label>Character A</label><input id="f_character_a" value="${escAttr(m.character_a)}" /></div>
+      <div class="field"><label>Character B</label><input id="f_character_b" value="${escAttr(m.character_b)}" /></div>
+      <div class="field full"><label>Public Bond</label><input id="f_public_bond" value="${escAttr(m.public_bond)}" /></div>
+      <div class="field full"><label>Secret Dynamic / Tension</label><input id="f_secret_dynamic" value="${escAttr(m.secret_dynamic)}" /></div>
+      <div class="field full"><label>Power Balance & Leverage Shift</label><input id="f_power_balance" value="${escAttr(m.power_balance)}" /></div>
+    `;
+  } else if (kind === "plotlines") {
+    fieldsHtml = `
+      <div class="field full"><label>Plotline / Thread Title</label><input id="f_title" value="${escAttr(m.title)}" /></div>
+      <div class="field"><label>Scope (Series / Book 1 / Subplot)</label><input id="f_scope" value="${escAttr(m.scope)}" /></div>
+      <div class="field"><label>Status</label>
+        <select id="f_status">
+          <option value="active" ${m.status === "active" ? "selected" : ""}>Active</option>
+          <option value="planned" ${m.status === "planned" ? "selected" : ""}>Planned</option>
+          <option value="resolved" ${m.status === "resolved" ? "selected" : ""}>Resolved</option>
+        </select>
+      </div>
+      <div class="field full"><label>Characters Involved</label><input id="f_characters" value="${escAttr(m.characters)}" /></div>
+      <div class="field"><label>First Appears</label><input id="f_first_appears" value="${escAttr(m.first_appears)}" /></div>
+      <div class="field"><label>Payoff / Climax</label><input id="f_payoff" value="${escAttr(m.payoff)}" /></div>
+    `;
+  }
+
+  const addChildBtn = (kind === "locations" && item.id)
+    ? `<button class="btn sm" onclick="newEntity('locations', '${item.id}')">+ Add Inside Here</button>`
+    : "";
+
+  container.innerHTML = `
+    <div class="detail-top">
+      <h2>${esc(heading)}</h2>
+      <div style="display:flex;gap:8px;">
+        ${addChildBtn}
+        ${item.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${item.id}')">Delete</button>` : ""}
+        <button class="btn primary" onclick="saveEntity('${kind}', '${item.id || ""}')">Save</button>
+      </div>
+    </div>
+
+    <div class="form-grid">${fieldsHtml}</div>
+
+    <div class="field full">
+      <label>Detailed Notes, Backstory & Elaboration</label>
+      <textarea id="f_body" rows="10">${esc(item.body || "")}</textarea>
+    </div>
+
+    <div class="ai-bar">
+      <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ Elaborate with AI (uses your active skills & full Story World)</div>
+      <div class="ai-bar-row">
+        <input id="elab_prompt_${kind}" style="flex:1;" value="Deepen this with authentic British details, hidden contradictions, sensory specifics, and dramatic hooks for Books 1-3." />
+        <button id="elab_btn_${kind}" class="btn primary" onclick="elaborateEntity('${kind}')">Elaborate</button>
+      </div>
+    </div>
+  `;
+}
+
+function collectEntityMeta(kind) {
+  const fieldsByKind = {
+    characters: ["name", "age", "role", "public_face", "secret_life", "voice", "arc"],
+    locations: ["name", "parent_id", "location_type", "atmosphere", "secrets_here"],
+    relationships: ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"],
+    plotlines: ["title", "scope", "status", "characters", "first_appears", "payoff"],
+  };
+  const meta = {};
+  for (const f of fieldsByKind[kind]) {
+    const el = document.getElementById("f_" + f);
+    if (el) meta[f] = el.value.trim();
+  }
+  return meta;
+}
+
+async function saveEntity(kind, existingId) {
+  const meta = collectEntityMeta(kind);
+  const body = document.getElementById("f_body").value;
+  const res = await api(`/api/entities/${kind}`, {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, id: existingId || null, meta, body }),
+  });
+  activeEntityId[kind] = res.id;
+  toast("Saved " + res.id);
+  await loadEntities(kind);
+}
+
+async function deleteEntity(kind, id) {
+  if (!confirm("Delete this entry?")) return;
+  await api(`/api/entities/${kind}/${encodeURIComponent(id)}?series_id=${encodeURIComponent(currentSeriesId)}`, { method: "DELETE" });
+  activeEntityId[kind] = null;
+  toast("Deleted");
+  await loadEntities(kind);
+}
+
+async function elaborateEntity(kind) {
+  const btn = document.getElementById("elab_btn_" + kind);
+  btn.disabled = true; btn.textContent = "Thinking...";
+  try {
+    const meta = collectEntityMeta(kind);
+    const body = document.getElementById("f_body").value;
+    const instruction = document.getElementById("elab_prompt_" + kind).value;
+    const res = await api("/api/ai/elaborate", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        kind,
+        meta,
+        body,
+        instruction,
+        skill_ids: Array.from(selectedSkillIds),
+      }),
+    });
+    const ta = document.getElementById("f_body");
+    ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
+    toast("AI elaboration added — click Save to keep it");
+  } catch (e) {
+    toast("AI error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "Elaborate";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// AI Skills Modal
+// ---------------------------------------------------------------------------
+async function loadSkills() {
+  const data = await api("/api/skills");
+  allSkills = data.skills || [];
+  document.getElementById("skillCountBadge").textContent = allSkills.length;
+  document.getElementById("selectedSkillCount").textContent = selectedSkillIds.size;
+}
+
+function openSkillsModal() {
+  document.getElementById("skillsModal").classList.add("open");
+  renderSkillsModal();
+}
+function closeSkillsModal() {
+  document.getElementById("skillsModal").classList.remove("open");
+  document.getElementById("selectedSkillCount").textContent = selectedSkillIds.size;
+}
+function toggleCustomSkillForm() {
+  const f = document.getElementById("customSkillForm");
+  f.style.display = f.style.display === "none" ? "flex" : "none";
+}
+
+function renderSkillsModal() {
+  const q = (document.getElementById("skillSearch").value || "").toLowerCase().trim();
+  const filtered = allSkills.filter(s =>
+    !q || s.name.toLowerCase().includes(q) || (s.description || "").toLowerCase().includes(q) || s.source.toLowerCase().includes(q)
+  );
+  const wrap = document.getElementById("skillsModalList");
+  wrap.innerHTML = filtered.map(s => `
+    <label style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+      <input type="checkbox" ${selectedSkillIds.has(s.id) ? "checked" : ""} onchange="toggleSkill('${s.id.replace(/'/g, "\\'")}', this.checked)" />
+      <div style="flex:1;">
+        <div style="font-size:0.86rem;font-weight:600;">${esc(s.name)} <span class="pill">${esc(s.source)}</span></div>
+        <div style="font-size:0.77rem;color:var(--muted);margin-top:2px;">${esc(s.description || "")}</div>
+      </div>
+    </label>
+  `).join("");
+}
+
+function toggleSkill(id, checked) {
+  if (checked) selectedSkillIds.add(id);
+  else selectedSkillIds.delete(id);
+  document.getElementById("selectedSkillCount").textContent = selectedSkillIds.size;
+}
+
+async function saveCustomSkill() {
+  const name = document.getElementById("skillName").value.trim();
+  const description = document.getElementById("skillDesc").value.trim();
+  const body = document.getElementById("skillBody").value;
+  if (!name) return toast("Enter a skill slug");
+  const res = await api("/api/skills/custom", { method: "POST", body: JSON.stringify({ name, description, body }) });
+  selectedSkillIds.add(res.id);
+  await loadSkills();
+  renderSkillsModal();
+  toggleCustomSkillForm();
+  toast("Saved custom skill: " + name);
+}
+
+// ---------------------------------------------------------------------------
+// AI Authoring (Manuscript)
+// ---------------------------------------------------------------------------
+function toggleAIDrawer() {
+  document.getElementById("aiDrawer").classList.toggle("hidden");
 }
 
 async function loadSeries() {
   const data = await api("/api/series");
   const tree = document.getElementById("bookTree");
-  const kbTree = document.getElementById("kbTree");
   tree.innerHTML = "";
-  kbTree.innerHTML = "";
-
   for (const s of data.series) {
     currentSeriesId = s.series_id;
-    const sh = document.createElement("div");
-    sh.innerHTML = `<div style="font-weight:700;margin-bottom:6px;color:#f59e0b;">${s.title}</div>`;
-    tree.appendChild(sh);
-
-    // Series Bible in KB tab
-    addKbItem(kbTree, `${s.series_id}/series-bible.md`, "series-bible.md");
-    for (const kbf of s.kb_files) {
-      addKbItem(kbTree, `${s.series_id}/kb/${kbf}`, kbf);
-    }
-
+    document.getElementById("seriesNameLabel").textContent = s.title;
     for (const b of s.books) {
-      const bh = document.createElement("div");
-      bh.style.marginTop = "10px";
-      bh.innerHTML = `<div class="tree-item" onclick="openFile('${s.series_id}/${b.book_id}/outline.md', '${b.book_id}')">
-        <span><strong>Bk ${b.book_number}:</strong> ${b.title}</span>
-        <span class="pill ${b.published ? 'pub' : ''}">${b.published ? 'PUB' : b.total_words + 'w'}</span>
-      </div>`;
-      tree.appendChild(bh);
+      const bEl = document.createElement("div");
+      bEl.className = "item-card";
+      bEl.innerHTML = `<div class="item-title">Book ${b.book_number}: ${esc(b.title)}</div>
+        <div class="item-sub">${b.total_words.toLocaleString()} words · ${b.published ? "Public" : "Draft"}</div>`;
+      bEl.onclick = () => openFile(`${s.series_id}/${b.book_id}/outline.md`, b.book_id);
+      tree.appendChild(bEl);
 
       for (const ch of b.chapters) {
         const chPath = `${s.series_id}/${b.book_id}/chapters/${ch.file}`;
-        const row = document.createElement("div");
-        row.className = "tree-item" + (chPath === currentFilePath ? " active" : "");
-        row.style.paddingLeft = "18px";
-        row.innerHTML = `<span>Ch ${ch.chapter_number}: ${ch.title}</span>
-          <span class="pill ${ch.published ? 'pub' : ''}">${ch.published ? 'PUB' : ch.word_count + 'w'}</span>`;
-        row.onclick = () => openFile(chPath, b.book_id);
-        tree.appendChild(row);
+        const cEl = document.createElement("div");
+        cEl.className = "item-card" + (chPath === currentFilePath ? " active" : "");
+        cEl.style.marginLeft = "14px";
+        cEl.innerHTML = `<div class="item-title">Ch ${ch.chapter_number}: ${esc(ch.title)}</div>
+          <div class="item-sub">${ch.word_count}w · ${ch.published ? "Public" : "Draft"}</div>`;
+        cEl.onclick = () => openFile(chPath, b.book_id);
+        tree.appendChild(cEl);
       }
     }
   }
@@ -99,20 +417,12 @@ async function loadSeries() {
   }
 }
 
-function addKbItem(container, fullPath, label) {
-  const d = document.createElement("div");
-  d.className = "tree-item" + (fullPath === currentKbPath ? " active" : "");
-  d.textContent = label;
-  d.onclick = () => openKbFile(fullPath);
-  container.appendChild(d);
-}
-
 async function openFile(path, bookId) {
   currentFilePath = path;
   if (bookId) currentBookId = bookId;
   const data = await api("/api/files?path=" + encodeURIComponent(path));
   currentMeta = data.meta || {};
-  document.getElementById("activeFileLabel").textContent = path;
+  document.getElementById("activeFileLabel").textContent = path.split("/").slice(-2).join(" / ");
   document.getElementById("editorBody").value = data.body || "";
   document.getElementById("metaPov").value = currentMeta.pov || "";
   document.getElementById("metaHeat").value = String(currentMeta.heat_level ?? 1);
@@ -123,10 +433,8 @@ async function openFile(path, bookId) {
 
 function renderLint(lint) {
   if (!lint) return;
-  document.getElementById("lintSummary").textContent =
-    `Words: ${lint.word_count} | Slop/UK-Voice Score: ${lint.quality_score}/100 (${lint.finding_count} notes)`;
-  document.getElementById("lintDetails").textContent =
-    lint.findings.slice(0, 3).map(f => `${f.match} (${f.note})`).join(" · ");
+  document.getElementById("lintSummary").textContent = `Words: ${lint.word_count} · Voice/Slop Score: ${lint.quality_score}/100`;
+  document.getElementById("lintDetails").textContent = lint.findings.slice(0, 2).map(f => `${f.match} (${f.note})`).join(" · ");
 }
 
 async function saveCurrentFile() {
@@ -134,13 +442,12 @@ async function saveCurrentFile() {
   currentMeta.pov = document.getElementById("metaPov").value;
   currentMeta.heat_level = parseInt(document.getElementById("metaHeat").value, 10);
   currentMeta.published = document.getElementById("metaPublished").checked;
-  const body = document.getElementById("editorBody").value;
   const res = await api("/api/files", {
     method: "POST",
-    body: JSON.stringify({ path: currentFilePath, meta: currentMeta, body }),
+    body: JSON.stringify({ path: currentFilePath, meta: currentMeta, body: document.getElementById("editorBody").value }),
   });
   renderLint(res.lint);
-  toast("Saved " + currentFilePath);
+  toast("Saved");
   loadSeries();
 }
 
@@ -153,74 +460,13 @@ async function promptNewChapter() {
     method: "POST",
     body: JSON.stringify({ series_id: currentSeriesId, book_id: currentBookId, chapter_number: num, title }),
   });
-  toast("Created " + res.path);
   await loadSeries();
   openFile(res.path, currentBookId);
 }
 
-async function openKbFile(path) {
-  currentKbPath = path;
-  const data = await api("/api/files?path=" + encodeURIComponent(path));
-  document.getElementById("kbFileLabel").textContent = path;
-  document.getElementById("kbBody").value = data.raw || "";
-}
-
-async function saveKbFile() {
-  if (!currentKbPath) return;
-  await api("/api/files", {
-    method: "POST",
-    body: JSON.stringify({ path: currentKbPath, raw: document.getElementById("kbBody").value }),
-  });
-  toast("Saved KB file");
-}
-
-async function loadSkills() {
-  const data = await api("/api/skills");
-  allSkills = data.skills || [];
-  const picker = document.getElementById("aiSkillPicker");
-  const defaultChecked = new Set(["uk-midlands-realism/SKILL.md", "crime-vice-research/SKILL.md", "intimacy-erotica-craft/SKILL.md"]);
-  picker.innerHTML = allSkills.map(s => `
-    <label class="skill-chk">
-      <input type="checkbox" value="${s.id}" ${defaultChecked.has(s.id) ? "checked" : ""} />
-      <span><strong>${s.name}</strong> <span style="color:var(--muted);">(${s.source})</span></span>
-    </label>
-  `).join("");
-
-  const wrap = document.getElementById("skillsTableWrap");
-  wrap.innerHTML = `<table>
-    <thead><tr><th>Skill</th><th>Source</th><th>Description</th></tr></thead>
-    <tbody>${allSkills.map(s => `
-      <tr style="cursor:pointer;" onclick="loadSkillIntoEditor('${s.id.replace(/'/g, "\\'")}')">
-        <td><strong>${s.name}</strong></td>
-        <td><span class="pill">${s.source}</span></td>
-        <td style="color:var(--muted);">${s.description || ""}</td>
-      </tr>`).join("")}
-    </tbody>
-  </table>`;
-}
-
-function loadSkillIntoEditor(id) {
-  const s = allSkills.find(x => x.id === id);
-  if (!s) return;
-  document.getElementById("skillName").value = s.name;
-  document.getElementById("skillDesc").value = s.description;
-  document.getElementById("skillBody").value = s.body;
-}
-
-async function saveCustomSkill() {
-  const name = document.getElementById("skillName").value.trim();
-  const description = document.getElementById("skillDesc").value.trim();
-  const body = document.getElementById("skillBody").value;
-  if (!name) return toast("Enter a skill slug name");
-  await api("/api/skills/custom", { method: "POST", body: JSON.stringify({ name, description, body }) });
-  toast("Saved custom skill: " + name);
-  loadSkills();
-}
-
 async function runAI() {
   const btn = document.getElementById("runAiBtn");
-  btn.disabled = true; btn.textContent = "Generating...";
-  const skillIds = Array.from(document.querySelectorAll("#aiSkillPicker input:checked")).map(i => i.value);
+  btn.disabled = true; btn.textContent = "Writing...";
   try {
     const res = await api("/api/ai/run", {
       method: "POST",
@@ -231,18 +477,18 @@ async function runAI() {
         heat_level: parseInt(document.getElementById("metaHeat").value, 10),
         instruction: document.getElementById("aiInstruction").value,
         current_text: document.getElementById("editorBody").value,
-        skill_ids: skillIds,
+        skill_ids: Array.from(selectedSkillIds),
         include_kb: document.getElementById("aiIncludeKb").checked,
         include_research: document.getElementById("aiIncludeResearch").checked,
       }),
     });
     lastAIOutput = res.output;
     document.getElementById("aiOutput").textContent = res.output;
-    document.getElementById("aiMeta").textContent = `${res.model_used} · score ${res.lint.quality_score}/100`;
+    document.getElementById("aiMeta").textContent = `${res.model_used} · ${res.lint.quality_score}/100`;
   } catch (e) {
     document.getElementById("aiOutput").textContent = "Error: " + e.message;
   } finally {
-    btn.disabled = false; btn.textContent = "Run AI";
+    btn.disabled = false; btn.textContent = "Generate";
   }
 }
 
@@ -250,48 +496,46 @@ function appendAIOutput() {
   if (!lastAIOutput) return;
   const ed = document.getElementById("editorBody");
   ed.value = (ed.value.trimEnd() + "\n\n" + lastAIOutput).trimStart();
-  toast("Appended AI output to draft");
+  toast("Inserted into chapter");
 }
 
+// ---------------------------------------------------------------------------
+// External Research (/srv/media)
+// ---------------------------------------------------------------------------
 async function browseMedia(path = "") {
   currentMediaPath = path;
   document.getElementById("mediaPath").value = "/srv/media/" + path;
   const q = document.getElementById("mediaFilter").value || "";
   const data = await api(`/api/media/browse?path=${encodeURIComponent(path)}&q=${encodeURIComponent(q)}`);
-  const list = document.getElementById("mediaList");
-  list.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th><th>Action</th></tr></thead><tbody>` +
+  document.getElementById("mediaList").innerHTML = `<table><thead><tr><th>Name</th><th>Type</th><th></th></tr></thead><tbody>` +
     data.entries.map(e => `<tr>
-      <td>${e.is_dir ? `<a href="#" style="color:#f59e0b;text-decoration:none;" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}');return false;">📁 ${e.name}</a>` : e.name}</td>
+      <td>${e.is_dir ? `<a href="#" style="color:var(--accent);text-decoration:none;" onclick="browseMedia('${e.path.replace(/'/g, "\\'")}');return false;">📁 ${esc(e.name)}</a>` : esc(e.name)}</td>
       <td><span class="pill">${e.media_type}${e.size_mb ? ` · ${e.size_mb}MB` : ""}</span></td>
-      <td>${e.is_dir ? "" : `<button class="btn" style="padding:2px 8px;" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">Ingest</button>`}</td>
+      <td>${e.is_dir ? "" : `<button class="btn sm" onclick="ingestMedia('${e.path.replace(/'/g, "\\'")}')">Ingest</button>`}</td>
     </tr>`).join("") + `</tbody></table>`;
 }
 
 function mediaUp() {
   if (!currentMediaPath) return;
-  const parts = currentMediaPath.split("/");
-  parts.pop();
+  const parts = currentMediaPath.split("/"); parts.pop();
   browseMedia(parts.join("/"));
 }
 
 async function ingestMedia(sourcePath) {
-  await api("/api/media/ingest", {
-    method: "POST",
-    body: JSON.stringify({ source_path: sourcePath, series_id: currentSeriesId }),
-  });
-  toast("Queued for extraction/transcription");
+  await api("/api/media/ingest", { method: "POST", body: JSON.stringify({ source_path: sourcePath, series_id: currentSeriesId }) });
+  toast("Queued for extraction / Whisper transcription");
   loadMediaItems();
 }
 
 async function loadMediaItems() {
   const data = await api("/api/media/items?series_id=" + encodeURIComponent(currentSeriesId));
   const el = document.getElementById("mediaQueue");
-  if (!data.items.length) { el.innerHTML = `<div style="color:var(--muted);font-size:0.83rem;">No media ingested yet. Browse /srv/media on the left and click Ingest.</div>`; return; }
+  if (!data.items.length) { el.innerHTML = `<div style="color:var(--muted);font-size:0.84rem;">No research files queued yet.</div>`; return; }
   el.innerHTML = `<table><thead><tr><th>Title</th><th>Type</th><th>Status</th><th>Chunks</th></tr></thead><tbody>` +
     data.items.map(i => `<tr>
-      <td title="${i.source_path}">${i.title}</td>
+      <td>${esc(i.title)}</td>
       <td><span class="pill">${i.media_type}</span></td>
-      <td><span class="pill ${i.status === 'ready' ? 'pub' : ''}">${i.status}</span></td>
+      <td><span class="pill ${i.status === "ready" ? "pub" : ""}">${i.status}</span></td>
       <td>${i.chunk_count || 0}</td>
     </tr>`).join("") + `</tbody></table>`;
 }
@@ -301,20 +545,23 @@ async function searchResearch() {
   if (!q) return;
   const data = await api(`/api/research/search?q=${encodeURIComponent(q)}&series_id=${encodeURIComponent(currentSeriesId)}`);
   const box = document.getElementById("ragResults");
-  if (!data.hits.length) { box.textContent = "No matching research chunks found yet."; return; }
-  box.textContent = data.hits.map(h => `[${h.title} (${h.media_type}) · score ${h.score.toFixed(2)}]\n${h.content}\n`).join("\n---\n");
+  if (!data.hits.length) { box.textContent = "No matching excerpts found yet."; return; }
+  box.textContent = data.hits.map(h => `[${h.title} (${h.media_type}) · ${h.score.toFixed(2)}]\n${h.content}\n`).join("\n---\n");
 }
 
+// ---------------------------------------------------------------------------
+// Publish & Private GitHub
+// ---------------------------------------------------------------------------
 async function rebuildPublic() {
   const res = await api("/api/publish/rebuild", { method: "POST" });
   document.getElementById("publishSummary").textContent = JSON.stringify(res.catalog, null, 2);
-  toast("Public reader & EPUBs rebuilt!");
+  toast("Public reader & EPUBs updated!");
 }
 
 async function loadGitStatus() {
   const res = await api("/api/git/status");
   document.getElementById("gitStatusBox").textContent =
-    `Repo: ${res.repo}\n\n=== Modified ===\n${res.status || "(clean)"}\n\n=== Recent Commits ===\n${res.log || ""}`;
+    `Repo: ${res.repo}\n\n=== Changes ===\n${res.status || "(clean)"}\n\n=== Recent Commits ===\n${res.log || ""}`;
 }
 
 async function gitSync() {
@@ -323,5 +570,8 @@ async function gitSync() {
   toast(res.pushed ? "Committed & pushed to private GitHub!" : "Committed locally");
   loadGitStatus();
 }
+
+function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 
 init();
