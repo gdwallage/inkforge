@@ -766,6 +766,216 @@ async def run_ai(req: AIGenerateReq):
         raise HTTPException(502, f"LiteLLM request failed ({selected_model}): {e}")
 
 
+class SeedSeriesReq(BaseModel):
+    series_id: str
+    premise: str
+    num_books: int = 3
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+
+
+@app.post("/api/ai/seed-series")
+async def ai_seed_series(req: SeedSeriesReq):
+    """High-level Series Seeder: uses LiteLLM to generate & seed Series Bible, Books (Act I-III), Characters, Nested Locations, Relationships & Plotlines."""
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+    selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+
+    sys_prompt = (
+        "You are InkForge's master series architect. From the author's high-level premise, design a complete, cohesive multi-book series structure. "
+        "Return ONLY a single valid JSON object (no markdown fences, no commentary) with this exact schema:\n"
+        "{\n"
+        '  "series_bible": "Rich markdown overview: logline, series arc, themes, tone",\n'
+        '  "books": [{"book_number": 1, "title": "...", "blurb": "...", "outline": "# Book 1... Act I / Act II / Act III markdown"}],\n'
+        '  "characters": [{"name": "...", "age": "...", "role": "...", "public_face": "...", "secret_life": "...", "voice": "...", "arc": "...", "backstory": "..."}],\n'
+        '  "locations": [{"id": "slug", "name": "...", "parent_id": "" or "parent-slug", "location_type": "Suburb/Building/Room", "atmosphere": "...", "secrets_here": "...", "notes": "..."}],\n'
+        '  "relationships": [{"character_a": "...", "character_b": "...", "public_bond": "...", "secret_dynamic": "...", "power_balance": "...", "history": "..."}],\n'
+        '  "plotlines": [{"title": "...", "scope": "Series / Book 1", "status": "active", "book_numbers": [1,2], "characters": "...", "locations": "...", "first_appears": "...", "payoff": "...", "notes": "..."}]\n'
+        "}\n"
+        f"Generate exactly {req.num_books} books, 5-6 core characters, 5-6 nested locations (using parent_id), 3-4 key relationships, and 3-4 cross-cutting plotlines."
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": f"Series Premise & Author Notes:\n{req.premise}"},
+                    ],
+                    "temperature": 0.7,
+                },
+            )
+            resp.raise_for_status()
+            raw_out = resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM series seeding failed: {e}")
+
+    start, end = raw_out.find("{"), raw_out.rfind("}")
+    if start == -1 or end == -1:
+        raise HTTPException(502, f"Model did not return JSON: {raw_out[:300]}")
+    try:
+        plan = json.loads(raw_out[start : end + 1])
+    except Exception as e:
+        raise HTTPException(502, f"Could not parse seeded series JSON: {e}")
+
+    def slugify(s: str) -> str:
+        out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
+        while "--" in out:
+            out = out.replace("--", "-")
+        return out or "item"
+
+    counts = {"books": 0, "characters": 0, "locations": 0, "relationships": 0, "plotlines": 0}
+
+    # Update series-bible.md (preserving frontmatter)
+    bible_path = s_dir / "series-bible.md"
+    b_meta, _ = parse_frontmatter(bible_path.read_text(encoding="utf-8", errors="ignore")) if bible_path.exists() else ({"series_id": req.series_id, "title": req.series_id}, "")
+    if plan.get("series_bible"):
+        bible_path.write_text(dump_frontmatter(b_meta, str(plan["series_bible"])), encoding="utf-8")
+
+    # Seed books
+    book_id_by_num: Dict[int, str] = {}
+    for idx, b in enumerate(plan.get("books") or [], start=1):
+        bnum = int(b.get("book_number") or idx)
+        title = str(b.get("title") or f"Book {bnum}").strip()
+        bid = f"book-{bnum}-{slugify(title)[:45]}"
+        book_id_by_num[bnum] = bid
+        b_dir = s_dir / bid
+        (b_dir / "chapters").mkdir(parents=True, exist_ok=True)
+        out_f = b_dir / "outline.md"
+        if not out_f.exists():
+            meta = {
+                "book_id": bid,
+                "series_id": req.series_id,
+                "book_number": bnum,
+                "title": title,
+                "target_words": 85000,
+                "status": "draft" if bnum == 1 else "planned",
+                "published": False,
+                "adult_content": True,
+                "blurb": str(b.get("blurb") or ""),
+            }
+            out_f.write_text(dump_frontmatter(meta, str(b.get("outline") or f"# Book {bnum}: {title}\n")), encoding="utf-8")
+            counts["books"] += 1
+
+    # Seed characters
+    for c in plan.get("characters") or []:
+        cid = slugify(c.get("name") or "character")
+        f = s_dir / "kb/characters" / f"{cid}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            meta = {k: str(c.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
+            meta["id"] = cid
+            f.write_text(dump_frontmatter(meta, str(c.get("backstory") or "")), encoding="utf-8")
+            counts["characters"] += 1
+
+    # Seed nested locations
+    for l in plan.get("locations") or []:
+        lid = slugify(l.get("id") or l.get("name") or "location")
+        f = s_dir / "kb/locations" / f"{lid}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            meta = {
+                "id": lid,
+                "name": str(l.get("name") or lid),
+                "parent_id": slugify(l["parent_id"]) if l.get("parent_id") else "",
+                "location_type": str(l.get("location_type") or "Place"),
+                "atmosphere": str(l.get("atmosphere") or ""),
+                "secrets_here": str(l.get("secrets_here") or ""),
+            }
+            f.write_text(dump_frontmatter(meta, str(l.get("notes") or "")), encoding="utf-8")
+            counts["locations"] += 1
+
+    # Seed relationships
+    for r in plan.get("relationships") or []:
+        rid = slugify(f"{r.get('character_a','a')}-{r.get('character_b','b')}")
+        f = s_dir / "kb/relationships" / f"{rid}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            meta = {k: str(r.get(k) or "") for k in ["character_a", "character_b", "public_bond", "secret_dynamic", "power_balance"]}
+            meta["id"] = rid
+            f.write_text(dump_frontmatter(meta, str(r.get("history") or "")), encoding="utf-8")
+            counts["relationships"] += 1
+
+    # Seed cross-cutting plotlines
+    for p in plan.get("plotlines") or []:
+        pid = slugify(p.get("title") or "thread")
+        f = s_dir / "kb/plotlines" / f"{pid}.md"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        if not f.exists():
+            bnums = p.get("book_numbers") or []
+            b_ids = [book_id_by_num[int(n)] for n in bnums if int(n) in book_id_by_num]
+            meta = {
+                "id": pid,
+                "title": str(p.get("title") or pid),
+                "scope": str(p.get("scope") or "Series"),
+                "status": str(p.get("status") or "active"),
+                "books": ", ".join(b_ids),
+                "characters": str(p.get("characters") or ""),
+                "locations": str(p.get("locations") or ""),
+                "first_appears": str(p.get("first_appears") or ""),
+                "payoff": str(p.get("payoff") or ""),
+            }
+            f.write_text(dump_frontmatter(meta, str(p.get("notes") or "")), encoding="utf-8")
+            counts["plotlines"] += 1
+
+    return {"seeded": True, "counts": counts}
+
+
+class SeedBookOutlineReq(BaseModel):
+    series_id: str
+    book_id: str
+    direction: str = "Expand into a full high-level Act I, Act II, and Act III structural outline with major turning points, subplots, and climax."
+    model: Optional[str] = None
+    skill_ids: List[str] = []
+
+
+@app.post("/api/ai/seed-book-outline")
+async def ai_seed_book_outline(req: SeedBookOutlineReq):
+    outline_path = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}/outline.md")
+    if not outline_path.exists():
+        raise HTTPException(404, "Book outline not found")
+    o_meta, o_body = parse_frontmatter(outline_path.read_text(encoding="utf-8", errors="ignore"))
+    selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+
+    sys_prompt = (
+        "You are InkForge's master novel structural planner. Write a detailed, high-level Act I / Act II / Act III book outline "
+        "in crisp Markdown, weaving in the series characters, nested locations, relationships, and plotlines.\n\n"
+        + _load_series_context(req.series_id)
+    )
+    user_prompt = (
+        f"Book {o_meta.get('book_number', 1)}: {o_meta.get('title', req.book_id)}\n"
+        f"Blurb: {o_meta.get('blurb', '')}\n\n"
+        f"Current Outline:\n{o_body}\n\n"
+        f"Goal: {req.direction}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=240.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": selected_model,
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "temperature": 0.7,
+                },
+            )
+            resp.raise_for_status()
+            outline_md = resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        raise HTTPException(502, f"LiteLLM book outline failed: {e}")
+
+    outline_path.write_text(dump_frontmatter(o_meta, outline_md), encoding="utf-8")
+    return {"saved": True, "outline": outline_md}
+
+
 class PlanChaptersReq(BaseModel):
     series_id: str
     book_id: str

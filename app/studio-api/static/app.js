@@ -1237,7 +1237,26 @@ let lastEditorialOutput = "";
 async function loadIdeaDoc(docType) {
   currentIdeaDocType = docType;
   document.getElementById("idea-tab-bible")?.classList.toggle("active", docType === "bible");
+  document.getElementById("idea-tab-book")?.classList.toggle("active", docType === "book");
   document.getElementById("idea-tab-voice")?.classList.toggle("active", docType === "voice");
+
+  const isBook = docType === "book";
+  document.getElementById("ideaBookPickerRow").style.display = isBook ? "flex" : "none";
+  document.getElementById("ideaSeriesBar").style.display = isBook ? "none" : "flex";
+  document.getElementById("ideaBookBar").style.display = isBook ? "flex" : "none";
+
+  if (isBook) {
+    await refreshSeriesCatalog();
+    const s = getActiveSeriesObj();
+    const sel = document.getElementById("ideaBookSelect");
+    const books = s ? (s.books || []) : [];
+    sel.innerHTML = books.map(b =>
+      `<option value="${escAttr(b.book_id)}" ${b.book_id === currentBookId ? "selected" : ""}>Book ${b.book_number}: ${esc(b.title)}</option>`
+    ).join("") || `<option value="">No books yet — tap + New Book</option>`;
+    await loadSelectedBookOutline();
+    return;
+  }
+
   const rel = docType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
   try {
     const d = await api("/api/files?path=" + encodeURIComponent(rel));
@@ -1247,10 +1266,91 @@ async function loadIdeaDoc(docType) {
   }
 }
 
+async function loadSelectedBookOutline() {
+  const bid = document.getElementById("ideaBookSelect")?.value;
+  if (!bid) { document.getElementById("ideaEditor").value = ""; return; }
+  try {
+    const d = await api("/api/files?path=" + encodeURIComponent(`${currentSeriesId}/${bid}/outline.md`));
+    document.getElementById("ideaEditor").value = d.raw || "";
+  } catch {
+    document.getElementById("ideaEditor").value = "";
+  }
+}
+
 async function saveIdeaDoc() {
-  const rel = currentIdeaDocType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
+  let rel = "";
+  if (currentIdeaDocType === "book") {
+    const bid = document.getElementById("ideaBookSelect")?.value;
+    if (!bid) return toast("Select or create a book first");
+    rel = `${currentSeriesId}/${bid}/outline.md`;
+  } else {
+    rel = currentIdeaDocType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
+  }
   await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: document.getElementById("ideaEditor").value }) });
-  toast("Saved " + (currentIdeaDocType === "bible" ? "Series Bible" : "Voice Guide"));
+  toast("Saved!");
+}
+
+async function seedWholeSeries() {
+  const premise = document.getElementById("ideaEditor").value.trim();
+  if (!premise) return toast("Write a few sentences of your series premise first!");
+  const numBooks = parseInt(prompt("How many books should LiteLLM seed for this series?", "3") || "0", 10);
+  if (!numBooks || numBooks < 1) return;
+  const btn = document.getElementById("seedSeriesBtn");
+  btn.disabled = true; btn.textContent = "Seeding...";
+  toast("LiteLLM is seeding Books, Characters, Nested Locations, Relationships & Plotlines...");
+  try {
+    const res = await api("/api/ai/seed-series", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        premise,
+        num_books: numBooks,
+        model: document.getElementById("aiModel")?.value || "smart",
+        skill_ids: workflowStageSkills.stage_1_idea || Array.from(selectedSkillIds),
+      }),
+    });
+    const c = res.counts || {};
+    toast(`Seeded ${c.books} books, ${c.characters} characters, ${c.locations} locations, ${c.relationships} relationships, ${c.plotlines} plotlines!`);
+    await refreshSeriesCatalog();
+    await loadIdeaDoc("bible");
+  } catch (e) {
+    toast("Seed error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "🌱 Seed Full Series Structure";
+  }
+}
+
+async function seedBookOutline() {
+  const bid = document.getElementById("ideaBookSelect")?.value;
+  if (!bid) return toast("Select or create a book first");
+  const btn = document.getElementById("seedBookOutlineBtn");
+  btn.disabled = true; btn.textContent = "Planning...";
+  try {
+    await saveIdeaDoc();
+    const res = await api("/api/ai/seed-book-outline", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        book_id: bid,
+        direction: document.getElementById("bookPlanPrompt").value,
+        model: document.getElementById("aiModel")?.value || "smart",
+      }),
+    });
+    await loadSelectedBookOutline();
+    toast("High-level Act I / II / III Book Outline generated & saved!");
+  } catch (e) {
+    toast("Book outline error: " + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = "✨ Ghostwrite Outline";
+  }
+}
+
+async function seedChaptersFromBookPlan() {
+  const bid = document.getElementById("ideaBookSelect")?.value;
+  if (!bid) return toast("Select a book first");
+  currentBookId = bid;
+  await saveIdeaDoc();
+  await aiPlanBookChapters();
 }
 
 async function runIdeaAI() {
