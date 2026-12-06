@@ -2,13 +2,23 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0f1117" />
   <title>InkForge Studio</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <!-- MOBILE TOP BAR -->
+  <div class="mobile-topbar">
+    <button class="btn sm" onclick="toggleMobileRail()">☰ Menu</button>
+    <strong id="mobileSectionTitle">Characters</strong>
+    <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← List</button>
+  </div>
+  <div id="railBackdrop" class="rail-backdrop" onclick="toggleMobileRail(false)"></div>
+
   <!-- CLEAN LEFT NAVIGATION RAIL -->
-  <aside class="rail">
+  <aside id="navRail" class="rail">
     <div class="rail-brand">
       <h1>InkForge</h1>
       <small id="seriesNameLabel">Suburban Secrets</small>
@@ -96,9 +106,14 @@
       </div>
     </section>
 
-    <!-- 5. EXTERNAL RESEARCH (/srv/media) -->
-    <section id="view-research" class="view">
-      <div class="two-col">
+    <!-- 5. EXTERNAL RESEARCH (/srv/media + Substack Inspiration) -->
+    <section id="view-research" class="view" style="flex-direction:column;">
+      <div class="subtabs">
+        <button class="subtab-btn active" id="subtab-media-btn" onclick="switchResearchSubtab('media')">📚 /srv/media Library</button>
+        <button class="subtab-btn" id="subtab-substack-btn" onclick="switchResearchSubtab('substack')">📰 Substack Inspiration</button>
+      </div>
+
+      <div id="research-media-pane" class="two-col">
         <div class="card">
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <h3>Browse /srv/media (Books, Audiobooks, XXX/Video)</h3>
@@ -106,9 +121,9 @@
           <div style="display:flex;gap:8px;">
             <button class="btn sm" onclick="mediaUp()">⬆ Up</button>
             <input id="mediaPath" style="flex:1;" readonly />
-            <input id="mediaFilter" placeholder="Filter..." oninput="browseMedia(currentMediaPath)" style="width:140px;" />
+            <input id="mediaFilter" placeholder="Filter..." oninput="browseMedia(currentMediaPath)" style="width:120px;" />
           </div>
-          <div id="mediaList" style="flex:1;overflow-y:auto;max-height:68vh;"></div>
+          <div id="mediaList" style="flex:1;overflow-y:auto;max-height:60vh;"></div>
         </div>
 
         <div style="display:flex;flex-direction:column;gap:18px;">
@@ -117,16 +132,36 @@
               <h3>Transcription & Indexing Queue (ffmpeg + Whisper)</h3>
               <button class="btn sm" onclick="loadMediaItems()">Refresh</button>
             </div>
-            <div id="mediaQueue" style="max-height:28vh;overflow-y:auto;"></div>
+            <div id="mediaQueue" style="max-height:26vh;overflow-y:auto;"></div>
           </div>
 
           <div class="card" style="flex:1;">
             <h3>Search Indexed Research (pgvector RAG)</h3>
             <div style="display:flex;gap:8px;">
-              <input id="ragQuery" style="flex:1;" placeholder="Search indexed books, audiobooks & video transcripts..." />
+              <input id="ragQuery" style="flex:1;" placeholder="Search indexed books, transcripts & Substack posts..." />
               <button class="btn primary" onclick="searchResearch()">Search</button>
             </div>
-            <div id="ragResults" class="output-box" style="flex:1;max-height:34vh;">Enter a topic to search your ingested research.</div>
+            <div id="ragResults" class="output-box" style="flex:1;max-height:30vh;">Enter a topic to search your ingested research.</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="research-substack-pane" class="two-col" style="display:none;">
+        <div class="card">
+          <h3>Saved Substack Publications</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="substackUrlInput" style="flex:1;min-width:180px;" placeholder="Substack URL or handle (e.g. https://name.substack.com)" />
+            <button class="btn primary" onclick="addSubstackFeed()">Add & Read</button>
+          </div>
+          <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:6px;margin-top:4px;"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <h3 id="substackFeedTitle">Recent Posts</h3>
+          </div>
+          <div id="substackPostsList" style="display:flex;flex-direction:column;gap:10px;max-height:66vh;overflow-y:auto;">
+            <div style="color:var(--muted);font-size:0.86rem;">Add a Substack publication on the left to read posts and save inspiration directly into your AI Research RAG.</div>
           </div>
         </div>
       </div>
@@ -170,9 +205,12 @@
       </div>
 
       <aside id="aiDrawer" class="author-ai-drawer">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
           <strong style="font-size:0.95rem;">AI Co-Author</strong>
-          <button class="btn sm" onclick="openSkillsModal()">Skills (<span id="selectedSkillCount">3</span>)</button>
+          <div style="display:flex;gap:6px;">
+            <button class="btn sm" onclick="openSkillsModal()">Skills (<span id="selectedSkillCount">3</span>)</button>
+            <button class="btn sm ai-mobile-close" onclick="toggleAIDrawer()">✕ Close</button>
+          </div>
         </div>
 
         <div style="display:flex;gap:8px;">
@@ -207,34 +245,51 @@
       </aside>
     </section>
 
-    <!-- 7. PUBLISH & PRIVATE GITHUB -->
+    <!-- 7. PUBLISH, SUBSTACK & PRIVATE GITHUB -->
     <section id="view-publish" class="view">
       <div class="two-col">
         <div class="card">
-          <h3>Public Reader Site</h3>
+          <h3>Public Reader Site & RSS</h3>
           <p style="font-size:0.86rem;color:var(--muted);margin:0;">
-            Publish books and chapters marked <strong>Public</strong> to your isolated reader site
-            (<a href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);">books.wallage.org.uk</a>)
-            with 18+ age gate and EPUB downloads. Drafts, Story World, and /srv/media stay strictly private.
+            Publish books and chapters marked <strong>Public</strong> to
+            <a href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);">books.wallage.org.uk</a>
+            (18+ gate, EPUB downloads, and public RSS at <code>/feed.xml</code>).
           </p>
-          <div style="display:flex;gap:10px;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
             <button class="btn primary" onclick="rebuildPublic()">Publish & Build EPUBs</button>
             <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;">Open Public Site ↗</a>
           </div>
-          <div id="publishSummary" class="output-box" style="flex:1;">Click Publish to update the public reader snapshot.</div>
+          <div id="publishSummary" class="output-box" style="max-height:22vh;">Click Publish to update the public reader snapshot.</div>
         </div>
 
         <div class="card">
+          <h3>Publish Chapter to Substack</h3>
+          <p style="font-size:0.85rem;color:var(--muted);margin:0;">
+            Format any chapter into clean rich HTML for Substack, copy to clipboard, and paste straight into your Substack editor (or import via <code>books.wallage.org.uk/feed.xml</code>).
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <select id="substackChapterSelect" style="flex:1;min-width:180px;"></select>
+            <button class="btn primary" onclick="prepareSubstackExport()">Format</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn" onclick="copySubstackRich()">📋 Copy Rich HTML</button>
+            <button class="btn" onclick="copySubstackMd()">Copy Markdown</button>
+            <a href="https://substack.com/publish/post" target="_blank" class="btn" style="text-decoration:none;">Open Substack Editor ↗</a>
+          </div>
+          <div id="substackPreview" class="output-box" style="max-height:22vh;">Select a chapter and click Format.</div>
+        </div>
+
+        <div class="card" style="grid-column: 1 / -1;">
           <h3>Private GitHub Sync (gdwallage/inkforge)</h3>
           <p style="font-size:0.86rem;color:var(--muted);margin:0;">
-            Commits your characters, locations, relationships, plotlines, skills, and chapters privately to GitHub.
+            Commits your characters, locations, relationships, plotlines, skills, research feeds, and chapters privately to GitHub.
           </p>
-          <div style="display:flex;gap:8px;">
-            <input id="gitMsg" style="flex:1;" value="InkForge story world & manuscript update" />
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="gitMsg" style="flex:1;min-width:180px;" value="InkForge story world & manuscript update" />
             <button class="btn primary" onclick="gitSync()">Commit & Push</button>
             <button class="btn" onclick="loadGitStatus()">Refresh</button>
           </div>
-          <div id="gitStatusBox" class="output-box" style="flex:1;">Loading git status...</div>
+          <div id="gitStatusBox" class="output-box" style="max-height:24vh;">Loading git status...</div>
         </div>
       </div>
     </section>

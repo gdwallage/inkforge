@@ -39,6 +39,18 @@ async function api(url, opts = {}) {
   return data;
 }
 
+// Mobile Navigation & Drill-Down Helpers
+function isMobile() { return window.innerWidth <= 820; }
+function toggleMobileRail(force) {
+  const rail = document.getElementById("navRail");
+  const back = document.getElementById("railBackdrop");
+  const open = typeof force === "boolean" ? force : !rail.classList.contains("open");
+  rail.classList.toggle("open", open);
+  back.classList.toggle("open", open);
+}
+function mobileShowDetail() { if (isMobile()) document.body.classList.add("mobile-detail"); }
+function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
+
 // Left Navigation Rail
 document.querySelectorAll(".rail-btn").forEach(btn => {
   btn.addEventListener("click", () => {
@@ -47,10 +59,14 @@ document.querySelectorAll(".rail-btn").forEach(btn => {
     btn.classList.add("active");
     const v = btn.dataset.view;
     document.getElementById("view-" + v).classList.add("active");
+    document.getElementById("mobileSectionTitle").textContent = btn.textContent.trim();
+    mobileBackToList();
+    toggleMobileRail(false);
+    if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
     if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
-    if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); }
+    if (v === "research") { browseMedia(currentMediaPath); loadMediaItems(); loadSubstackFeeds(); }
     if (v === "authoring") loadSeries();
-    if (v === "publish") loadGitStatus();
+    if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
   });
 });
 
@@ -82,11 +98,11 @@ async function loadEntities(kind) {
   entityStore[kind] = data.items || [];
   renderEntityList(kind);
   if (!activeEntityId[kind] && entityStore[kind].length) {
-    selectEntity(kind, entityStore[kind][0].id);
+    selectEntity(kind, entityStore[kind][0].id, false);
   } else if (activeEntityId[kind]) {
     const found = entityStore[kind].find(i => i.id === activeEntityId[kind]);
     if (found) renderEntityDetail(kind, found);
-    else if (entityStore[kind].length) selectEntity(kind, entityStore[kind][0].id);
+    else if (entityStore[kind].length) selectEntity(kind, entityStore[kind][0].id, false);
     else renderEntityDetail(kind, null);
   } else {
     renderEntityDetail(kind, null);
@@ -151,11 +167,12 @@ function renderEntityList(kind) {
   }).join("");
 }
 
-function selectEntity(kind, id) {
+function selectEntity(kind, id, showMobile = true) {
   activeEntityId[kind] = id;
   renderEntityList(kind);
   const item = entityStore[kind].find(i => i.id === id) || null;
   renderEntityDetail(kind, item);
+  if (showMobile) mobileShowDetail();
 }
 
 function newEntity(kind, defaultParentId = "") {
@@ -165,6 +182,7 @@ function newEntity(kind, defaultParentId = "") {
   if (kind === "locations") blank.meta.parent_id = defaultParentId;
   if (kind === "plotlines") blank.meta.status = "active";
   renderEntityDetail(kind, blank, true);
+  mobileShowDetail();
 }
 
 function renderEntityDetail(kind, item, isNew = false) {
@@ -413,11 +431,11 @@ async function loadSeries() {
     }
   }
   if (!currentFilePath) {
-    openFile("suburban-secrets/book-1-bedside-manners/chapters/01-the-glovebox.md", "book-1-bedside-manners").catch(() => {});
+    openFile("suburban-secrets/book-1-bedside-manners/chapters/01-the-glovebox.md", "book-1-bedside-manners", false).catch(() => {});
   }
 }
 
-async function openFile(path, bookId) {
+async function openFile(path, bookId, showMobile = true) {
   currentFilePath = path;
   if (bookId) currentBookId = bookId;
   const data = await api("/api/files?path=" + encodeURIComponent(path));
@@ -428,6 +446,7 @@ async function openFile(path, bookId) {
   document.getElementById("metaHeat").value = String(currentMeta.heat_level ?? 1);
   document.getElementById("metaPublished").checked = Boolean(currentMeta.published);
   renderLint(data.lint);
+  if (showMobile) mobileShowDetail();
   loadSeries();
 }
 
@@ -569,6 +588,133 @@ async function gitSync() {
   const res = await api("/api/git/sync", { method: "POST", body: JSON.stringify({ message }) });
   toast(res.pushed ? "Committed & pushed to private GitHub!" : "Committed locally");
   loadGitStatus();
+}
+
+// ---------------------------------------------------------------------------
+// Substack Inspiration Reader & Substack Publishing Formatter
+// ---------------------------------------------------------------------------
+let currentSubstackPosts = [];
+let lastSubstackExport = null;
+
+function switchResearchSubtab(tab) {
+  document.getElementById("subtab-media-btn").classList.toggle("active", tab === "media");
+  document.getElementById("subtab-substack-btn").classList.toggle("active", tab === "substack");
+  document.getElementById("research-media-pane").style.display = tab === "media" ? "grid" : "none";
+  document.getElementById("research-substack-pane").style.display = tab === "substack" ? "grid" : "none";
+  if (tab === "substack") loadSubstackFeeds();
+}
+
+async function loadSubstackFeeds() {
+  const data = await api(`/api/substack/feeds?series_id=${encodeURIComponent(currentSeriesId)}`);
+  const wrap = document.getElementById("substackFeedsList");
+  const feeds = data.feeds || [];
+  if (!feeds.length) {
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:0.84rem;">No Substack feeds saved yet. Paste any Substack URL above.</div>`;
+    return;
+  }
+  wrap.innerHTML = feeds.map(f => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;">
+      <a href="#" style="color:var(--text);text-decoration:none;font-weight:500;flex:1;" onclick="readSubstackFeed('${escAttr(f.feed_url)}');return false;">📰 ${esc(f.name)}</a>
+      <button class="btn sm" onclick="readSubstackFeed('${escAttr(f.feed_url)}')">Read</button>
+      <button class="btn danger sm" onclick="removeSubstackFeed('${escAttr(f.feed_url)}')">✕</button>
+    </div>
+  `).join("");
+}
+
+async function addSubstackFeed() {
+  const url = document.getElementById("substackUrlInput").value.trim();
+  if (!url) return toast("Enter a Substack URL or handle");
+  const res = await api("/api/substack/feeds", { method: "POST", body: JSON.stringify({ series_id: currentSeriesId, url }) });
+  document.getElementById("substackUrlInput").value = "";
+  await loadSubstackFeeds();
+  const added = res.feeds[res.feeds.length - 1];
+  if (added) readSubstackFeed(added.feed_url);
+}
+
+async function removeSubstackFeed(feedUrl) {
+  await api(`/api/substack/feeds?feed_url=${encodeURIComponent(feedUrl)}&series_id=${encodeURIComponent(currentSeriesId)}`, { method: "DELETE" });
+  loadSubstackFeeds();
+}
+
+async function readSubstackFeed(url) {
+  document.getElementById("substackFeedTitle").textContent = "Loading posts...";
+  try {
+    const data = await api(`/api/substack/fetch?url=${encodeURIComponent(url)}`);
+    document.getElementById("substackFeedTitle").textContent = data.title || "Substack Posts";
+    currentSubstackPosts = data.posts || [];
+    const list = document.getElementById("substackPostsList");
+    if (!currentSubstackPosts.length) {
+      list.innerHTML = `<div style="color:var(--muted);">No posts found in this feed.</div>`;
+      return;
+    }
+    list.innerHTML = currentSubstackPosts.map((p, idx) => `
+      <div style="padding:12px;background:var(--bg);border:1px solid var(--border);border-radius:8px;">
+        <div style="font-weight:600;font-size:0.92rem;">${esc(p.title)}</div>
+        <div style="font-size:0.74rem;color:var(--muted);margin:2px 0 6px;">${esc(p.pub_date)}</div>
+        <div style="font-size:0.83rem;color:var(--muted);line-height:1.5;">${esc(p.preview)}...</div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn primary sm" onclick="ingestSubstackPost(${idx})">+ Save to Research RAG</button>
+          ${p.link ? `<a class="btn sm" style="text-decoration:none;" href="${escAttr(p.link)}" target="_blank">Open Original ↗</a>` : ""}
+        </div>
+      </div>
+    `).join("");
+  } catch (e) {
+    document.getElementById("substackFeedTitle").textContent = "Error loading feed";
+    toast(e.message);
+  }
+}
+
+async function ingestSubstackPost(idx) {
+  const p = currentSubstackPosts[idx];
+  if (!p) return;
+  const res = await api("/api/substack/ingest", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, title: p.title, link: p.link, text: p.text }),
+  });
+  toast(`Saved to Research RAG (${res.chunks} chunks)`);
+}
+
+async function loadSubstackChapterChoices() {
+  const data = await api("/api/series");
+  const sel = document.getElementById("substackChapterSelect");
+  const opts = [];
+  for (const s of data.series) {
+    for (const b of s.books) {
+      for (const ch of b.chapters) {
+        opts.push(`<option value="${s.series_id}/${b.book_id}/chapters/${ch.file}">Bk ${b.book_number} · Ch ${ch.chapter_number}: ${esc(ch.title)}</option>`);
+      }
+    }
+  }
+  sel.innerHTML = opts.join("") || `<option value="">No chapters yet</option>`;
+}
+
+async function prepareSubstackExport() {
+  const path = document.getElementById("substackChapterSelect").value;
+  if (!path) return toast("Select a chapter first");
+  lastSubstackExport = await api(`/api/substack/export?path=${encodeURIComponent(path)}`);
+  document.getElementById("substackPreview").textContent = `${lastSubstackExport.title}\n\n${lastSubstackExport.markdown}`;
+  toast("Formatted for Substack!");
+}
+
+async function copySubstackRich() {
+  if (!lastSubstackExport) await prepareSubstackExport();
+  if (!lastSubstackExport) return;
+  try {
+    const htmlBlob = new Blob([`<h1>${esc(lastSubstackExport.title)}</h1>${lastSubstackExport.html}`], { type: "text/html" });
+    const textBlob = new Blob([lastSubstackExport.markdown], { type: "text/plain" });
+    await navigator.clipboard.write([new ClipboardItem({ "text/html": htmlBlob, "text/plain": textBlob })]);
+    toast("Copied rich HTML — paste directly into Substack!");
+  } catch {
+    await navigator.clipboard.writeText(lastSubstackExport.markdown);
+    toast("Copied Markdown to clipboard");
+  }
+}
+
+async function copySubstackMd() {
+  if (!lastSubstackExport) await prepareSubstackExport();
+  if (!lastSubstackExport) return;
+  await navigator.clipboard.writeText(`# ${lastSubstackExport.title}\n\n${lastSubstackExport.markdown}`);
+  toast("Copied Markdown to clipboard");
 }
 
 function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }

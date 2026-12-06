@@ -13,6 +13,14 @@ from pydantic import BaseModel
 
 from .db import get_conn, init_db
 from .publisher import rebuild_published_snapshot
+from .substack import (
+    fetch_substack_feed,
+    format_chapter_for_substack,
+    ingest_substack_post,
+    load_saved_feeds,
+    remove_feed,
+    save_feed,
+)
 from .workspace import (
     BOOKS_DIR,
     MEDIA_DIR,
@@ -699,6 +707,67 @@ async def search_research(q: str, series_id: str = "suburban-secrets"):
 def publish_rebuild():
     catalog = rebuild_published_snapshot()
     return {"published": True, "catalog": catalog, "public_url": PUBLIC_BASE_URL}
+
+
+# ---------------------------------------------------------------------------
+# Substack Reader (Inspiration -> RAG) & Substack Publishing Formatter
+# ---------------------------------------------------------------------------
+@app.get("/api/substack/feeds")
+def get_substack_feeds(series_id: str = "suburban-secrets"):
+    return {"feeds": load_saved_feeds(series_id)}
+
+
+class SubstackFeedReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    url: str
+    name: str = ""
+
+
+@app.post("/api/substack/feeds")
+def add_substack_feed(req: SubstackFeedReq):
+    try:
+        feeds = save_feed(req.series_id, req.url, req.name)
+        return {"feeds": feeds}
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/substack/feeds")
+def del_substack_feed(feed_url: str, series_id: str = "suburban-secrets"):
+    return {"feeds": remove_feed(series_id, feed_url)}
+
+
+@app.get("/api/substack/fetch")
+async def read_substack_feed(url: str):
+    try:
+        return await fetch_substack_feed(url)
+    except Exception as e:
+        raise HTTPException(502, f"Could not fetch Substack RSS feed: {e}")
+
+
+class SubstackIngestReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    title: str
+    link: str = ""
+    text: str
+
+
+@app.post("/api/substack/ingest")
+async def substack_ingest(req: SubstackIngestReq):
+    try:
+        return await ingest_substack_post(req.series_id, req.title, req.link, req.text, _embed_query)
+    except Exception as e:
+        raise HTTPException(500, f"Ingest failed: {e}")
+
+
+@app.get("/api/substack/export")
+def substack_export(path: str, include_footer: bool = True):
+    try:
+        return format_chapter_for_substack(path, PUBLIC_BASE_URL, include_footer=include_footer)
+    except FileNotFoundError:
+        raise HTTPException(404, "Chapter not found")
+    except Exception as e:
+        raise HTTPException(400, str(e))
 
 
 def _run_git(args: List[str]) -> str:

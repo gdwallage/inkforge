@@ -4,7 +4,8 @@ from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from xml.sax.saxutils import escape as xml_escape
 
 PUBLISHED_DIR = Path(os.getenv("PUBLISHED_DIR", "/published"))
 SITE_TITLE = os.getenv("PUBLIC_SITE_TITLE", "InkForge Books")
@@ -150,3 +151,32 @@ def download_export(filename: str):
     if not target.exists() or not target.is_file():
         raise HTTPException(404, "Export not found")
     return FileResponse(target, filename=safe_name)
+
+
+@app.get("/feed.xml")
+def rss_feed(request: Request):
+    base = str(request.base_url).rstrip("/")
+    cat = load_catalog()
+    items = []
+    for b in cat.get("books", []):
+        try:
+            full = load_book(b["book_id"])
+            for ch in full.get("chapters", []):
+                link = f"{base}/book/{b['book_id']}/{ch['slug']}"
+                title = xml_escape(f"{b['title']} — Chapter {ch['chapter_number']}: {ch['title']}")
+                items.append(
+                    f"<item><title>{title}</title><link>{link}</link><guid>{link}</guid>"
+                    f"<description><![CDATA[{ch['html']}]]></description></item>"
+                )
+        except Exception:
+            continue
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<rss version="2.0"><channel>'
+        f"<title>{xml_escape(SITE_TITLE)}</title>"
+        f"<link>{base}</link>"
+        f"<description>Published chapters from {xml_escape(SITE_TITLE)}</description>"
+        + "".join(items)
+        + "</channel></rss>"
+    )
+    return Response(content=xml, media_type="application/rss+xml")
