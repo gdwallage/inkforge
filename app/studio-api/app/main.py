@@ -5863,6 +5863,13 @@ async def publish_chapter_to_substack(req: SubstackPublishReq):
                 dr.raise_for_status()
                 draft_data = dr.json()
                 draft_id = draft_data.get("id")
+                ch_file = safe_subpath(BOOKS_DIR, req.chapter_path)
+                if ch_file.exists():
+                    cm, cb = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
+                    cm["substack_draft_id"] = draft_id
+                    cm["substack_status"] = "live" if req.publish_live else "draft"
+                    ch_file.write_text(dump_frontmatter(cm, cb), encoding="utf-8")
+                    _auto_commit_series_git(req.series_id, f"Substack {cm['substack_status']} for {ch_file.name}")
                 if req.publish_live and draft_id:
                     pr = await client.post(f"{pub_base}/api/v1/drafts/{draft_id}/publish", json={"send": True})
                     pr.raise_for_status()
