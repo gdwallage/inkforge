@@ -5527,10 +5527,37 @@ def _list_author_media(a_dir: Path, author_id: str) -> List[Dict[str, Any]]:
     return out
 
 
+def _author_secrets_file(a_dir: Path) -> Path:
+    return a_dir / ".secrets.json"
+
+
+def _read_author_secrets(a_dir: Path) -> Dict[str, str]:
+    sf = _author_secrets_file(a_dir)
+    if not sf.exists():
+        return {}
+    try:
+        return json.loads(sf.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _write_author_secrets(a_dir: Path, substack_sid: str = "", substack_lli: str = "") -> None:
+    sf = _author_secrets_file(a_dir)
+    cur = _read_author_secrets(a_dir)
+    if substack_sid:
+        cur["substack_sid"] = substack_sid.strip()
+    if substack_lli:
+        cur["substack_lli"] = substack_lli.strip()
+    sf.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+
+
 def _read_author_persona(a_dir: Path) -> Dict[str, Any]:
     p_file = a_dir / "persona.md"
     raw = p_file.read_text(encoding="utf-8", errors="ignore") if p_file.exists() else ""
     meta, body = parse_frontmatter(raw)
+    secrets = _read_author_secrets(a_dir)
+    if secrets.get("substack_sid") and not meta.get("substack_sid"):
+        meta["substack_sid"] = secrets["substack_sid"]
     aid = str(meta.get("id") or a_dir.name)
     media = _list_author_media(a_dir, aid)
     av_img = str(meta.get("avatar_image") or "").strip()
@@ -5626,9 +5653,10 @@ def create_author(req: AuthorSaveReq):
         "substack_url": req.substack_url,
         "substack_tagline": req.substack_tagline,
         "substack_post_email": req.substack_post_email,
-        "substack_sid": req.substack_sid,
         "handles": req.handles,
     }
+    if req.substack_sid:
+        _write_author_secrets(a_dir, substack_sid=req.substack_sid)
     body = req.body.strip() or f"# Author Persona Dossier: {req.pen_name}\n\n## 1. Identity & Brand Foundations\n\n## 2. Back of the Book Bios\n\n## 3. Voice & Boundaries\n"
     (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
     return _read_author_persona(a_dir)
@@ -5653,9 +5681,10 @@ def update_author(author_id: str, req: AuthorSaveReq):
         "substack_url": req.substack_url,
         "substack_tagline": req.substack_tagline,
         "substack_post_email": req.substack_post_email,
-        "substack_sid": req.substack_sid,
         "handles": req.handles,
     }
+    if req.substack_sid:
+        _write_author_secrets(a_dir, substack_sid=req.substack_sid)
     (a_dir / "persona.md").write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
     return _read_author_persona(a_dir)
 

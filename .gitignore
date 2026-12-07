@@ -30,3 +30,4 @@ books/*/
 
 # Keep published directory structure tracked, ignore generated binaries if large
 published/exports/
+authors/*/.secrets.json
