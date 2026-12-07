@@ -49,7 +49,49 @@ GITHUB_REPO = os.getenv("GITHUB_REPO", "gdwallage/inkforge")
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GIT_AUTHOR_NAME = os.getenv("GIT_AUTHOR_NAME", "Gary Wallage")
 GIT_AUTHOR_EMAIL = os.getenv("GIT_AUTHOR_EMAIL", "gary@garywallage.uk")
+GIT_AUTO_PULL_SECONDS = int(os.getenv("GIT_AUTO_PULL_SECONDS", "60"))
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://books.wallage.org.uk")
+
+import threading
+
+_GIT_LOCKS: Dict[str, threading.Lock] = {}
+_GIT_LOCKS_GUARD = threading.Lock()
+
+
+def _git_lock(series_id: str) -> threading.Lock:
+    with _GIT_LOCKS_GUARD:
+        if series_id not in _GIT_LOCKS:
+            _GIT_LOCKS[series_id] = threading.Lock()
+        return _GIT_LOCKS[series_id]
+
+
+def _pull_series_repo_sync(series_id: str) -> str:
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not (s_dir / ".git").exists():
+        return ""
+    with _git_lock(series_id):
+        repo_full = _series_repo_name(series_id)
+        remote = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git" if GITHUB_TOKEN else "origin"
+        return _run_git_in(s_dir, ["pull", "--rebase", "--autostash", remote, "main"])
+
+
+async def _git_auto_pull_loop():
+    while True:
+        await asyncio.sleep(max(15, GIT_AUTO_PULL_SECONDS))
+        try:
+            if not BOOKS_DIR.exists():
+                continue
+            for d in sorted(BOOKS_DIR.iterdir()):
+                if d.is_dir() and (d / ".git").exists():
+                    try:
+                        out = await asyncio.to_thread(_pull_series_repo_sync, d.name)
+                        if out and "Already up to date" not in out:
+                            print(f"[inkforge-git] Auto-pulled {d.name}: {out.splitlines()[0]}")
+                    except Exception as e:
+                        print(f"[inkforge-git] Auto-pull warning ({d.name}): {e}")
+        except Exception as e:
+            print(f"[inkforge-git] Auto-pull loop warning: {e}")
+
 
 app = FastAPI(title="InkForge Studio API", version="1.0.0")
 app.mount("/static", StaticFiles(directory="/app/static"), name="static")
@@ -60,7 +102,7 @@ def get_redis():
 
 
 @app.on_event("startup")
-def on_startup():
+async def on_startup():
     try:
         init_db()
     except Exception as e:
@@ -69,6 +111,9 @@ def on_startup():
         rebuild_published_snapshot()
     except Exception as e:
         print(f"[inkforge] Initial publish snapshot warning: {e}")
+    if GIT_AUTO_PULL_SECONDS > 0:
+        asyncio.create_task(_git_auto_pull_loop())
+        print(f"[inkforge-git] Scheduled auto-pull every {GIT_AUTO_PULL_SECONDS}s")
 
 
 @app.get("/health")
@@ -1219,28 +1264,32 @@ def _canonical_character_slug(raw_name: str) -> str:
 
 
 def _auto_commit_series_git(series_id: str, message: str) -> None:
-    """Best-effort auto-commit (and pull-rebase + push when GITHUB_TOKEN is set) so Git always stays in sync."""
-    try:
-        s_dir = safe_subpath(BOOKS_DIR, series_id)
-        if not (s_dir / ".git").exists():
-            return
-        _run_git_in(s_dir, ["add", "-A"])
-        st = _run_git_in(s_dir, ["status", "--porcelain"])
-        if st.strip():
-            _run_git_in(s_dir, ["commit", "-m", message[:120]])
-        if GITHUB_TOKEN:
-            repo_full = _series_repo_name(series_id)
-            auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
-            try:
-                _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
-            except Exception:
-                pass
-            try:
-                _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
-            except Exception:
-                pass
-    except Exception:
-        pass
+    """Thread-safe, non-blocking auto-commit + pull-rebase + push on every change."""
+    def _worker():
+        try:
+            s_dir = safe_subpath(BOOKS_DIR, series_id)
+            if not (s_dir / ".git").exists():
+                return
+            with _git_lock(series_id):
+                _run_git_in(s_dir, ["add", "-A"])
+                st = _run_git_in(s_dir, ["status", "--porcelain"])
+                if st.strip():
+                    _run_git_in(s_dir, ["commit", "-m", message[:120]])
+                if GITHUB_TOKEN:
+                    repo_full = _series_repo_name(series_id)
+                    auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+                    try:
+                        _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
+                    except Exception:
+                        pass
+                    try:
+                        _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
+                    except Exception as e:
+                        print(f"[inkforge-git] Auto-push warning ({series_id}): {e}")
+        except Exception as e:
+            print(f"[inkforge-git] Auto-commit warning ({series_id}): {e}")
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 @app.post("/api/entities/{kind}")
@@ -1277,6 +1326,7 @@ def delete_entity(kind: str, entity_id: str, series_id: str = "suburban-secrets"
     target = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}/{entity_id}.md")
     if target.exists():
         target.unlink()
+        _auto_commit_series_git(series_id, f"Delete {kind}/{entity_id}")
     return {"deleted": True, "id": entity_id}
 
 
@@ -2732,6 +2782,7 @@ async def _run_augment_job(
 
         # Track provenance for unpicking across all 6 passes
         _record_upload_provenance(series_id, job.get("slug") or slug, title, [], ["series-bible.md"])
+        _auto_commit_series_git(series_id, f"6-Pass Augment: {title}")
         summary = f"Completed 6-Pass Ontology Augmentation ({total_words:,} words):\n- " + "\n- ".join(report)
         job.update(status="done", progress="All 6 Passes Complete!", summary=summary, report=report)
     except Exception as e:
