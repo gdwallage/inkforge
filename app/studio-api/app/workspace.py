@@ -46,19 +46,48 @@ def safe_subpath(base: Path, rel: str) -> Path:
     return resolved
 
 
+EXCLUDED_VENDOR_SKILLS = {
+    "verse-craft", "interactive-fiction", "adaptation", "submission",
+    "project-setup", "story-init", "story-maintenance", "md-validation",
+    "shared-dao", "shared-workspace", "writing-sync", "writing-staffing",
+    "qi-layer", "qi-maintenance", "atlas", "intent-modeling",
+    "knowledge-layers", "explore-and-engage", "grill", "publishing",
+}
+
+
 def discover_skills() -> List[Dict[str, Any]]:
     skills: List[Dict[str, Any]] = []
     if not SKILLS_DIR.exists():
         return skills
 
-    for skill_file in sorted(SKILLS_DIR.rglob("SKILL.md")):
+    seen_names: set[str] = set()
+    # Sort custom skills first, then canonical vendor paths (ignoring mirror duplicates)
+    candidates = sorted(
+        SKILLS_DIR.rglob("SKILL.md"),
+        key=lambda p: (
+            1 if p.relative_to(SKILLS_DIR).as_posix().startswith("vendor/") else 0,
+            1 if "/plugin/" in p.as_posix() or "/.claude/" in p.as_posix() else 0,
+            p.as_posix(),
+        ),
+    )
+
+    for skill_file in candidates:
         rel = skill_file.relative_to(SKILLS_DIR).as_posix()
+        # Skip mirror duplicate folders inside vendor repos
+        if "/.claude/skills/" in rel or "/plugin/opencode/skills/" in rel or "/plugin/claude/skills/" in rel:
+            continue
         raw = skill_file.read_text(encoding="utf-8", errors="ignore")
         meta, body = parse_frontmatter(raw)
         is_vendor = rel.startswith("vendor/")
         parts = rel.split("/")
         source = parts[1] if is_vendor and len(parts) > 2 else "custom"
-        name = meta.get("name") or skill_file.parent.name
+        name = str(meta.get("name") or skill_file.parent.name).strip()
+        norm_name = name.lower().replace(" ", "-")
+        if is_vendor and norm_name in EXCLUDED_VENDOR_SKILLS:
+            continue
+        if norm_name in seen_names:
+            continue
+        seen_names.add(norm_name)
         desc = meta.get("description") or ""
         skills.append({
             "id": rel,
