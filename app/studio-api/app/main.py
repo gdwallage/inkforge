@@ -1114,58 +1114,79 @@ def _load_series_context(series_id: str, compact: bool = False) -> str:
     chunks = []
     gr = s_dir / "kb/ground-rules.md"
     if gr.exists():
-        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[: (2000 if compact else 3000)])
-    for rel, limit in [
-        ("series-bible.md", 2400 if compact else 3200),
-        ("kb/style/voice-guide.md", 1000 if compact else 1500),
-        ("kb/style/sensory-visual-continuity-directives.md", 1200 if compact else 2200),
-        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 1400 if compact else 2600),
-        ("kb/timeline/master-continuity-ledger.md", 1400 if compact else 2600),
-        ("kb/secrets/matrix.md", 1400 if compact else 2400),
-    ]:
+        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[: (1400 if compact else 3000)])
+    bible_specs = [
+        ("series-bible.md", 1800),
+        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 1000),
+    ] if compact else [
+        ("series-bible.md", 3200),
+        ("kb/style/voice-guide.md", 1500),
+        ("kb/style/sensory-visual-continuity-directives.md", 2200),
+        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 2600),
+        ("kb/timeline/master-continuity-ledger.md", 2600),
+        ("kb/secrets/matrix.md", 2400),
+    ]
+    for rel, limit in bible_specs:
         p = s_dir / rel
         if p.exists():
             txt = p.read_text(encoding="utf-8", errors="ignore")[:limit]
             chunks.append(f"### {rel}\n{txt}")
 
-    for kind, heading in [
-        ("characters", "CHARACTERS"),
-        ("locations", "LOCATIONS (HIERARCHICAL)"),
-        ("relationships", "RELATIONSHIPS & HISTORY"),
-        ("plotlines", "PLOTLINES & THREADS"),
-    ]:
-        k_dir = s_dir / "kb" / kind
-        if not k_dir.exists():
-            continue
-        lines = []
-        field_lim = 120 if compact else (240 if kind == "characters" else 160)
-        snip_len = 140 if compact else (320 if kind == "characters" else 180)
-        for f in sorted(k_dir.rglob("*.md")):
-            meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
-            if not meta.get("id"):
+    if compact:
+        # Compact cast roster only (no 63-location visual dump) so Reader Review stays fast (<20s)
+        c_dir = s_dir / "kb/characters"
+        if c_dir.exists():
+            clines = []
+            for f in sorted(c_dir.rglob("*.md")):
+                meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+                if not meta.get("id"):
+                    continue
+                label = meta.get("name") or meta.get("title") or f.stem
+                role = " ".join(str(meta.get("role") or "").split())[:100]
+                voice = " ".join(str(meta.get("voice") or "").split())[:100]
+                clines.append(f"- **{label}** ({meta.get('age', '')}): {role}" + (f" | Voice: {voice}" if voice else ""))
+            if clines:
+                chunks.append("### CAST ROSTER\n" + "\n".join(clines))
+    else:
+        for kind, heading in [
+            ("characters", "CHARACTERS"),
+            ("locations", "LOCATIONS (HIERARCHICAL)"),
+            ("relationships", "RELATIONSHIPS & HISTORY"),
+            ("plotlines", "PLOTLINES & THREADS"),
+        ]:
+            k_dir = s_dir / "kb" / kind
+            if not k_dir.exists():
                 continue
-            label = meta.get("name") or meta.get("title") or (
-                f"{meta.get('character_a', '')} <-> {meta.get('character_b', '')}"
-            )
-            parent = f" [inside: {meta['parent_id']}]" if meta.get("parent_id") else ""
-            summary_fields = " | ".join(
-                f"{k}: {' '.join(str(v).split())[:field_lim]}" for k, v in meta.items()
-                if k not in {"id", "name", "title", "parent_id"} and v
-            )
-            snippet = " ".join(body.split())[:snip_len]
-            lines.append(f"- **{label}**{parent} ({summary_fields}) — {snippet}")
-        if lines:
-            chunks.append(f"### {heading}\n" + "\n".join(lines))
+            lines = []
+            field_lim = 240 if kind == "characters" else 120
+            snip_len = 320 if kind == "characters" else 140
+            for f in sorted(k_dir.rglob("*.md")):
+                meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+                if not meta.get("id"):
+                    continue
+                label = meta.get("name") or meta.get("title") or (
+                    f"{meta.get('character_a', '')} <-> {meta.get('character_b', '')}"
+                )
+                parent = f" [inside: {meta['parent_id']}]" if meta.get("parent_id") else ""
+                summary_fields = " | ".join(
+                    f"{k}: {' '.join(str(v).split())[:field_lim]}" for k, v in meta.items()
+                    if k not in {"id", "name", "title", "parent_id"} and v
+                )
+                snippet = " ".join(body.split())[:snip_len]
+                lines.append(f"- **{label}**{parent} ({summary_fields}) — {snippet}")
+            if lines:
+                chunks.append(f"### {heading}\n" + "\n".join(lines))
 
     # Always inject live dynamic Books & Chapters manifest + recent structural changes so AI never assumes fixed structure
-    live_struct = _build_live_structure_manifest(series_id, max_chars=1800 if compact else 2600)
-    if live_struct:
-        chunks.append("### LIVE SERIES STRUCTURE (DYNAMIC BOOKS & CHAPTERS — ALWAYS OBEY THIS CURRENT STATE)\n" + live_struct)
-    cl_path = s_dir / "kb/structure-changelog.md"
-    if cl_path.exists():
-        cl_txt = cl_path.read_text(encoding="utf-8", errors="ignore").strip()
-        if cl_txt:
-            chunks.append("### RECENT DYNAMIC STRUCTURE CHANGES (ADDS / DELETES / MOVES / EDITS)\n" + cl_txt[-(800 if compact else 1200):])
+    if not compact:
+        live_struct = _build_live_structure_manifest(series_id, max_chars=2600)
+        if live_struct:
+            chunks.append("### LIVE SERIES STRUCTURE (DYNAMIC BOOKS & CHAPTERS — ALWAYS OBEY THIS CURRENT STATE)\n" + live_struct)
+        cl_path = s_dir / "kb/structure-changelog.md"
+        if cl_path.exists():
+            cl_txt = cl_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if cl_txt:
+                chunks.append("### RECENT DYNAMIC STRUCTURE CHANGES (ADDS / DELETES / MOVES / EDITS)\n" + cl_txt[-1200:])
 
     return "\n\n".join(chunks)
 
