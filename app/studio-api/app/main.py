@@ -1379,14 +1379,21 @@ async def elaborate_entity(req: ElaborateEntityReq):
         f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
         for sid in req.skill_ids if sid in all_skills
     ]
+    is_pure_location_tab = req.kind == "locations" and (req.section_label or "").lower() in {
+        "appearance & inside", "atmosphere & sensory", "floor plans & notes", "overview & where"
+    }
     sys_parts = [
-        "You are InkForge, a master British fiction architect helping build rich, grounded West Midlands collateral.",
+        "You are InkForge, a master British architectural and fiction reference writer.",
         f"Entity Type: {req.kind}." + (f" Write ONLY for the single section: '{req.section_label}'." if req.section_label else ""),
         "STRICT OUTPUT RULES:\n"
-        "- Return ONLY clean, concrete prose/bullet notes belonging strictly to this single section (150–350 words).\n"
+        "- Write in crisp, natural, restrained British English—clear, concrete, grounded, zero purple prose or AI clichés.\n"
+        "- Return ONLY clean prose/notes belonging strictly to this single section (150–300 words).\n"
         "- NEVER output YAML frontmatter (`---`), HTML comments (`<!-- ... -->`), `### NESTING LOGIC`, `### CHARACTER SYNTHESIS`, or copy the bullet format of the Series Context.\n"
-        "- NEVER invent non-canonical plotlines, fake mobile clinics, or violate England & Wales / NHS / West Midlands geography realism.\n"
-        "- Stay 100% faithful to the actual geography and canon in the Series Context below.",
+        + (
+            "- LOCATION PURITY RULE: Focus 100% on the physical place itself—where it is, what borders it, what it looks like outside and inside, materials, lighting, acoustics, and everyday British texture. Do NOT force story plots, character drama, or secrets into this tab (those live in the separate Links tab).\n"
+            if is_pure_location_tab
+            else "- Stay 100% faithful to the actual England & Wales geography and canon in the Series Context below.\n"
+        ),
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))

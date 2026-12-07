@@ -560,10 +560,11 @@ const ENTITY_PAGES = {
     { key: "body", label: "Backstory & Notes", type: "body" },
   ],
   locations: [
-    { key: "overview", label: "Overview", type: "overview" },
+    { key: "overview", label: "Overview & Where", type: "overview" },
+    { key: "appearance", label: "Appearance & Inside", type: "text", field: "appearance" },
     { key: "atmosphere", label: "Atmosphere & Sensory", type: "text", field: "atmosphere" },
-    { key: "secrets_here", label: "Secrets & Leverage", type: "text", field: "secrets_here" },
-    { key: "body", label: "Detailed Lore & Layout", type: "body" },
+    { key: "links", label: "Links (People · Plot · Secrets)", type: "location_links" },
+    { key: "body", label: "Floor Plans & Notes", type: "body" },
   ],
   relationships: [
     { key: "overview", label: "Overview", type: "overview" },
@@ -619,8 +620,13 @@ function captureCurrentPageInput(kind) {
     const loc = container.querySelector('[data-field="locations"]');
     if (ch) st.meta.characters = ch.value;
     if (loc) st.meta.locations = loc.value;
+  } else if (page.type === "location_links") {
+    ["linked_people", "linked_plotlines", "secrets_here"].forEach(f => {
+      const el = container.querySelector(`[data-field="${f}"]`);
+      if (el) st.meta[f] = el.value;
+    });
   } else if (page.type === "overview") {
-    ["name", "age", "role", "parent_id", "location_type", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
+    ["name", "age", "role", "parent_id", "location_type", "lighting_kelvin", "where_it_is", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
       const el = container.querySelector(`[data-field="${f}"]`) || container.querySelector(`#f_${f}`);
       if (el) st.meta[f] = el.value.trim();
     });
@@ -669,11 +675,13 @@ function paintEntityPage(kind, isNew = false) {
           .map(l => `<option value="${l.id}" ${m.parent_id === l.id ? "selected" : ""}>${esc(l.meta.name || l.id)}</option>`)
           .join("");
       pageHtml = `<div class="form-grid">
-        <div class="field full"><label>Location Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
-        <div class="field"><label>Inside Location (Parent)</label><select id="f_parent_id">${parentOpts}</select></div>
-        <div class="field"><label>Type (Suburb, Street, Building, Room...)</label><input id="f_location_type" value="${escAttr(m.location_type)}" /></div>
+        <div class="field full"><label>Location Name</label><input data-field="name" value="${escAttr(m.name)}" /></div>
+        <div class="field"><label>Inside Location (Parent)</label><select data-field="parent_id">${parentOpts}</select></div>
+        <div class="field"><label>Type (Suburb, Street, Building, Room...)</label><input data-field="location_type" value="${escAttr(m.location_type)}" /></div>
+        <div class="field full"><label>Lighting Profile (e.g. 2200K Sodium / 4000K Retail)</label><input data-field="lighting_kelvin" value="${escAttr(m.lighting_kelvin || "")}" /></div>
+        <div class="field full"><label>Where It Is & What It's Beside (Geography, Neighbours, Borders)</label><textarea data-field="where_it_is" class="big-editor" style="min-height:110px;" placeholder="Describe where this place sits, what borders it, and how you get there...">${esc(m.where_it_is || "")}</textarea></div>
       </div>
-      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above to build full-page <strong>Atmosphere & Sensory</strong>, <strong>Secrets & Leverage</strong>, and <strong>Detailed Lore</strong> collateral.</div>`;
+      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Describe the <strong>place itself</strong> in <strong>Appearance & Inside</strong> and <strong>Atmosphere & Sensory</strong>. Keep story connections separate in <strong>Links (People · Plot · Secrets)</strong>.</div>`;
     } else if (kind === "relationships") {
       pageHtml = `<div class="form-grid">
         <div class="field"><label>Character A</label><input id="f_character_a" value="${escAttr(m.character_a)}" /></div>
@@ -710,14 +718,31 @@ function paintEntityPage(kind, isNew = false) {
         <label>Horizontal — Locations Involved</label>
         <textarea data-field="locations" class="big-editor" style="min-height:150px;">${esc(m.locations || "")}</textarea>
       </div>`;
+  } else if (curPage.type === "location_links") {
+    pageHtml = `
+      <div class="field" style="flex:1;display:flex;flex-direction:column;">
+        <label>Linked People (Who lives, works, visits, or meets here)</label>
+        <textarea data-field="linked_people" class="big-editor" style="min-height:105px;" placeholder="e.g. Lewis, Gemma; Campbell, Maria; Bennett, Chloe...">${esc(m.linked_people || "")}</textarea>
+      </div>
+      <div class="field" style="flex:1;display:flex;flex-direction:column;">
+        <label>Linked Plotlines & Books (Scenes or arcs set here)</label>
+        <textarea data-field="linked_plotlines" class="big-editor" style="min-height:105px;" placeholder="e.g. Book 2 Ch 5 — Gemma's wardrobe metamorphosis...">${esc(m.linked_plotlines || "")}</textarea>
+      </div>
+      <div class="field" style="flex:1;display:flex;flex-direction:column;">
+        <label>Linked Secrets & Leverage (What is hidden or risked here)</label>
+        <textarea data-field="secrets_here" class="big-editor" style="min-height:105px;" placeholder="Secrets, leverage, or surveillance vulnerabilities tied to this location...">${esc(m.secrets_here || "")}</textarea>
+      </div>`;
   } else {
     const val = curPage.type === "body" ? st.body : (m[curPage.field] || "");
+    const defaultElabPrompt = kind === "locations"
+      ? `Describe the physical place itself for '${curPage.label}' in clean, natural British English (what it is, what it looks like outside/inside, materials, light, sound, smell). Do NOT force plot hooks or character drama here.`
+      : `Deepen '${curPage.label}' with rich, natural British detail and concrete specifics.`;
     pageHtml = `
       <textarea class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>
       <div class="ai-bar">
         <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ AI Elaborate: ${curPage.label}</div>
         <div class="ai-bar-row">
-          <input class="elab-prompt" style="flex:1;" value="Deepen '${curPage.label}' with rich British detail, contradictions, sensory specifics, and story hooks." />
+          <input class="elab-prompt" style="flex:1;" value="${escAttr(defaultElabPrompt)}" />
           <button class="btn primary elab-btn" onclick="elaborateCurrentPage('${kind}')">Elaborate</button>
         </div>
       </div>`;
