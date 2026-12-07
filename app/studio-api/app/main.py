@@ -2383,8 +2383,8 @@ def _split_chapter_into_scenes(body: str, fallback_title: str = "", chapter_num:
     if not had_explicit_breaks:
         paras = [p.strip() for p in re.split(r"\n\s*\n", rest_txt) if p.strip()]
         total_w = sum(len(p.split()) for p in paras)
-        target_scenes = max(2, min(4, round(total_w / 800) or 3))
-        per_scene_w = max(450, total_w // target_scenes)
+        target_scenes = max(3, min(5, round(total_w / 580) or 4))
+        per_scene_w = max(350, total_w // target_scenes)
         raw_scenes = []
         cur_p: List[str] = []
         cur_w = 0
@@ -2586,6 +2586,9 @@ async def ai_ghostwrite(req: GhostwriteReq):
                     s_out = data["choices"][0]["message"]["content"].strip()
                     # Strip any accidental chapter heading echoed by the model
                     s_out = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", s_out, flags=re.IGNORECASE).strip()
+                    bad_markers = ("the rewritten scene", "here are some key changes", "### rewritten scene", "improvements:")
+                    if any(bm in s_out.lower() for bm in bad_markers) or len(s_out.split()) < 300:
+                        s_out = scene_txt
                     rewritten_scenes.append(s_out)
                     prev_tail = s_out[-600:]
             joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
@@ -4043,9 +4046,11 @@ CANCELLED_JOBS: set[str] = set()
 class AutopilotReq(BaseModel):
     series_id: str = "suburban-secrets"
     book_id: str = ""
-    action: str  # ghostwrite_book | ghostwrite_series | ghostwrite_all_series | plan_all_books | editorial_book | reader_review_book
+    action: str  # ghostwrite_book | ghostwrite_series | ghostwrite_all_series | plan_all_books | editorial_book | reader_review_book | ensemble_book | audiobook_book
     segments_per_chapter: int = 4
     model: str = "smart"
+    rewrite_existing: bool = False
+    start_chapter: int = 1
 
 
 async def _run_autopilot_job(job_id: str, req: AutopilotReq):
@@ -4105,21 +4110,23 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                     wc = word_count(cbody)
 
                     if req.action.startswith("ghostwrite"):
+                        if idx < max(1, int(req.start_chapter or 1)):
+                            continue
                         # If chapter is already substantially drafted (>= 1500 words):
-                        # Re-WRITE it in place if there are open side-linked editor/reader review comments; otherwise skip!
+                        # Re-WRITE it in place if there are open side-linked editor/reader review comments or rewrite_existing is True!
                         if wc >= 1500:
                             open_revs = _collect_linked_reviews(s_id, target_id=rel_path, target_type="chapter", book_id=b_id)
-                            if not open_revs:
+                            if not open_revs and not req.rewrite_existing:
                                 continue
-                            job["progress"] = f"Re-writing {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) from {len(open_revs)} review(s)..."
+                            job["progress"] = f"Re-writing {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) (~3,800w target)..."
                             res = await ai_ghostwrite(
                                 GhostwriteReq(
                                     series_id=s_id,
                                     chapter_path=rel_path,
                                     action="rewrite_chapter",
-                                    direction="Apply every open editor/reader review comment for this chapter cleanly without losing existing plot/voice.",
+                                    direction="Double the scene depth (~950-1,150 words per scene) with rich West Midlands sensory texture, pacing breathing room, and apply every open editor/reader review comment cleanly.",
                                     heat_level=int(cmeta.get("heat_level") or 1),
-                                    model=req.model or "smart",
+                                    model=req.model or "chat-large",
                                     skill_ids=wf_plan.get("stage_4_author", []),
                                     include_research=True,
                                 )
@@ -4130,6 +4137,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                     resolve_review_item(ResolveReviewReq(review_path=rev["file"], item_match=cf.stem))
                                 except Exception:
                                     pass
+                            _auto_commit_series_git(s_id, f"Rewrite & expand {b_id}/{cf.name} ({res['lint']['word_count']}w)")
                             completed_items.append(f"Re-wrote {b_id}/{cf.name} ({res['lint']['word_count']} words)")
                             continue
                         heat = int(cmeta.get("heat_level") or 1)
