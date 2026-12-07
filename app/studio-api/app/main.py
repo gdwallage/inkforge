@@ -1775,12 +1775,14 @@ async def _collect_character_rag_hits(
     pov_name: str = "",
     limit_per_query: int = 2,
     max_total: int = 6,
-) -> List[Dict[str, Any]]:
+    min_score: float = 0.28,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
     """Find characters referenced in the scene/chapter, extract their RAG_QUERY cues,
-    and pull grounded research book passages from pgvector."""
+    and pull grounded research book passages from pgvector.
+    Also returns `pending_queries` for any cues that have no matching vectors yet."""
     c_dir = BOOKS_DIR / series_id / "kb" / "characters"
     if not c_dir.exists() or not text_haystack.strip():
-        return []
+        return [], []
     matched: List[tuple[int, str, List[str]]] = []
     pov_low = (pov_name or "").lower()
     for p in sorted(c_dir.glob("*.md")):
@@ -1807,10 +1809,15 @@ async def _collect_character_rag_hits(
 
     seen: set[tuple[str, str]] = set()
     hits: List[Dict[str, Any]] = []
+    pending_queries: List[Dict[str, str]] = []
     for _, char_name, queries in matched[:4]:
         for q in queries:
             chunk_hits = await _search_research_chunks(series_id, q, limit=limit_per_query)
-            for h in chunk_hits:
+            strong_hits = [h for h in chunk_hits if float(h.get("score") or 0.0) >= min_score]
+            if not strong_hits:
+                pending_queries.append({"character": char_name, "query": q, "status": "pending_vectors"})
+                continue
+            for h in strong_hits:
                 sig = (str(h.get("title") or ""), str(h.get("content") or "")[:120])
                 if sig in seen:
                     continue
@@ -1819,7 +1826,7 @@ async def _collect_character_rag_hits(
                 h_copy["character"] = char_name
                 hits.append(h_copy)
     hits.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
-    return hits[:max_total]
+    return hits[:max_total], pending_queries
 
 
 
@@ -2253,6 +2260,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
         sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
 
     rag_sources: List[Dict[str, Any]] = []
+    rag_pending: List[Dict[str, str]] = []
     if req.include_research:
         # Build a rich semantic RAG query from the chapter's actual title, Scene Beat Sheet, POV & custom direction
         # (never let batched boilerplate like "Segment 1 of 4 for this chapter..." drown out the real scene query!)
@@ -2282,7 +2290,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
 
         # Also pull character-grounded research passages from pgvector for characters present in this scene
         haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
-        char_hits = await _collect_character_rag_hits(req.series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
+        char_hits, rag_pending = await _collect_character_rag_hits(req.series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
         if char_hits:
             existing_titles = {s["title"] for s in rag_sources}
             for h in char_hits:
@@ -2297,6 +2305,11 @@ async def ai_ghostwrite(req: GhostwriteReq):
             sys_parts.append(
                 "=== CHARACTER-GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n"
                 + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{h['content']}" for h in char_hits)
+            )
+        if rag_pending:
+            sys_parts.append(
+                "=== PENDING VECTOR QUERIES (FALLBACK TO CHARACTER DOSSIER GROUNDING) ===\n"
+                + "\n".join(f"- [{p['character']}] {p['query']} (vectors not yet embedded; rely on local dossier directives)" for p in rag_pending)
             )
 
     # Expand any {{RAG: query}} placeholders in the chapter/direction before ghostwriting
@@ -2331,6 +2344,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                 "prose": prose,
                 "lint": lint_prose(prose),
                 "rag_sources": rag_sources,
+                "rag_pending": rag_pending,
             }
     except Exception as e:
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
@@ -4567,12 +4581,18 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
     # Pull live pgvector research excerpts from any RAG_QUERY cues embedded in the character dossier
     char_rag_block = ""
     char_rag_sources: List[str] = []
+    char_rag_pending: List[str] = []
     rag_queries = _extract_character_rag_queries(body)
     if rag_queries:
         rag_snippets: List[str] = []
         seen_sigs: set[tuple[str, str]] = set()
         for q in rag_queries[:4]:
-            for h in await _search_research_chunks(req.series_id, q, limit=2):
+            raw_hits = await _search_research_chunks(req.series_id, q, limit=2)
+            strong_hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.28]
+            if not strong_hits:
+                char_rag_pending.append(q)
+                continue
+            for h in strong_hits:
                 sig = (str(h.get("title") or ""), str(h.get("content") or "")[:120])
                 if sig in seen_sigs:
                     continue
@@ -4607,7 +4627,13 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
     meta["id"] = slug
     target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
     _auto_commit_series_git(req.series_id, f"Elaborate character tabs for {slug}")
-    return {"ok": True, "id": slug, "meta": meta, "rag_sources": sorted(set(char_rag_sources))}
+    return {
+        "ok": True,
+        "id": slug,
+        "meta": meta,
+        "rag_sources": sorted(set(char_rag_sources)),
+        "rag_pending": char_rag_pending,
+    }
 
 
 @app.get("/api/git/diff/{commit_hash}")
