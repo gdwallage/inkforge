@@ -55,12 +55,19 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         wc = word_count(c_body)
                         total_words += wc
                         html = markdown.markdown(c_body, extensions=["extra", "smarty"])
+                        audio_url = None
+                        for cand_dir in (book_dir.name, book_id):
+                            audio_candidate = PUBLISHED_DIR / "audio" / series_id / cand_dir / f"{ch_file.stem}.mp3"
+                            if audio_candidate.exists() and audio_candidate.is_file():
+                                audio_url = f"/audio/{series_id}/{cand_dir}/{ch_file.stem}.mp3"
+                                break
                         pub_chapters.append({
                             "slug": ch_file.stem,
                             "chapter_number": c_meta.get("chapter_number", len(pub_chapters) + 1),
                             "title": c_meta.get("title", ch_file.stem),
                             "pov": c_meta.get("pov", ""),
                             "word_count": wc,
+                            "audio_url": audio_url,
                             "html": html,
                             "markdown": c_body,
                         })
@@ -98,6 +105,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     epub.write_epub(str(epub_path), book_epub)
                     has_epub = True
 
+                has_audio = any(c.get("audio_url") for c in pub_chapters)
                 book_payload = {
                     "book_id": book_id,
                     "series_id": series_id,
@@ -110,6 +118,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "total_words": total_words,
                     "chapter_count": len(pub_chapters),
                     "has_epub": has_epub,
+                    "has_audio": has_audio,
                     "epub_url": f"/exports/{epub_filename}" if has_epub else None,
                     "chapters": [
                         {
@@ -117,6 +126,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             "chapter_number": c["chapter_number"],
                             "title": c["title"],
                             "word_count": c["word_count"],
+                            "audio_url": c.get("audio_url"),
                             "html": c["html"],
                         }
                         for c in pub_chapters
@@ -137,6 +147,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "author": book_payload["author"],
                     "blurb": book_payload["blurb"],
                     "adult_content": book_payload["adult_content"],
+                    "has_audio": has_audio,
                     "total_words": total_words,
                     "chapter_count": len(pub_chapters),
                     "has_epub": has_epub,

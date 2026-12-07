@@ -1477,12 +1477,13 @@ async function generateChapterAudio() {
   const btn = document.getElementById("gwAudioBtn");
   const origLabel = btn ? btn.textContent : "";
   const voice = document.getElementById("ttsVoiceSelect")?.value || "bf_emma";
+  const soundtrack = document.getElementById("ttsSoundtrackSelect")?.value || "noir_ambient";
   if (btn) { btn.disabled = true; btn.textContent = "🎧 Queuing..."; }
   try {
     await saveCurrentFile();
     const res = await api("/api/audio/chapter-job", {
       method: "POST",
-      body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0 }),
+      body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0, soundtrack }),
     });
     toast(`Kokoro narration (${voice}) queued (no timeout)! Watch Background Jobs.`);
     if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
@@ -1738,6 +1739,16 @@ async function rebuildPublic() {
   const res = await api("/api/publish/rebuild", { method: "POST" });
   document.getElementById("publishSummary").textContent = JSON.stringify(res.catalog, null, 2);
   toast("Public reader & EPUBs updated!");
+}
+
+async function publishActiveBook() {
+  const bookId = currentBookId || "book-1-the-clean-slate";
+  const res = await api("/api/publish/book", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, book_id: bookId, publish: true }),
+  });
+  document.getElementById("publishSummary").textContent = JSON.stringify(res.catalog, null, 2);
+  toast(`Published ${bookId} (${res.chapters_updated} chapters + audio) to books.wallage.org.uk!`);
 }
 
 async function loadGitStatus() {
@@ -2119,6 +2130,7 @@ async function _populateChapterSelect(selectId) {
 async function loadEditorialChapters() {
   await _populateChapterSelect("editChapterSelect");
   loadEditorialChapter();
+  loadSavedReviews();
 }
 
 async function loadEditorialChapter() {
@@ -2173,6 +2185,45 @@ async function applyEditorialOutput() {
 
 async function loadReviewChapters() {
   await _populateChapterSelect("reviewChapterSelect");
+  loadSavedReviews();
+}
+
+let _cachedReviews = [];
+async function loadSavedReviews() {
+  try {
+    const res = await api(`/api/reviews/list?series_id=${encodeURIComponent(currentSeriesId)}`);
+    _cachedReviews = res.reviews || [];
+    const edBox = document.getElementById("savedEditorialList");
+    const rvBox = document.getElementById("savedReviewsList");
+    const edItems = _cachedReviews.filter(r => r.type === "editorial_report" || r.filename.includes("editorial") || r.filename.includes("report") || r.filename.includes("assessment"));
+    const rvItems = _cachedReviews.filter(r => !edItems.includes(r));
+
+    if (edBox) {
+      edBox.innerHTML = edItems.length
+        ? edItems.map((r, i) => `<button class="btn sm" onclick="viewSavedReview('${r.path.replace(/'/g, "\\'")}', 'editOutput')" title="${escapeHtml(r.path)}">📝 ${escapeHtml(r.title || r.filename)}</button>`).join("")
+        : `<span style="font-size:0.78rem;color:var(--muted);">No saved editor reports yet — click '1-Click Editor Review' in Workflow/Autopilot or run Continuity Audit.</span>`;
+      if (edItems.length && document.getElementById("editOutput")?.textContent.startsWith("Editorial pass output")) {
+        viewSavedReview(edItems[0].path, "editOutput");
+      }
+    }
+    if (rvBox) {
+      rvBox.innerHTML = rvItems.length
+        ? rvItems.map((r, i) => `<button class="btn sm" onclick="viewSavedReview('${r.path.replace(/'/g, "\\'")}', 'reviewOutput')" title="${escapeHtml(r.path)}">👁️ ${escapeHtml(r.title || r.filename)}</button>`).join("")
+        : `<span style="font-size:0.78rem;color:var(--muted);">No saved reader reviews yet — click '1-Click Reader Review' in Workflow/Autopilot or run one above.</span>`;
+      if (rvItems.length && document.getElementById("reviewOutput")?.textContent.startsWith("Reader critique will appear")) {
+        viewSavedReview(rvItems[0].path, "reviewOutput");
+      }
+    }
+  } catch (e) {
+    console.warn("loadSavedReviews:", e);
+  }
+}
+
+function viewSavedReview(path, targetId) {
+  const item = _cachedReviews.find(r => r.path === path);
+  const el = document.getElementById(targetId);
+  if (!item || !el) return;
+  el.textContent = `=== ${item.title || item.filename} (${item.path}) ===\n\n${item.content}`;
 }
 
 async function runReaderReview() {

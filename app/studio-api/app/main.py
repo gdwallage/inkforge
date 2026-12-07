@@ -1206,6 +1206,31 @@ def resolve_review_item(req: ResolveReviewReq):
     return {"ok": True, "path": req.review_path, "status": meta.get("status", "open")}
 
 
+@app.get("/api/reviews/list")
+def list_all_reviews(series_id: str = "suburban-secrets"):
+    rev_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/reviews")
+    if not rev_dir.exists():
+        return {"reviews": []}
+    items: List[Dict[str, Any]] = []
+    for f in sorted(rev_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+        raw = f.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        items.append({
+            "path": f.relative_to(BOOKS_DIR).as_posix(),
+            "filename": f.name,
+            "title": str(meta.get("title") or f.stem),
+            "type": str(meta.get("type") or ("editorial_report" if "editorial" in f.stem else "reader_review")),
+            "persona": str(meta.get("persona") or ""),
+            "chapter_path": str(meta.get("chapter_path") or ""),
+            "book_id": str(meta.get("book_id") or ""),
+            "status": str(meta.get("status") or "open"),
+            "created_at": str(meta.get("created_at") or ""),
+            "preview": body.strip()[:220].replace("\n", " "),
+            "content": body.strip(),
+        })
+    return {"reviews": items}
+
+
 # ---------------------------------------------------------------------------
 # AI Authoring, Polish & Continuity Audit (via LiteLLM)
 # ---------------------------------------------------------------------------
@@ -1983,12 +2008,12 @@ async def run_ai(req: AIGenerateReq):
         else:
             selected_model = "chat-large"
 
-    # Load selected skills
+    # Load selected skills (capped to keep context well within model limits)
     all_skills = {s["id"]: s for s in discover_skills()}
     skill_blocks = []
-    for sid in req.skill_ids:
+    for sid in req.skill_ids[:3]:
         if sid in all_skills:
-            skill_blocks.append(f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:3500]}")
+            skill_blocks.append(f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2200]}")
 
     system_parts = [
         "You are InkForge, a master British fiction co-author and developmental editor.",
@@ -1998,7 +2023,7 @@ async def run_ai(req: AIGenerateReq):
     if skill_blocks:
         system_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
     if req.include_kb:
-        system_parts.append("=== SERIES BIBLE & KNOWLEDGE BASE ===\n" + _load_series_context(req.series_id))
+        system_parts.append("=== SERIES BIBLE & KNOWLEDGE BASE ===\n" + _load_series_context(req.series_id, compact=True))
 
     research_hits = []
     if req.include_research:
@@ -2010,7 +2035,10 @@ async def run_ai(req: AIGenerateReq):
 
     user_msg = f"Instruction:\n{req.instruction}\n"
     if req.current_text.strip():
-        user_msg += f"\nCurrent Chapter / Draft Text:\n{req.current_text[-8000:]}"
+        txt = req.current_text.strip()
+        if len(txt) > 28000:
+            txt = txt[:20000] + "\n\n[...middle trimmed for context...]\n\n" + txt[-8000:]
+        user_msg += f"\nCurrent Chapter / Draft Text:\n{txt}"
 
     try:
         async with httpx.AsyncClient(timeout=240.0) as client:
@@ -4170,29 +4198,101 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                         mode_label = "Ghost Editor Reconcile" if req.action == "reconcile_series" else "Editorial Polish"
                         job["progress"] = f"{mode_label} {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
                         cont_win = _build_chapter_continuity_window(cf)
-                        ed_instr = (
-                            "Perform a De-AI line-edit, Ground Rules check, AND dynamic continuity reconciliation. "
-                            "Books and chapters in this series change dynamically (added, deleted, moved, or rewritten). "
-                            "Ensure this chapter bridges seamlessly from the immediately preceding chapter and sets up the next chapter, "
-                            "remove any dangling references to deleted/changed books or chapters, keep the chapter heading accurate, "
-                            "sharpen British West Midlands dialogue, strip AI clichés, and return ONLY the improved chapter prose.\n\n"
+                        # 1. Save a non-destructive Editorial & Continuity Audit Report to kb/reviews/
+                        audit_instr = (
+                            "Perform a thorough Developmental & Continuity Editorial Audit on this chapter. "
+                            "Check West Midlands UK voice authenticity, pacing, AI clichés, knowledge-asymmetry leaks, "
+                            "timeline consistency with neighbouring chapters, and provide concrete `- [ ]` action items.\n\n"
                             + (f"=== LIVE BOOK & NEIGHBOURING CHAPTERS ===\n{cont_win}" if cont_win else "")
                         )
-                        res = await run_ai(
+                        audit_res = await run_ai(
                             AIGenerateReq(
                                 series_id=s_id,
-                                mode="polish",
-                                model="planner-deep",
+                                mode="continuity",
+                                model="chat-large",
                                 heat_level=int(cmeta.get("heat_level") or 1),
-                                instruction=ed_instr,
+                                instruction=audit_instr,
                                 current_text=cbody,
                                 skill_ids=wf_plan.get("stage_5_edit", []),
                                 include_kb=True,
                                 include_research=False,
                             )
                         )
-                        cf.write_text(dump_frontmatter(cmeta, res["output"]), encoding="utf-8")
-                        completed_items.append(f"{mode_label} {b_id}/{cf.name} (score {res['lint']['quality_score']}/100)")
+                        rev_dir = safe_subpath(BOOKS_DIR, f"{s_id}/kb/reviews")
+                        rev_dir.mkdir(parents=True, exist_ok=True)
+                        ed_rev_file = rev_dir / f"{b_id}-{cf.stem}-editorial.md"
+                        lint_now = lint_prose(cbody)
+                        ed_meta = {
+                            "type": "editorial_report",
+                            "title": f"Editor Report: {cmeta.get('title') or cf.stem}",
+                            "chapter_path": rel_path,
+                            "book_id": b_id,
+                            "status": "open",
+                            "quality_score": lint_now["quality_score"],
+                            "created_at": datetime.utcnow().isoformat() + "Z",
+                        }
+                        ed_rev_file.write_text(dump_frontmatter(ed_meta, audit_res["output"]), encoding="utf-8")
+
+                        # 2. Safe chunk-by-chunk line-edit polish (never truncates or loses prose)
+                        paras = [p for p in cbody.split("\n\n") if p.strip()]
+                        chunks: List[str] = []
+                        cur_chunk: List[str] = []
+                        cur_words = 0
+                        for p in paras:
+                            pw = len(p.split())
+                            if cur_chunk and cur_words + pw > 1600:
+                                chunks.append("\n\n".join(cur_chunk))
+                                cur_chunk = [p]
+                                cur_words = pw
+                            else:
+                                cur_chunk.append(p)
+                                cur_words += pw
+                        if cur_chunk:
+                            chunks.append("\n\n".join(cur_chunk))
+
+                        polished_chunks: List[str] = []
+                        chunks_changed = 0
+                        for ch_idx, chunk in enumerate(chunks, 1):
+                            if len(chunk.split()) < 80:
+                                polished_chunks.append(chunk)
+                                continue
+                            try:
+                                p_res = await run_ai(
+                                    AIGenerateReq(
+                                        series_id=s_id,
+                                        mode="polish",
+                                        model="chat-large",
+                                        heat_level=int(cmeta.get("heat_level") or 1),
+                                        instruction=(
+                                            f"Line-edit segment {ch_idx}/{len(chunks)} for sharper British West Midlands voice, "
+                                            "strip AI clichés, preserve ALL plot events, dialogue, and length, and return ONLY the polished prose (no commentary)."
+                                        ),
+                                        current_text=chunk,
+                                        skill_ids=wf_plan.get("stage_5_edit", []),
+                                        include_kb=False,
+                                        include_research=False,
+                                    )
+                                )
+                                out = (p_res.get("output") or "").strip()
+                                low = out.lower()
+                                bad_prefix = low.startswith(("here is", "here's", "i have", "sure,", "certainly", "note:", "```"))
+                                if out and not bad_prefix and len(out.split()) >= int(len(chunk.split()) * 0.72):
+                                    polished_chunks.append(out)
+                                    chunks_changed += 1
+                                else:
+                                    polished_chunks.append(chunk)
+                            except Exception:
+                                polished_chunks.append(chunk)
+
+                        new_body = "\n\n".join(polished_chunks)
+                        if len(new_body.split()) >= int(wc * 0.80):
+                            cf.write_text(dump_frontmatter(cmeta, new_body), encoding="utf-8")
+                            final_lint = lint_prose(new_body)
+                        else:
+                            final_lint = lint_now
+                        completed_items.append(
+                            f"{mode_label} {b_id}/{cf.name} ({chunks_changed}/{len(chunks)} chunks, score {final_lint['quality_score']}/100) -> {ed_rev_file.name}"
+                        )
 
                     elif req.action == "reader_review_book":
                         if wc < 150:
@@ -4235,7 +4335,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             continue
                         job["progress"] = f"Narrating Audiobook {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
                         ares = await generate_chapter_audio(
-                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice="bf_emma", speed=1.0)
+                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice="bf_emma", speed=1.0, soundtrack="noir_ambient")
                         )
                         completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
 
@@ -5006,6 +5106,39 @@ def publish_rebuild():
     return {"published": True, "catalog": catalog, "public_url": PUBLIC_BASE_URL}
 
 
+class PublishBookReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str = "book-1-the-clean-slate"
+    publish: bool = True
+
+
+@app.post("/api/publish/book")
+def publish_book_and_chapters(req: PublishBookReq):
+    """Mark a book outline and all drafted chapters as published: true, then rebuild Public Reader + EPUBs."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, f"Book not found: {req.series_id}/{req.book_id}")
+    outline = b_dir / "outline.md"
+    if outline.exists():
+        om, ob = parse_frontmatter(outline.read_text(encoding="utf-8", errors="ignore"))
+        om["published"] = req.publish
+        outline.write_text(dump_frontmatter(om, ob), encoding="utf-8")
+
+    ch_dir = b_dir / "chapters"
+    ch_updated = 0
+    if ch_dir.exists():
+        for cf in sorted(ch_dir.glob("*.md")):
+            cm, cb = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+            if word_count(cb) >= 150:
+                cm["published"] = req.publish
+                cf.write_text(dump_frontmatter(cm, cb), encoding="utf-8")
+                ch_updated += 1
+
+    _auto_commit_series_git(req.series_id, f"{'Publish' if req.publish else 'Unpublish'} {req.book_id} ({ch_updated} chapters)")
+    catalog = rebuild_published_snapshot()
+    return {"published": req.publish, "book_id": req.book_id, "chapters_updated": ch_updated, "catalog": catalog, "public_url": PUBLIC_BASE_URL}
+
+
 # ---------------------------------------------------------------------------
 # Substack Reader (Inspiration -> RAG) & Substack Publishing Formatter
 # ---------------------------------------------------------------------------
@@ -5385,6 +5518,81 @@ class ChapterAudioReq(BaseModel):
     chapter_path: str
     voice: str = "bf_emma"
     speed: float = 1.0
+    soundtrack: str = "noir_ambient"
+
+
+SOUNDTRACK_PRESETS = [
+    {"id": "noir_ambient", "name": "Noir Ambient & Rain (-25dB)"},
+    {"id": "tension_pulse", "name": "Thriller Tension Drone (-26dB)"},
+    {"id": "warm_acoustic", "name": "Warm Late-Night Room (-26dB)"},
+    {"id": "none", "name": "Voice Only (No Soundtrack)"},
+]
+
+
+@app.get("/api/audio/soundtracks")
+def list_audio_soundtracks():
+    tracks = list(SOUNDTRACK_PRESETS)
+    music_dir = Path("/srv/media/music")
+    if music_dir.exists():
+        count = 0
+        for p in music_dir.rglob("*.mp3"):
+            tracks.append({"id": str(p), "name": f"Music: {p.parent.name} — {p.stem}"})
+            count += 1
+            if count >= 25:
+                break
+    return {"soundtracks": tracks}
+
+
+def _mix_soundtrack_ffmpeg(voice_mp3: bytes, soundtrack: str) -> bytes:
+    """Mix a subtle ducked ambient underscore or /srv/media/music track behind Kokoro narration."""
+    st = (soundtrack or "none").strip()
+    if not st or st == "none":
+        return voice_mp3
+    if not shutil.which("ffmpeg"):
+        return voice_mp3
+
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="ink_mix_") as tmp:
+        tmp_dir = Path(tmp)
+        v_path = tmp_dir / "voice.mp3"
+        out_path = tmp_dir / "mixed.mp3"
+        v_path.write_bytes(voice_mp3)
+
+        music_path = Path(st) if st.startswith("/srv/media/music/") else None
+        if music_path and music_path.exists() and music_path.is_file():
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(v_path),
+                "-stream_loop", "-1", "-i", str(music_path),
+                "-filter_complex",
+                "[1:a]volume=0.07,lowpass=f=2200[bg];"
+                "[bg][0:a]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=400[ducked];"
+                "[0:a][ducked]amix=inputs=2:duration=first:normalize=0,afade=t=in:st=0:d=1.2[out]",
+                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path),
+            ]
+        else:
+            if st == "tension_pulse":
+                lavfi = "anoisesrc=color=pink:amplitude=0.012:r=24000,lowpass=f=240[n];sine=f=55:r=24000,volume=0.018[s1];sine=f=82.41:r=24000,volume=0.012[s2];[n][s1][s2]amix=inputs=3:normalize=0"
+            elif st == "warm_acoustic":
+                lavfi = "anoisesrc=color=brown:amplitude=0.012:r=24000,lowpass=f=280[n];sine=f=98:r=24000,volume=0.014[s1];sine=f=146.83:r=24000,volume=0.010[s2];[n][s1][s2]amix=inputs=3:normalize=0"
+            else:  # noir_ambient
+                lavfi = "anoisesrc=color=brown:amplitude=0.016:r=24000,lowpass=f=320[n];sine=f=73.42:r=24000,volume=0.016[s1];sine=f=110:r=24000,volume=0.011[s2];[n][s1][s2]amix=inputs=3:normalize=0"
+
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", str(v_path),
+                "-f", "lavfi", "-i", lavfi,
+                "-filter_complex",
+                "[1:a]volume=0.45[bg];"
+                "[bg][0:a]sidechaincompress=threshold=0.02:ratio=4:attack=50:release=450[ducked];"
+                "[0:a][ducked]amix=inputs=2:duration=first:normalize=0,afade=t=in:st=0:d=1.2[out]",
+                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", str(out_path),
+            ]
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 1000:
+            return out_path.read_bytes()
+    return voice_mp3
 
 
 @app.get("/api/audio/voices")
@@ -5434,7 +5642,7 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     rel_audio = Path(req.series_id) / book_id / f"{target.stem}.mp3"
     pub_out = PUBLISHED_AUDIO_DIR / rel_audio
     pub_out.parent.mkdir(parents=True, exist_ok=True)
-    audio_bytes = b"".join(mp3_parts)
+    audio_bytes = _mix_soundtrack_ffmpeg(b"".join(mp3_parts), req.soundtrack)
     pub_out.write_bytes(audio_bytes)
 
     abs_path_str = ""

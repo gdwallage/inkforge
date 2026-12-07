@@ -72,7 +72,7 @@ def home():
           </div>
           <h2 style="margin:8px 0;">{b['title']}</h2>
           <p style="color:var(--muted);font-size:0.95rem;">{b.get('blurb','')}</p>
-          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words</p>
+          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}</p>
           <div style="display:flex;gap:10px;margin-top:12px;">
             <a class="btn" href="/book/{b['book_id']}">Read Now</a>
             {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>EPUB</a>" if b.get('has_epub') else ""}
@@ -102,7 +102,7 @@ def book_page(book_id: str, request: Request):
         ch_list = ""
     else:
         ch_list = "<ul>" + "".join(
-            f"<li><a href='/book/{book_id}/{c['slug']}'>Chapter {c['chapter_number']}: {c['title']}</a> <small style='color:var(--muted);'>({c['word_count']:,} words)</small></li>"
+            f"<li><a href='/book/{book_id}/{c['slug']}'>Chapter {c['chapter_number']}: {c['title']}</a> <small style='color:var(--muted);'>({c['word_count']:,} words{' · 🎧 Audio' if c.get('audio_url') else ''})</small></li>"
             for c in chapters
         ) + "</ul>"
 
@@ -129,6 +129,14 @@ def chapter_page(book_id: str, slug: str):
     ch = chapters[idx]
     prev_link = f"<a class='btn' href='/book/{book_id}/{chapters[idx-1]['slug']}'>← Previous</a>" if idx > 0 else ""
     next_link = f"<a class='btn' href='/book/{book_id}/{chapters[idx+1]['slug']}'>Next →</a>" if idx + 1 < len(chapters) else ""
+    audio_player = (
+        f"""<div class="card" style="margin:14px 0 24px;padding:14px 16px;">
+          <div style="font-family:-apple-system,sans-serif;font-size:0.82rem;color:var(--muted);margin-bottom:8px;">🎧 Listen to Chapter {ch['chapter_number']} (British Audiobook + Underscore)</div>
+          <audio controls preload="metadata" style="width:100%;" src="{ch['audio_url']}"></audio>
+        </div>"""
+        if ch.get("audio_url")
+        else ""
+    )
 
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Ch {ch['chapter_number']}: {ch['title']} — {b['title']}</title>{BASE_STYLE}</head><body>
@@ -137,11 +145,21 @@ def chapter_page(book_id: str, slug: str):
     </header>
     <main class="reader-body">
       <div style="color:var(--muted);font-family:-apple-system,sans-serif;font-size:0.85rem;">Chapter {ch['chapter_number']}</div>
+      {audio_player}
       {ch['html']}
       <div style="display:flex;justify-content:space-between;margin-top:48px;padding-top:20px;border-top:1px solid var(--border);">
         <div>{prev_link}</div><div>{next_link}</div>
       </div>
     </main></body></html>"""
+
+
+@app.get("/audio/{rel_path:path}")
+def stream_audio(rel_path: str):
+    audio_root = (PUBLISHED_DIR / "audio").resolve()
+    target = (audio_root / rel_path).resolve()
+    if not str(target).startswith(str(audio_root)) or not target.exists() or not target.is_file():
+        raise HTTPException(404, "Audio not found")
+    return FileResponse(target, media_type="audio/mpeg", filename=target.name)
 
 
 @app.get("/exports/{filename}")
