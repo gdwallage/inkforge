@@ -93,6 +93,11 @@ async def _git_auto_pull_loop():
             print(f"[inkforge-git] Auto-pull loop warning: {e}")
 
 
+def _normalize_model(m: Optional[str], default: str = "chat-large") -> str:
+    s = str(m or "").strip()
+    return default if (not s or s == "smart") else s
+
+
 app = FastAPI(title="InkForge Studio API", version="1.0.0")
 app.mount("/static", StaticFiles(directory="/app/static"), name="static")
 
