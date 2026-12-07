@@ -2430,11 +2430,12 @@ async def ai_ghostwrite(req: GhostwriteReq):
             str(meta.get("title") or ""),
             str(meta.get("pov") or ""),
             str(meta.get("tone") or ""),
-            beat_txt[:600],
+            beat_txt[:600] or " ".join(body.split())[:350],
             clean_dir[:300],
         ]
         q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
-        hits = await _search_research_chunks(req.series_id, q, limit=5)
+        raw_hits = await _search_research_chunks(req.series_id, q, limit=5)
+        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.70]
         if hits:
             rag_sources = [
                 {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
@@ -2470,11 +2471,100 @@ async def ai_ghostwrite(req: GhostwriteReq):
     body, _ = await _expand_rag_placeholders(req.series_id, body)
     direction_exp, _ = await _expand_rag_placeholders(req.series_id, req.direction)
 
-    chapter_excerpt = body[:18000] if req.action == "rewrite_chapter" else body[-9000:]
+    # Scene-by-scene rewrite prevents output truncation and naturally expands chapters to ~3,300-3,800 words
+    if req.action == "rewrite_chapter":
+        lines_b = body.splitlines()
+        heading_line = ""
+        rest_start = 0
+        if lines_b and lines_b[0].lstrip().startswith("# "):
+            heading_line = lines_b[0].strip()
+            rest_start = 1
+        rest_txt = "\n".join(lines_b[rest_start:]).lstrip()
+        beat_comment = ""
+        bm = re.match(r"^(<!--\s*Scene Beat Sheet[\s\S]*?-->)\s*", rest_txt, flags=re.IGNORECASE)
+        if bm:
+            beat_comment = bm.group(1).strip()
+            rest_txt = rest_txt[bm.end():].lstrip()
+
+        # Split on explicit scene dividers if present, otherwise group paragraphs into ~750-950w scenes
+        raw_scenes = [s.strip() for s in re.split(r"\n\s*(?:---|\*\*\*|\*\s+\*\s+\*)\s*\n", rest_txt) if s.strip()]
+        had_explicit_breaks = len(raw_scenes) > 1
+        if not had_explicit_breaks:
+            paras = [p.strip() for p in re.split(r"\n\s*\n", rest_txt) if p.strip()]
+            total_w = sum(len(p.split()) for p in paras)
+            target_scenes = max(2, min(4, round(total_w / 800) or 3))
+            per_scene_w = max(450, total_w // target_scenes)
+            raw_scenes = []
+            cur_p: List[str] = []
+            cur_w = 0
+            for p in paras:
+                pw = len(p.split())
+                if cur_p and cur_w >= per_scene_w and len(raw_scenes) < target_scenes - 1:
+                    raw_scenes.append("\n\n".join(cur_p))
+                    cur_p = [p]
+                    cur_w = pw
+                else:
+                    cur_p.append(p)
+                    cur_w += pw
+            if cur_p:
+                raw_scenes.append("\n\n".join(cur_p))
+
+        rewritten_scenes: List[str] = []
+        model_used_name = selected_model
+        prev_tail = ""
+        try:
+            async with httpx.AsyncClient(timeout=240.0) as client:
+                for s_idx, scene_txt in enumerate(raw_scenes, start=1):
+                    scene_prompt = (
+                        f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
+                        "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words for this scene, "
+                        "weaving in any relevant open Editor/Reader Review comments and character-grounded research nuances. "
+                        "Use STRICT British English (e.g., 80gsm A4 paper, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
+                        "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
+                        + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
+                        + (f"\nBridge smoothly from the end of Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
+                        + f"\nOriginal Scene {s_idx}:\n{scene_txt}"
+                    )
+                    resp = await client.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": selected_model,
+                            "messages": [
+                                {"role": "system", "content": "\n\n".join(sys_parts)},
+                                {"role": "user", "content": scene_prompt},
+                            ],
+                            "temperature": 0.75,
+                            "max_tokens": 4096,
+                        },
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    model_used_name = data.get("model", selected_model)
+                    s_out = data["choices"][0]["message"]["content"].strip()
+                    # Strip any accidental chapter heading echoed by the model
+                    s_out = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", s_out, flags=re.IGNORECASE).strip()
+                    rewritten_scenes.append(s_out)
+                    prev_tail = s_out[-600:]
+            joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
+            header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
+            prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(rewritten_scenes)
+            return {
+                "model_used": model_used_name,
+                "prose": prose,
+                "lint": lint_prose(prose),
+                "rag_sources": rag_sources,
+                "rag_pending": rag_pending,
+                "open_reviews": [r["file"] for r in linked_reviews],
+                "scenes_rewritten": len(rewritten_scenes),
+            }
+        except Exception as e:
+            raise HTTPException(502, f"LiteLLM scene-by-scene rewrite failed ({selected_model}): {e}")
+
     user_msg = (
         f"Task: {action_prompts.get(req.action, action_prompts['paragraphs'])}\n"
         + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
-        + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{chapter_excerpt}"
+        + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{body[-9000:]}"
     )
 
     try:
