@@ -32,6 +32,7 @@ from .substack import (
 from .workspace import (
     BOOKS_DIR,
     MEDIA_DIR,
+    PUBLISHED_DIR,
     SKILLS_DIR,
     WORKSPACE_DIR,
     discover_skills,
