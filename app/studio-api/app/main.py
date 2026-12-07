@@ -1132,7 +1132,7 @@ def _load_series_context(series_id: str) -> str:
             continue
         lines = []
         snip_len = 850 if kind == "characters" else 300
-        for f in sorted(k_dir.glob("*.md")):
+        for f in sorted(k_dir.rglob("*.md")):
             meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
             if not meta.get("id"):
                 continue
@@ -1214,6 +1214,28 @@ def _build_chapter_continuity_window(chapter_file: Path) -> str:
 ENTITY_KINDS = {"characters", "locations", "relationships", "plotlines"}
 
 
+def _find_entity_file(k_dir: Path, slug: str) -> Optional[Path]:
+    direct = k_dir / f"{slug}.md"
+    if direct.exists():
+        return direct
+    for f in k_dir.rglob(f"{slug}.md"):
+        return f
+    return None
+
+
+def _resolve_location_path(locs_dir: Path, lid: str, parent_id: str = "") -> Path:
+    existing = _find_entity_file(locs_dir, lid)
+    if existing is not None:
+        return existing
+    if parent_id:
+        p_file = _find_entity_file(locs_dir, parent_id)
+        if p_file is not None:
+            p_folder = p_file.parent if p_file.stem == p_file.parent.name else (p_file.parent / parent_id)
+            return p_folder / f"{lid}.md"
+        return locs_dir / parent_id / f"{lid}.md"
+    return locs_dir / f"{lid}.md"
+
+
 @app.get("/api/entities/{kind}")
 def list_entities(kind: str, series_id: str = "suburban-secrets"):
     if kind not in ENTITY_KINDS:
@@ -1221,11 +1243,11 @@ def list_entities(kind: str, series_id: str = "suburban-secrets"):
     k_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}")
     items = []
     if k_dir.exists():
-        for f in sorted(k_dir.glob("*.md")):
+        for f in sorted(k_dir.rglob("*.md")):
             meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
             if not meta.get("id"):
                 continue
-            items.append({"id": meta["id"], "file": f.name, "meta": meta, "body": body})
+            items.append({"id": meta["id"], "file": f.relative_to(k_dir).as_posix(), "meta": meta, "body": body})
     return {"kind": kind, "items": items}
 
 
@@ -1312,7 +1334,11 @@ def save_entity(kind: str, req: SaveEntityReq):
         raise HTTPException(400, "Invalid entity id")
     meta = dict(req.meta)
     meta["id"] = slug
-    target = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/{kind}/{slug}.md")
+    k_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/{kind}")
+    if kind == "locations":
+        target = _resolve_location_path(k_dir, slug, str(meta.get("parent_id") or "").strip())
+    else:
+        target = _find_entity_file(k_dir, slug) or (k_dir / f"{slug}.md")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
     _auto_commit_series_git(req.series_id, f"Update {kind}/{slug}")
@@ -1323,8 +1349,9 @@ def save_entity(kind: str, req: SaveEntityReq):
 def delete_entity(kind: str, entity_id: str, series_id: str = "suburban-secrets"):
     if kind not in ENTITY_KINDS:
         raise HTTPException(400, "Unsupported entity kind")
-    target = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}/{entity_id}.md")
-    if target.exists():
+    k_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/{kind}")
+    target = _find_entity_file(k_dir, entity_id)
+    if target and target.exists():
         target.unlink()
         _auto_commit_series_git(series_id, f"Delete {kind}/{entity_id}")
     return {"deleted": True, "id": entity_id}
@@ -2731,7 +2758,8 @@ async def _run_augment_job(
                     continue
                 lid = slugify(l.get("id") or l.get("name"))
                 meta = {"id": lid, "name": str(l.get("name") or lid), "parent_id": slugify(l["parent_id"]) if l.get("parent_id") else "", "location_type": str(l.get("location_type") or "Place"), "atmosphere": str(l.get("atmosphere") or ""), "secrets_here": str(l.get("secrets_here") or "")}
-                st = _merge_or_create_entity(s_dir / "kb/locations" / f"{lid}.md", meta, str(l.get("notes") or ""), title)
+                loc_fp = _resolve_location_path(s_dir / "kb/locations", lid, meta["parent_id"])
+                st = _merge_or_create_entity(loc_fp, meta, str(l.get("notes") or ""), title)
                 if st == "created": l_new += 1
                 else: l_enr += 1
             report.append(f"Pass 3/6 · Nested Locations: {l_new} created, {l_enr} enriched")
@@ -3481,7 +3509,7 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
             elif target_kind == "locations" and (it.get("name") or it.get("id")):
                 lid = slugify(it.get("id") or it.get("name"))
                 meta = {"id": lid, "name": str(it.get("name") or lid), "parent_id": slugify(it["parent_id"]) if it.get("parent_id") else "", "location_type": str(it.get("location_type") or "Place"), "atmosphere": str(it.get("atmosphere") or ""), "secrets_here": str(it.get("secrets_here") or "")}
-                target_fp = s_dir / "kb/locations" / f"{lid}.md"
+                target_fp = _resolve_location_path(s_dir / "kb/locations", lid, meta["parent_id"])
                 st = _merge_or_create_entity(target_fp, meta, str(it.get("notes") or ""), title)
             elif target_kind == "relationships" and it.get("character_a"):
                 rid = slugify(f"{it.get('character_a','a')}-{it.get('character_b','b')}")

@@ -1869,8 +1869,9 @@ async function loadStoredUploads() {
           <strong style="font-size:0.95rem;">📄 ${esc(u.title)}</strong>
           <div style="font-size:0.76rem;color:var(--muted);">${u.word_count.toLocaleString()} words ${u.files?.length ? "· " + esc(u.files.join(", ")) : ""}</div>
         </div>
-        <div style="display:flex;gap:6px;">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn sm" onclick="openUploadEditor('${escAttr(u.slug)}')" title="Edit stored upload text and resubmit">✏️ Edit</button>
+          <button class="btn sm" onclick="deleteStoredUpload('${escAttr(u.slug)}')" title="All details absorbed? Delete this temporary upload while KEEPING everything created in your characters, locations, and books">✓ Done (Delete Upload)</button>
           <button class="btn danger sm" onclick="unpickAndDeleteUpload('${escAttr(u.slug)}','${escAttr(u.title)}')" title="Remove ideas created by this upload across the entire ontology & RAG, then delete upload">🧶 Unpick & Delete</button>
         </div>
       </div>
