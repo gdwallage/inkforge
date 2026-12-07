@@ -17,9 +17,12 @@ services:
       - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://books.wallage.org.uk}
       - WORKSPACE_DIR=/workspace
       - MEDIA_DIR=/srv/media
+      - TTS_BASE_URL=${TTS_BASE_URL:-http://tts:8880/v1}
+      - AUDIOBOOKS_DIR=${AUDIOBOOKS_DIR:-/srv/audiobooks}
     volumes:
       - /opt/docker-stacks/inkforge:/workspace
       - /srv/media:/srv/media:ro
+      - /srv/media/audiobooks:/srv/audiobooks
     networks:
       - zone_internal
       - zone_dmz
@@ -93,6 +96,25 @@ services:
           - node.hostname == ubuntu-server
       update_config:
         order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+
+  tts:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
+    networks:
+      - zone_internal
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8880/health')\" || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.hostname == ubuntu-server
       restart_policy:
         condition: any
         delay: 5s

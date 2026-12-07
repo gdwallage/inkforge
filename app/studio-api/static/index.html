@@ -103,6 +103,7 @@
             <button class="btn sm" onclick="runAutopilot('plan_all_books')">📑 1-Click Plan All Chapters</button>
             <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">✍️ 1-Click Ghostwrite Book</button>
             <button class="btn sm" onclick="runAutopilot('ensemble_book')" title="Compare/contrast & merge every scene across multiple models">⚖️ Ensemble Merge Book</button>
+            <button class="btn sm" onclick="runAutopilot('audiobook_book')" title="Synthesise natural British MP3 audiobook chapters via Kokoro TTS + Audiobookshelf">🎧 Audiobook (Book)</button>
             <button class="btn sm" onclick="runAutopilot('ghostwrite_series')">📚 Ghostwrite All Books (Series)</button>
             <button class="btn sm" onclick="runAutopilot('ghostwrite_all_series')">🌐 Ghostwrite ALL Series</button>
           </div>
@@ -457,10 +458,21 @@
             <button id="gwSceneBtn" class="btn sm" onclick="ghostwriteChapter('full_scene')">🎬 Full Scene</button>
             <button id="gwRewriteBtn" class="btn sm" onclick="ghostwriteChapter('rewrite_chapter')" title="Rewrite full chapter in place applying open editor/reader reviews & RAG">🔄 Rewrite Chapter</button>
             <button id="gwEnsembleBtn" class="btn sm" onclick="ensembleMergeChapter()" title="Run chat-large, prose-12b & author-deep in parallel, then compare/contrast & merge via planner-24b">⚖️ Multi-Model Merge</button>
+            <button id="gwAudioBtn" class="btn sm" onclick="generateChapterAudio()" title="Generate natural British audiobook MP3 via Kokoro TTS">🎧 Narrate</button>
+            <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:190px;" title="British Narrator Voice">
+              <option value="bf_emma">Emma (UK F · Gemma)</option>
+              <option value="bf_isabella">Isabella (UK F · Croft)</option>
+              <option value="bf_alice">Alice (UK F · Literary)</option>
+              <option value="bf_lily">Lily (UK F · Intimate)</option>
+              <option value="bm_george">George (UK M · Vance)</option>
+              <option value="bm_lewis">Lewis (UK M · Midlands)</option>
+              <option value="bm_daniel">Daniel (UK M · Thriller)</option>
+            </select>
             <button id="gwBeatsBtn" class="btn sm" onclick="ghostwriteChapter('beats')">📋 Beats</button>
             <button class="btn sm" onclick="undoLastGhostwrite()">↩ Undo</button>
             <span id="lintSummary" style="margin-left:auto;font-size:0.78rem;color:var(--muted);">Words: 0</span>
           </div>
+          <audio id="chapterAudioPlayer" controls style="display:none;width:100%;height:34px;margin-top:4px;"></audio>
           <div id="lintDetails" style="font-size:0.75rem;color:var(--accent);display:none;"></div>
         </div>
       </div>

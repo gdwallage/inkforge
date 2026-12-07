@@ -1473,6 +1473,33 @@ async function ensembleMergeChapter() {
   }
 }
 
+async function generateChapterAudio() {
+  if (!currentFilePath) return toast("Select a chapter first");
+  const btn = document.getElementById("gwAudioBtn");
+  const origLabel = btn ? btn.textContent : "";
+  const voice = document.getElementById("ttsVoiceSelect")?.value || "bf_emma";
+  if (btn) { btn.disabled = true; btn.textContent = "🎧 Narrating..."; }
+  try {
+    await saveCurrentFile();
+    toast(`Synthesising natural British narration (${voice})...`);
+    const res = await api("/api/audio/chapter", {
+      method: "POST",
+      body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0 }),
+    });
+    const player = document.getElementById("chapterAudioPlayer");
+    if (player) {
+      player.src = res.audio_url + "?t=" + Date.now();
+      player.style.display = "block";
+      player.play().catch(() => {});
+    }
+    toast(`Audio ready (~${res.duration_est_min} min)${res.audiobookshelf_path ? " · synced to Audiobookshelf!" : ""}`);
+  } catch (e) {
+    toast("Audiobook TTS error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
+}
+
 async function ghostwriteBatched() {
   if (!currentFilePath) return toast("Select a chapter first");
   const segs = parseInt(prompt("How many sequential segments should LiteLLM ghostwrite? (2–8, ~500 words each)", "4") || "0", 10);
@@ -2320,6 +2347,7 @@ async function runAutopilot(action) {
     plan_all_books: "AI-plan all chapters across every book in this series",
     ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (or rewrite chapters with open reviews)",
     ensemble_book: "Multi-model compare/contrast & merge across every chapter in the active Book (writes compare reports to kb/reviews/)",
+    audiobook_book: "Synthesise natural British MP3 audiobook chapters for the active Book via Kokoro TTS + Audiobookshelf",
     ghostwrite_series: "Ghostwrite ALL undrafted chapters across EVERY Book in this Series",
     ghostwrite_all_series: "Ghostwrite ALL undrafted chapters across EVERY Series in InkForge",
     editorial_book: "Run Stage 5 De-AI, Ground Rules & Dynamic Continuity Polish across every drafted chapter in the active Book",

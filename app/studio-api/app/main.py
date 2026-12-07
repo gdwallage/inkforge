@@ -51,6 +51,10 @@ GIT_AUTHOR_NAME = os.getenv("GIT_AUTHOR_NAME", "Gary Wallage")
 GIT_AUTHOR_EMAIL = os.getenv("GIT_AUTHOR_EMAIL", "gary@garywallage.uk")
 GIT_AUTO_PULL_SECONDS = int(os.getenv("GIT_AUTO_PULL_SECONDS", "60"))
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://books.wallage.org.uk")
+TTS_BASE_URL = os.getenv("TTS_BASE_URL", "http://tts:8880/v1").rstrip("/")
+AUDIOBOOKS_DIR = Path(os.getenv("AUDIOBOOKS_DIR", "/srv/audiobooks"))
+PUBLISHED_AUDIO_DIR = PUBLISHED_DIR / "audio"
+PUBLISHED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
 import threading
 
@@ -3991,9 +3995,9 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
             s_dir = safe_subpath(BOOKS_DIR, s_id)
             wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
             book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
-            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book"}:
+            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"}:
                 book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
-            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book"} and book_dirs:
+            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"} and book_dirs:
                 book_dirs = book_dirs[:1]
 
             for b_dir in book_dirs:
@@ -4150,6 +4154,15 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             except Exception:
                                 pass
                         completed_items.append(f"Merged {cf.name} ({res['lint']['word_count']}w) -> {res.get('compare_report_path', '')}")
+
+                    elif req.action == "audiobook_book":
+                        if wc < 150:
+                            continue
+                        job["progress"] = f"Narrating Audiobook {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        ares = await generate_chapter_audio(
+                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice="bf_emma", speed=1.0)
+                        )
+                        completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
 
         was_cancelled = job_id in CANCELLED_JOBS
         CANCELLED_JOBS.discard(job_id)
@@ -5233,3 +5246,148 @@ async def git_sync(req: GitPushReq):
         return {"ok": True, "repo": repo_full, "committed": committed, "pulled": pulled, "pushed": pushed, "tag": tag_created}
     except Exception as e:
         raise HTTPException(500, f"Series Git sync failed: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Natural Audiobook Text-to-Speech (Kokoro-FastAPI + Audiobookshelf Sync)
+# ---------------------------------------------------------------------------
+UK_NARRATOR_VOICES = [
+    {"id": "bf_emma", "label": "Emma (British Female — Warm, Poised / Gemma POV)"},
+    {"id": "bf_isabella", "label": "Isabella (British Female — Crisp, Deep / Croft & Maria)"},
+    {"id": "bf_alice", "label": "Alice (British Female — Clear Literary)"},
+    {"id": "bf_lily", "label": "Lily (British Female — Soft, Intimate)"},
+    {"id": "bm_george", "label": "George (British Male — Refined / Dr. Vance)"},
+    {"id": "bm_lewis", "label": "Lewis (British Male — Grounded Northern/Midlands)"},
+    {"id": "bm_daniel", "label": "Daniel (British Male — Measured Thriller)"},
+    {"id": "bm_fable", "label": "Fable (British Male — Characterful)"},
+]
+
+
+def _markdown_to_spoken_prose(md_text: str) -> str:
+    """Strip HTML comments, markdown syntax, and scene dividers into clean spoken audiobook text."""
+    txt = re.sub(r"<!--[\s\S]*?-->", "", md_text or "")
+    txt = re.sub(r"^#{1,6}\s+", "", txt, flags=re.MULTILINE)
+    txt = re.sub(r"^\s*(?:---|\*\*\*|\*\s+\*\s+\*)\s*$", "\n", txt, flags=re.MULTILINE)
+    txt = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", txt)
+    txt = re.sub(r"_{1,2}([^_]+)_{1,2}", r"\1", txt)
+    txt = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", txt)
+    txt = re.sub(r"\n{3,}", "\n\n", txt)
+    return txt.strip()
+
+
+def _chunk_spoken_text(text: str, max_chars: int = 1500) -> List[str]:
+    """Split spoken prose at paragraph/sentence boundaries for smooth TTS synthesis."""
+    chunks: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for para in re.split(r"\n\s*\n", text):
+        p = para.strip()
+        if not p:
+            continue
+        if len(p) > max_chars:
+            # Split long paragraphs by sentence
+            sents = re.split(r"(?<=[.!?])\s+", p)
+            for s in sents:
+                if cur and cur_len + len(s) + 1 > max_chars:
+                    chunks.append(" ".join(cur))
+                    cur, cur_len = [s], len(s)
+                else:
+                    cur.append(s)
+                    cur_len += len(s) + 1
+        elif cur and cur_len + len(p) + 2 > max_chars:
+            chunks.append("\n\n".join(cur))
+            cur, cur_len = [p], len(p)
+        else:
+            cur.append(p)
+            cur_len += len(p) + 2
+    if cur:
+        chunks.append("\n\n".join(cur))
+    return chunks
+
+
+class ChapterAudioReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    voice: str = "bf_emma"
+    speed: float = 1.0
+
+
+@app.get("/api/audio/voices")
+async def list_audio_voices():
+    online = False
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            r = await client.get(f"{TTS_BASE_URL.rsplit('/v1', 1)[0]}/health")
+            online = r.status_code == 200
+    except Exception:
+        pass
+    return {"online": online, "voices": UK_NARRATOR_VOICES, "tts_url": TTS_BASE_URL}
+
+
+@app.post("/api/audio/chapter")
+async def generate_chapter_audio(req: ChapterAudioReq):
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+    spoken = _markdown_to_spoken_prose(body)
+    if len(spoken) < 40:
+        raise HTTPException(400, "Chapter has too little text to narrate")
+
+    chunks = _chunk_spoken_text(spoken, max_chars=1500)
+    mp3_parts: List[bytes] = []
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            for ch in chunks:
+                r = await client.post(
+                    f"{TTS_BASE_URL}/audio/speech",
+                    json={
+                        "model": "kokoro",
+                        "input": ch,
+                        "voice": req.voice or "bf_emma",
+                        "response_format": "mp3",
+                        "speed": max(0.75, min(float(req.speed or 1.0), 1.35)),
+                    },
+                )
+                r.raise_for_status()
+                mp3_parts.append(r.content)
+    except Exception as e:
+        raise HTTPException(502, f"Kokoro TTS synthesis failed ({TTS_BASE_URL}): {e}")
+
+    book_id = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "book-1")
+    rel_audio = Path(req.series_id) / book_id / f"{target.stem}.mp3"
+    pub_out = PUBLISHED_AUDIO_DIR / rel_audio
+    pub_out.parent.mkdir(parents=True, exist_ok=True)
+    audio_bytes = b"".join(mp3_parts)
+    pub_out.write_bytes(audio_bytes)
+
+    abs_path_str = ""
+    try:
+        if AUDIOBOOKS_DIR.exists():
+            abs_out = AUDIOBOOKS_DIR / "InkForge" / rel_audio
+            abs_out.parent.mkdir(parents=True, exist_ok=True)
+            abs_out.write_bytes(audio_bytes)
+            abs_path_str = str(abs_out)
+    except Exception:
+        pass
+
+    words = len(spoken.split())
+    return {
+        "ok": True,
+        "audio_url": f"/api/audio/file/{rel_audio.as_posix()}",
+        "published_path": pub_out.relative_to(PUBLISHED_DIR).as_posix(),
+        "audiobookshelf_path": abs_path_str,
+        "voice": req.voice,
+        "chunks": len(chunks),
+        "bytes": len(audio_bytes),
+        "duration_est_min": round(words / 150.0, 1),
+    }
+
+
+@app.get("/api/audio/file/{rel_path:path}")
+def stream_generated_audio(rel_path: str):
+    target = safe_subpath(PUBLISHED_AUDIO_DIR, rel_path)
+    if not target.exists():
+        raise HTTPException(404, "Audio file not found")
+    return FileResponse(target, media_type="audio/mpeg", filename=target.name)
