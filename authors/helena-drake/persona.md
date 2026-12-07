@@ -2,19 +2,23 @@
 id: helena-drake
 pen_name: Helena Drake
 pronouns: She / Her
-age: 50
+age: '50'
 location: Birmingham & rural Shropshire (Welsh Marches), UK
 linked_series:
 - suburban-secrets
-avatar_image: author_profile_helena_drake.png
+avatar_image: Gemini_Generated_Image_p4cs5up4cs5up4cs.jpg
 avatar_seed: 48291037
-visual_dna_prompt: 100% photorealistic editorial portrait of a striking 50-year-old British woman, silver-streaked dark hair, intelligent sharp eyes with direct magnetic eye contact, tailored charcoal wool blazer over a deep emerald-green 22-momme silk collar, warm moody chiaroscuro lighting against mahogany bookshelves, natural skin texture, 85mm f/1.8 prime lens, never airbrushed CGI.
+visual_dna_prompt: 100% photorealistic editorial portrait of a striking 50-year-old
+  British woman, silver-streaked dark hair, intelligent sharp eyes with direct magnetic
+  eye contact, tailored charcoal wool blazer over a deep emerald-green 22-momme silk
+  collar, warm moody chiaroscuro lighting against mahogany bookshelves, natural skin
+  texture, 85mm f/1.8 prime lens, never airbrushed CGI.
 voice_tts_id: bf_isabella
 substack_name: The Uncut Margin
 substack_url: https://helenadrake.substack.com
-substack_tagline: Suburban noir, neurodivergent senses, and the architecture of desire.
+substack_tagline: ''
 handles:
-  substack: helenadrake.substack.com
+  substack: https://helenadrake.substack.com
   instagram: '@byhelenadrake'
   bluesky: '@helenadrake.bsky.social'
   tiktok: '@helenadrakewrites'
