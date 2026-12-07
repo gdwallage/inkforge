@@ -108,14 +108,16 @@ def get_redis():
 
 @app.on_event("startup")
 async def on_startup():
-    try:
-        init_db()
-    except Exception as e:
-        print(f"[inkforge] DB init warning: {e}")
-    try:
-        rebuild_published_snapshot()
-    except Exception as e:
-        print(f"[inkforge] Initial publish snapshot warning: {e}")
+    def _bg_init():
+        try:
+            init_db()
+        except Exception as e:
+            print(f"[inkforge] DB init warning: {e}")
+        try:
+            rebuild_published_snapshot()
+        except Exception as e:
+            print(f"[inkforge] Initial publish snapshot warning: {e}")
+    threading.Thread(target=_bg_init, daemon=True).start()
     if GIT_AUTO_PULL_SECONDS > 0:
         asyncio.create_task(_git_auto_pull_loop())
         print(f"[inkforge-git] Scheduled auto-pull every {GIT_AUTO_PULL_SECONDS}s")
