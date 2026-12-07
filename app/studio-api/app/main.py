@@ -1056,7 +1056,7 @@ async def run_reader_review(req: ReaderReviewReq):
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE REVIEW SKILLS ===\n" + "\n\n".join(skill_blocks))
-    sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id))
+    sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id, compact=True))
 
     try:
         async with httpx.AsyncClient(timeout=240.0) as client:
@@ -1109,19 +1109,19 @@ class AIGenerateReq(BaseModel):
     research_query: Optional[str] = None
 
 
-def _load_series_context(series_id: str) -> str:
+def _load_series_context(series_id: str, compact: bool = False) -> str:
     s_dir = safe_subpath(BOOKS_DIR, series_id)
     chunks = []
     gr = s_dir / "kb/ground-rules.md"
     if gr.exists():
-        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[:3000])
+        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[: (2000 if compact else 3000)])
     for rel, limit in [
-        ("series-bible.md", 3200),
-        ("kb/style/voice-guide.md", 1500),
-        ("kb/style/sensory-visual-continuity-directives.md", 2200),
-        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 2600),
-        ("kb/timeline/master-continuity-ledger.md", 2600),
-        ("kb/secrets/matrix.md", 2400),
+        ("series-bible.md", 2400 if compact else 3200),
+        ("kb/style/voice-guide.md", 1000 if compact else 1500),
+        ("kb/style/sensory-visual-continuity-directives.md", 1200 if compact else 2200),
+        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 1400 if compact else 2600),
+        ("kb/timeline/master-continuity-ledger.md", 1400 if compact else 2600),
+        ("kb/secrets/matrix.md", 1400 if compact else 2400),
     ]:
         p = s_dir / rel
         if p.exists():
@@ -1138,7 +1138,8 @@ def _load_series_context(series_id: str) -> str:
         if not k_dir.exists():
             continue
         lines = []
-        snip_len = 850 if kind == "characters" else 300
+        field_lim = 120 if compact else (240 if kind == "characters" else 160)
+        snip_len = 140 if compact else (320 if kind == "characters" else 180)
         for f in sorted(k_dir.rglob("*.md")):
             meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
             if not meta.get("id"):
@@ -1148,7 +1149,7 @@ def _load_series_context(series_id: str) -> str:
             )
             parent = f" [inside: {meta['parent_id']}]" if meta.get("parent_id") else ""
             summary_fields = " | ".join(
-                f"{k}: {v}" for k, v in meta.items()
+                f"{k}: {' '.join(str(v).split())[:field_lim]}" for k, v in meta.items()
                 if k not in {"id", "name", "title", "parent_id"} and v
             )
             snippet = " ".join(body.split())[:snip_len]
@@ -1157,14 +1158,14 @@ def _load_series_context(series_id: str) -> str:
             chunks.append(f"### {heading}\n" + "\n".join(lines))
 
     # Always inject live dynamic Books & Chapters manifest + recent structural changes so AI never assumes fixed structure
-    live_struct = _build_live_structure_manifest(series_id, max_chars=2600)
+    live_struct = _build_live_structure_manifest(series_id, max_chars=1800 if compact else 2600)
     if live_struct:
         chunks.append("### LIVE SERIES STRUCTURE (DYNAMIC BOOKS & CHAPTERS — ALWAYS OBEY THIS CURRENT STATE)\n" + live_struct)
     cl_path = s_dir / "kb/structure-changelog.md"
     if cl_path.exists():
         cl_txt = cl_path.read_text(encoding="utf-8", errors="ignore").strip()
         if cl_txt:
-            chunks.append("### RECENT DYNAMIC STRUCTURE CHANGES (ADDS / DELETES / MOVES / EDITS)\n" + cl_txt[-1200:])
+            chunks.append("### RECENT DYNAMIC STRUCTURE CHANGES (ADDS / DELETES / MOVES / EDITS)\n" + cl_txt[-(800 if compact else 1200):])
 
     return "\n\n".join(chunks)
 
