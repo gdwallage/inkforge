@@ -5801,6 +5801,55 @@ def get_author_substack_kit(author_id: str):
     }
 
 
+def _md_to_substack_doc(md_text: str) -> str:
+    """Convert Markdown text into Substack ProseMirror JSON string (preserving bold/italic/headings/bullets)."""
+    content: List[Dict[str, Any]] = []
+    for block in re.split(r"\n\s*\n", (md_text or "").strip()):
+        b = block.strip()
+        if not b:
+            continue
+        if b.startswith("#"):
+            lvl = min(3, len(b) - len(b.lstrip("#")))
+            txt = b[lvl:].strip()
+            content.append({"type": "heading", "attrs": {"level": lvl}, "content": [{"type": "text", "text": txt}]})
+        elif b.startswith(("- ", "* ")):
+            items = []
+            for line in b.splitlines():
+                lt = re.sub(r"^[-*]\s+", "", line.strip())
+                if lt:
+                    items.append({"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": lt}]}]})
+            if items:
+                content.append({"type": "bulletList", "content": items})
+        else:
+            clean = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", b)
+            content.append({"type": "paragraph", "content": [{"type": "text", "text": clean}]})
+    return json.dumps({"type": "doc", "content": content or [{"type": "paragraph", "content": [{"type": "text", "text": ""}]}]})
+
+
+async def _substack_create_draft(pub_base: str, sid_cookie: str, title: str, subtitle: str, md_body: str, publish_live: bool = False) -> Dict[str, Any]:
+    hdrs = {"User-Agent": "Mozilla/5.0", "Origin": pub_base, "Referer": f"{pub_base}/publish/post", "Content-Type": "application/json"}
+    async with httpx.AsyncClient(timeout=30.0, cookies={"substack.sid": sid_cookie}) as client:
+        pr_pub = await client.get(f"{pub_base}/api/v1/publication", headers=hdrs)
+        pr_pub.raise_for_status()
+        author_id_num = pr_pub.json().get("author_id")
+        payload: Dict[str, Any] = {
+            "draft_title": title,
+            "draft_subtitle": subtitle,
+            "draft_body": _md_to_substack_doc(md_body),
+            "type": "newsletter",
+        }
+        if author_id_num:
+            payload["draft_bylines"] = [{"id": author_id_num, "is_guest": False}]
+        dr = await client.post(f"{pub_base}/api/v1/drafts", json=payload, headers=hdrs)
+        dr.raise_for_status()
+        draft_id = dr.json().get("id")
+        if publish_live and draft_id:
+            pr = await client.post(f"{pub_base}/api/v1/drafts/{draft_id}/publish", json={"send": True}, headers=hdrs)
+            pr.raise_for_status()
+            return {"ok": True, "method": "substack_sid", "status": "published_live", "draft_id": draft_id, "pub_url": pub_base}
+        return {"ok": True, "method": "substack_sid", "status": "draft_created", "draft_id": draft_id, "pub_url": f"{pub_base}/publish/post/{draft_id}"}
+
+
 @app.post("/api/substack/push-welcome")
 async def push_substack_welcome_post(author_id: str = "helena-drake"):
     """Push the author's pinned 'Start Here' Welcome Post directly to Substack Drafts."""
@@ -5816,26 +5865,16 @@ async def push_substack_welcome_post(author_id: str = "helena-drake"):
         raise HTTPException(400, "No substack.sid cookie configured for this author")
     from urllib.parse import urlparse
     parsed = urlparse(sub_url if sub_url.startswith("http") else f"https://{sub_url}")
-    if parsed.path.strip("/").startswith("@"):
-        pub_base = f"https://{parsed.path.strip('/').lstrip('@')}.substack.com"
-    else:
-        pub_base = f"{parsed.scheme}://{parsed.netloc}"
-    import markdown as md_lib
-    html_body = md_lib.markdown(kit["start_here"] or kit["about"])
+    pub_base = f"https://{parsed.path.strip('/').lstrip('@')}.substack.com" if parsed.path.strip("/").startswith("@") else f"{parsed.scheme}://{parsed.netloc}"
     try:
-        async with httpx.AsyncClient(timeout=30.0, cookies={"substack.sid": sid_cookie}) as client:
-            dr = await client.post(
-                f"{pub_base}/api/v1/drafts",
-                json={
-                    "draft_title": "Start Here: Why I Left the Margin Uncut",
-                    "draft_subtitle": "Suburban noir, neurodivergent pattern recognition, and the women who stop accommodating.",
-                    "draft_body": html_body,
-                    "type": "newsletter",
-                },
-            )
-            dr.raise_for_status()
-            d_id = dr.json().get("id")
-            return {"ok": True, "status": "draft_created", "draft_id": d_id, "pub_url": f"{pub_base}/publish/post/{d_id}"}
+        return await _substack_create_draft(
+            pub_base,
+            sid_cookie,
+            "Start Here: Why I Left the Margin Uncut",
+            "Suburban noir, neurodivergent pattern recognition, and the women who stop accommodating.",
+            kit["start_here"] or kit["about"],
+            publish_live=False,
+        )
     except Exception as e:
         raise HTTPException(502, f"Substack welcome draft push failed ({pub_base}): {e}")
 
@@ -5916,26 +5955,22 @@ async def publish_chapter_to_substack(req: SubstackPublishReq):
         else:
             pub_base = f"{parsed.scheme}://{parsed.netloc}"
         try:
-            async with httpx.AsyncClient(timeout=30.0, cookies={"substack.sid": sid_cookie}) as client:
-                dr = await client.post(
-                    f"{pub_base}/api/v1/drafts",
-                    json={"draft_title": fmt["title"], "draft_subtitle": fmt.get("subtitle", ""), "draft_body": full_html, "type": "newsletter"},
-                )
-                dr.raise_for_status()
-                draft_data = dr.json()
-                draft_id = draft_data.get("id")
-                ch_file = safe_subpath(BOOKS_DIR, req.chapter_path)
-                if ch_file.exists():
-                    cm, cb = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
-                    cm["substack_draft_id"] = draft_id
-                    cm["substack_status"] = "live" if req.publish_live else "draft"
-                    ch_file.write_text(dump_frontmatter(cm, cb), encoding="utf-8")
-                    _auto_commit_series_git(req.series_id, f"Substack {cm['substack_status']} for {ch_file.name}")
-                if req.publish_live and draft_id:
-                    pr = await client.post(f"{pub_base}/api/v1/drafts/{draft_id}/publish", json={"send": True})
-                    pr.raise_for_status()
-                    return {"ok": True, "method": "substack_sid", "status": "published_live", "draft_id": draft_id, "pub_url": pub_base}
-                return {"ok": True, "method": "substack_sid", "status": "draft_created", "draft_id": draft_id, "pub_url": f"{pub_base}/publish/post/{draft_id}"}
+            res = await _substack_create_draft(
+                pub_base,
+                sid_cookie,
+                fmt["title"],
+                fmt.get("subtitle", ""),
+                fmt["markdown"] + (f"\n\n---\n\n*By **{pen_name}** · {sub_name} ({sub_url})*" if req.include_footer else ""),
+                publish_live=req.publish_live,
+            )
+            ch_file = safe_subpath(BOOKS_DIR, req.chapter_path)
+            if ch_file.exists():
+                cm, cb = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
+                cm["substack_draft_id"] = res.get("draft_id")
+                cm["substack_status"] = "live" if req.publish_live else "draft"
+                ch_file.write_text(dump_frontmatter(cm, cb), encoding="utf-8")
+                _auto_commit_series_git(req.series_id, f"Substack {cm['substack_status']} for {ch_file.name}")
+            return res
         except Exception as e:
             raise HTTPException(502, f"Substack session-cookie push failed ({pub_base}): {e}")
 
