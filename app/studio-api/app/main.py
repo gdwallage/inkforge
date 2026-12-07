@@ -2637,9 +2637,9 @@ async def ai_ghostwrite(req: GhostwriteReq):
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
 
 
-@app.post("/api/ai/ensemble-rewrite")
-async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
-    """Run multiple named writer models per scene, compare/contrast their strengths, and merge into one definitive chapter."""
+async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Optional[Any] = None) -> Dict[str, Any]:
+    """Batch by writer model (1 VRAM load per model for all scenes) then judge/merge all scenes,
+    preventing Ollama model-swap thrashing and HTTP timeouts."""
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "Chapter not found")
@@ -2652,79 +2652,87 @@ async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
     heading_line, beat_comment, raw_scenes, had_explicit_breaks = _split_chapter_into_scenes(
         body, fallback_title=str(meta.get("title") or target.stem), chapter_num=meta.get("chapter_number", "")
     )
-    writers = [m.strip() for m in req.writer_models if m and m.strip()] or ["chat-large", "prose-12b"]
+    writers = [m.strip() for m in req.writer_models if m and m.strip()] or ["chat-large", "prose-12b", "author-deep"]
     judge = (req.judge_model or "planner-24b").strip()
     sys_blob = "\n\n".join(sys_parts)
+    num_scenes = len(raw_scenes)
 
-    async def _draft_scene(client: httpx.AsyncClient, model_name: str, scene_prompt: str) -> tuple[str, str]:
-        resp = await client.post(
-            f"{LITELLM_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-            json={
-                "model": model_name,
-                "messages": [
-                    {"role": "system", "content": sys_blob},
-                    {"role": "user", "content": scene_prompt},
-                ],
-                "temperature": 0.78,
-                "max_tokens": 4096,
-            },
-        )
-        resp.raise_for_status()
-        txt = resp.json()["choices"][0]["message"]["content"].strip()
-        txt = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", txt, flags=re.IGNORECASE).strip()
-        return model_name, txt
-
-    merged_scenes: List[str] = []
-    compare_notes: List[Dict[str, Any]] = []
-    prev_tail = ""
+    # drafts_by_scene[s_idx][writer_model] = prose
+    drafts_by_scene: List[Dict[str, str]] = [{} for _ in range(num_scenes)]
+    errors_by_scene: List[List[str]] = [[] for _ in range(num_scenes)]
 
     async with httpx.AsyncClient(timeout=240.0) as client:
-        for s_idx, scene_txt in enumerate(raw_scenes, start=1):
-            scene_prompt = (
-                f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
-                "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words, "
-                "weaving in all open Editor/Reader Review comments and character-grounded research nuances. "
-                "Use STRICT British English (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
-                "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
-                + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
-                + (f"\nBridge smoothly from Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
-                + f"\nOriginal Scene {s_idx}:\n{scene_txt}"
-            )
-            results = await asyncio.gather(
-                *[_draft_scene(client, w, scene_prompt) for w in writers],
-                return_exceptions=True,
-            )
-            drafts: List[tuple[str, str]] = []
-            errors: List[str] = []
-            for idx_r, res_r in enumerate(results):
-                if isinstance(res_r, Exception):
-                    errors.append(f"{writers[idx_r]}: {res_r}")
-                elif res_r[1]:
-                    drafts.append(res_r)
+        # Pass 1..K: Keep ONE writer model hot in VRAM across all scenes (eliminates 3x-4x cold swaps!)
+        for w_idx, w_model in enumerate(writers, start=1):
+            prev_tail = ""
+            for s_idx, scene_txt in enumerate(raw_scenes, start=1):
+                if progress_cb:
+                    progress_cb(f"Writer {w_idx}/{len(writers)} ({w_model}) · Scene {s_idx}/{num_scenes}...")
+                scene_prompt = (
+                    f"Task: Re-write and expand Scene {s_idx} of {num_scenes} for '{meta.get('title', target.stem)}'.\n"
+                    "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words, "
+                    "weaving in all open Editor/Reader Review comments and character-grounded research nuances. "
+                    "Use STRICT British English (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
+                    "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
+                    + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
+                    + (f"\nBridge smoothly from Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
+                    + f"\nOriginal Scene {s_idx}:\n{scene_txt}"
+                )
+                try:
+                    resp = await client.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": w_model,
+                            "messages": [
+                                {"role": "system", "content": sys_blob},
+                                {"role": "user", "content": scene_prompt},
+                            ],
+                            "temperature": 0.78,
+                            "max_tokens": 4096,
+                        },
+                    )
+                    resp.raise_for_status()
+                    txt = resp.json()["choices"][0]["message"]["content"].strip()
+                    txt = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", txt, flags=re.IGNORECASE).strip()
+                    if txt:
+                        drafts_by_scene[s_idx - 1][w_model] = txt
+                        prev_tail = txt[-600:]
+                except Exception as e:
+                    errors_by_scene[s_idx - 1].append(f"{w_model}: {e}")
 
-            if not drafts:
+        # Final Pass: Keep Judge model hot in VRAM across all scenes to Compare/Contrast/Merge
+        merged_scenes: List[str] = []
+        compare_notes: List[Dict[str, Any]] = []
+        merged_tail = ""
+        for s_idx in range(1, num_scenes + 1):
+            drafts_map = drafts_by_scene[s_idx - 1]
+            errors = errors_by_scene[s_idx - 1]
+            if not drafts_map:
                 raise HTTPException(502, f"All writer models failed on Scene {s_idx}: {'; '.join(errors)}")
 
+            drafts = list(drafts_map.items())
             variant_stats = [
                 {"model": m_name, "words": lint_prose(txt)["word_count"], "score": lint_prose(txt)["quality_score"]}
                 for m_name, txt in drafts
             ]
-
             if len(drafts) == 1:
                 chosen_prose = drafts[0][1]
                 rationale = f"Single surviving draft ({drafts[0][0]}); others errored: {'; '.join(errors)}"
             else:
+                if progress_cb:
+                    progress_cb(f"Judge ({judge}) · Comparing & Merging Scene {s_idx}/{num_scenes}...")
                 drafts_block = "\n\n".join(
                     f"=== DRAFT FROM {m_name} ({lint_prose(txt)['word_count']} words) ===\n{txt}"
                     for m_name, txt in drafts
                 )
                 judge_prompt = (
-                    f"You are InkForge's Senior Editor & Merger for Scene {s_idx} of {len(raw_scenes)} ('{meta.get('title', target.stem)}').\n"
+                    f"You are InkForge's Senior Editor & Merger for Scene {s_idx} of {num_scenes} ('{meta.get('title', target.stem)}').\n"
                     "1. Briefly COMPARE & CONTRAST the drafts below (1 concise bullet per model: strongest sensory/dialogue lines vs. weaknesses/US-isms).\n"
                     "2. MERGE the single definitive British-English scene (~1,000-1,250 words) combining the sharpest beats, UK realism, "
                     "character research accuracy, and open editor review fixes from across the drafts.\n"
-                    "Format your response EXACTLY as:\n"
+                    + (f"Bridge smoothly from the end of merged Scene {s_idx - 1}:\n{merged_tail}\n" if merged_tail else "")
+                    + "Format your response EXACTLY as:\n"
                     "### COMPARE\n- ...\n\n### MERGED SCENE\n<merged prose only, no chapter heading>"
                 )
                 try:
@@ -2752,7 +2760,6 @@ async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
                         chosen_prose = jout
                         rationale = "Merged by judge (unformatted)."
                 except Exception as je:
-                    # Fallback to highest-scoring draft if judge fails
                     best = max(drafts, key=lambda d: lint_prose(d[1])["quality_score"])
                     chosen_prose = best[1]
                     rationale = f"Judge ({judge}) failed ({je}); selected best draft ({best[0]})."
@@ -2760,7 +2767,7 @@ async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
             chosen_prose = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", chosen_prose, flags=re.IGNORECASE).strip()
             merged_scenes.append(chosen_prose)
             compare_notes.append({"scene": s_idx, "variants": variant_stats, "errors": errors, "compare": rationale})
-            prev_tail = chosen_prose[-600:]
+            merged_tail = chosen_prose[-600:]
 
     joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
     header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
@@ -2799,6 +2806,58 @@ async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
         "rag_pending": rag_pending,
         "open_reviews": [r["file"] for r in linked_reviews],
     }
+
+
+@app.post("/api/ai/ensemble-rewrite")
+async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
+    return await _execute_ensemble_rewrite(req)
+
+
+@app.post("/api/ai/ensemble-job")
+async def start_ensemble_job(req: EnsembleRewriteReq):
+    """Run Multi-Model Ensemble Compare/Merge as an async background job (zero Cloudflare/HTTP timeout)."""
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    job_id = str(uuid.uuid4())[:10]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "title": f"Ensemble Merge: {target.stem}",
+        "status": "running",
+        "progress": f"Starting {', '.join(req.writer_models)} → {req.judge_model}...",
+        "summary": "",
+        "error": "",
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+
+    async def _runner():
+        job = AUGMENT_JOBS[job_id]
+        try:
+            res = await _execute_ensemble_rewrite(req, progress_cb=lambda msg: job.update(progress=msg))
+            raw = target.read_text(encoding="utf-8", errors="ignore")
+            meta, _ = parse_frontmatter(raw)
+            target.write_text(dump_frontmatter(meta, res["prose"]), encoding="utf-8")
+            for rev_path in res.get("open_reviews", []):
+                try:
+                    resolve_review_item(ResolveReviewReq(review_path=rev_path, item_match=target.stem))
+                except Exception:
+                    pass
+            _auto_commit_series_git(req.series_id, f"Multi-model ensemble merge for {target.name}")
+            job.update(
+                status="done",
+                progress="Ensemble Merge Complete!",
+                summary=(
+                    f"Merged {res['scenes_merged']} scenes ({res['lint']['word_count']} words, score {res['lint']['quality_score']}/100).\n"
+                    f"Writers: {', '.join(res['writer_models'])} | Judge: {res['judge_model']}\n"
+                    f"Compare report: {res.get('compare_report_path', '')}"
+                ),
+            )
+        except Exception as e:
+            job.update(status="error", progress="Failed", error=str(e), summary=f"Ensemble error: {e}")
+
+    asyncio.create_task(_runner())
+    return {"job_id": job_id, "status": "running"}
 
 
 class BatchedGhostwriteReq(BaseModel):

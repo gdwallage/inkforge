@@ -1446,13 +1446,10 @@ async function ensembleMergeChapter() {
   if (!currentFilePath) return toast("Select a chapter first");
   const btn = document.getElementById("gwEnsembleBtn");
   const origLabel = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "⚖️ Merging models..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "⚖️ Queuing..."; }
   try {
     await saveCurrentFile();
-    const ed = document.getElementById("editorBody");
-    lastEditorSnapshot = ed.value;
-    toast("Running chat-large, prose-12b & author-deep per scene, then merging via planner-24b...");
-    const res = await api("/api/ai/ensemble-rewrite", {
+    const res = await api("/api/ai/ensemble-job", {
       method: "POST",
       body: JSON.stringify({
         series_id: currentSeriesId,
@@ -1463,9 +1460,8 @@ async function ensembleMergeChapter() {
         include_research: document.getElementById("aiIncludeResearch")?.checked ?? true,
       }),
     });
-    ed.value = res.prose;
-    await saveCurrentFile();
-    toast(`Ensemble merged ${res.scenes_merged} scenes (${res.lint.word_count} words)! Compare report: ${res.compare_report_path}`);
+    toast("Multi-model ensemble job queued (no timeout)! Watch live progress in Background Jobs.");
+    if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
   } catch (e) {
     toast("Ensemble merge error: " + e.message);
   } finally {
