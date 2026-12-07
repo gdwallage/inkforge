@@ -2646,6 +2646,8 @@ async function selectAuthor(aid) {
   document.getElementById("authLinkedSeries").value = (m.linked_series || []).join(", ");
   document.getElementById("authSubstackName").value = m.substack_name || "";
   document.getElementById("authSubstackUrl").value = m.substack_url || "";
+  document.getElementById("authSubstackEmail").value = m.substack_post_email || "";
+  document.getElementById("authSubstackSid").value = m.substack_sid || "";
   document.getElementById("authInstagram").value = h.instagram || "";
   document.getElementById("authBluesky").value = h.bluesky || "";
   document.getElementById("authTiktok").value = h.tiktok || "";
@@ -2697,6 +2699,8 @@ async function saveAuthor() {
       voice_tts_id: document.getElementById("authVoiceTts").value,
       substack_name: document.getElementById("authSubstackName").value.trim(),
       substack_url: document.getElementById("authSubstackUrl").value.trim(),
+      substack_post_email: document.getElementById("authSubstackEmail").value.trim(),
+      substack_sid: document.getElementById("authSubstackSid").value.trim(),
       handles: {
         substack: document.getElementById("authSubstackUrl").value.trim(),
         instagram: document.getElementById("authInstagram").value.trim(),
@@ -2772,3 +2776,24 @@ async function generateAuthorAvatar() {
 
 loadAuthors();
 init();
+
+async function autoPublishSubstack(publishLive) {
+  const path = document.getElementById("substackChapterSelect")?.value;
+  if (!path) return toast("Select a chapter first");
+  if (publishLive && !confirm("Publish this chapter LIVE to Substack subscribers?")) return;
+  try {
+    const res = await api("/api/substack/publish", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        chapter_path: path,
+        author_id: currentAuthorId || "",
+        publish_live: !!publishLive,
+      }),
+    });
+    document.getElementById("substackPreview").textContent = JSON.stringify(res, null, 2);
+    toast(`Substack ${res.status} via ${res.method}!`);
+  } catch (e) {
+    toast("Substack publish error: " + e.message);
+  }
+}

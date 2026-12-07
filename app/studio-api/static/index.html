@@ -610,7 +610,11 @@
               <input id="authLinkedSeries" style="width:100%;box-sizing:border-box;" placeholder="Linked Series IDs (comma-separated, e.g. suburban-secrets)" />
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <input id="authSubstackName" style="flex:1;min-width:130px;" placeholder="Substack Publication Name" />
-                <input id="authSubstackUrl" style="flex:1;min-width:150px;" placeholder="Substack URL" />
+                <input id="authSubstackUrl" style="flex:1;min-width:150px;" placeholder="Substack URL (https://substack.com/@byhelenadrake)" />
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input id="authSubstackEmail" style="flex:1;min-width:150px;" placeholder="Substack Secret Post Email (optional)" />
+                <input id="authSubstackSid" type="password" style="flex:1;min-width:150px;" placeholder="Substack substack.sid Cookie (for 1-click push)" />
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <input id="authInstagram" style="flex:1;min-width:110px;" placeholder="Instagram (@...)" />
@@ -679,6 +683,8 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn" onclick="copySubstackRich()">📋 Copy Rich HTML</button>
             <button class="btn" onclick="copySubstackMd()">Copy Markdown</button>
+            <button class="btn primary" onclick="autoPublishSubstack(false)" title="Push directly to Substack Drafts using Author Persona credentials">🚀 Push Substack Draft</button>
+            <button class="btn" onclick="autoPublishSubstack(true)" title="Publish live to Substack using Author Persona credentials">🌐 Publish Live</button>
             <a href="https://substack.com/publish/post" target="_blank" class="btn" style="text-decoration:none;">Open Substack Editor ↗</a>
           </div>
           <div id="substackPreview" class="output-box" style="max-height:22vh;">Select a chapter and click Format.</div>

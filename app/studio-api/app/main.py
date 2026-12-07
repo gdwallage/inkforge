@@ -5571,6 +5571,8 @@ def list_authors(series_id: str = ""):
             "voice_tts_id": item["meta"].get("voice_tts_id", "bf_isabella"),
             "substack_name": item["meta"].get("substack_name", ""),
             "substack_url": item["meta"].get("substack_url", ""),
+            "substack_post_email": item["meta"].get("substack_post_email", ""),
+            "has_substack_sid": bool(item["meta"].get("substack_sid")),
             "handles": item["meta"].get("handles") or {},
             "media_count": len(item["media"]),
         })
@@ -5598,6 +5600,8 @@ class AuthorSaveReq(BaseModel):
     substack_name: str = ""
     substack_url: str = ""
     substack_tagline: str = ""
+    substack_post_email: str = ""
+    substack_sid: str = ""
     handles: Dict[str, str] = {}
     body: str = ""
 
@@ -5621,6 +5625,8 @@ def create_author(req: AuthorSaveReq):
         "substack_name": req.substack_name,
         "substack_url": req.substack_url,
         "substack_tagline": req.substack_tagline,
+        "substack_post_email": req.substack_post_email,
+        "substack_sid": req.substack_sid,
         "handles": req.handles,
     }
     body = req.body.strip() or f"# Author Persona Dossier: {req.pen_name}\n\n## 1. Identity & Brand Foundations\n\n## 2. Back of the Book Bios\n\n## 3. Voice & Boundaries\n"
@@ -5646,6 +5652,8 @@ def update_author(author_id: str, req: AuthorSaveReq):
         "substack_name": req.substack_name,
         "substack_url": req.substack_url,
         "substack_tagline": req.substack_tagline,
+        "substack_post_email": req.substack_post_email,
+        "substack_sid": req.substack_sid,
         "handles": req.handles,
     }
     (a_dir / "persona.md").write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
@@ -5740,3 +5748,101 @@ async def narrate_author_bio(author_id: str):
             return {"ok": True, "url": f"/api/authors/{author_id}/media/{out_file.name}", "voice": voice, "bytes": len(r.content)}
     except Exception as e:
         raise HTTPException(502, f"Author bio TTS failed: {e}")
+
+
+class SubstackPublishReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    author_id: str = ""
+    publish_live: bool = False
+    include_footer: bool = True
+
+
+@app.post("/api/substack/publish")
+async def publish_chapter_to_substack(req: SubstackPublishReq):
+    """Auto-push a formatted chapter to Substack as a Draft or Live Post using the linked Author Persona's
+    substack_post_email (via SMTP/n8n) or substack_sid cookie."""
+    fmt = format_chapter_for_substack(req.chapter_path, PUBLIC_BASE_URL, include_footer=req.include_footer)
+    # Resolve Author Persona
+    persona = None
+    if req.author_id:
+        a_dir = safe_subpath(AUTHORS_DIR, req.author_id)
+        if (a_dir / "persona.md").exists():
+            persona = _read_author_persona(a_dir)
+    else:
+        AUTHORS_DIR.mkdir(parents=True, exist_ok=True)
+        for d in sorted(AUTHORS_DIR.iterdir()):
+            if d.is_dir() and (d / "persona.md").exists():
+                p = _read_author_persona(d)
+                if req.series_id in [str(s) for s in (p["meta"].get("linked_series") or [])]:
+                    persona = p
+                    break
+    if not persona:
+        raise HTTPException(400, "No Author Persona linked to this series. Configure one under Author Personas.")
+
+    pm = persona["meta"]
+    pen_name = pm.get("pen_name") or persona["id"]
+    sub_name = pm.get("substack_name") or "Substack"
+    sub_url = str(pm.get("substack_url") or "").strip()
+    post_email = str(pm.get("substack_post_email") or "").strip()
+    sid_cookie = str(pm.get("substack_sid") or "").strip()
+
+    footer_html = f"<hr><p><em>By <strong>{pen_name}</strong> · {sub_name} ({sub_url})</em></p>"
+    full_html = fmt["html"] + (footer_html if req.include_footer else "")
+
+    # Path 1: Official Email-to-Post via n8n webhook or SMTP
+    n8n_hook = os.getenv("N8N_SUBSTACK_WEBHOOK", "").strip()
+    if post_email and n8n_hook:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            r = await client.post(n8n_hook, json={"to": post_email, "subject": fmt["title"], "html": full_html, "markdown": fmt["markdown"]})
+            r.raise_for_status()
+        return {"ok": True, "method": "n8n_email_to_post", "status": "draft_emailed", "title": fmt["title"], "author": pen_name}
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if post_email and smtp_host:
+        import smtplib
+        from email.mime.text import MIMEText
+        msg = MIMEText(full_html, "html", "utf-8")
+        msg["Subject"] = fmt["title"]
+        msg["From"] = os.getenv("SMTP_FROM", GIT_AUTHOR_EMAIL)
+        msg["To"] = post_email
+        port = int(os.getenv("SMTP_PORT", "587"))
+        with smtplib.SMTP(smtp_host, port, timeout=20) as srv:
+            if os.getenv("SMTP_TLS", "true").lower() == "true":
+                srv.starttls()
+            if os.getenv("SMTP_USER"):
+                srv.login(os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASS", ""))
+            srv.send_message(msg)
+        return {"ok": True, "method": "smtp_email_to_post", "status": "draft_emailed", "title": fmt["title"], "author": pen_name}
+
+    # Path 2: Substack Session Cookie (substack.sid)
+    if sid_cookie:
+        # Derive publication subdomain host (e.g. byhelenadrake.substack.com)
+        from urllib.parse import urlparse
+        parsed = urlparse(sub_url if sub_url.startswith("http") else f"https://{sub_url}")
+        if parsed.path.strip("/").startswith("@"):
+            handle = parsed.path.strip("/").lstrip("@")
+            pub_base = f"https://{handle}.substack.com"
+        else:
+            pub_base = f"{parsed.scheme}://{parsed.netloc}"
+        try:
+            async with httpx.AsyncClient(timeout=30.0, cookies={"substack.sid": sid_cookie}) as client:
+                dr = await client.post(
+                    f"{pub_base}/api/v1/drafts",
+                    json={"draft_title": fmt["title"], "draft_subtitle": fmt.get("subtitle", ""), "draft_body": full_html, "type": "newsletter"},
+                )
+                dr.raise_for_status()
+                draft_data = dr.json()
+                draft_id = draft_data.get("id")
+                if req.publish_live and draft_id:
+                    pr = await client.post(f"{pub_base}/api/v1/drafts/{draft_id}/publish", json={"send": True})
+                    pr.raise_for_status()
+                    return {"ok": True, "method": "substack_sid", "status": "published_live", "draft_id": draft_id, "pub_url": pub_base}
+                return {"ok": True, "method": "substack_sid", "status": "draft_created", "draft_id": draft_id, "pub_url": f"{pub_base}/publish/post/{draft_id}"}
+        except Exception as e:
+            raise HTTPException(502, f"Substack session-cookie push failed ({pub_base}): {e}")
+
+    raise HTTPException(
+        400,
+        "Substack auto-publish not yet armed on this Author Persona. Add either your Substack Secret Post Email (with SMTP/N8N_SUBSTACK_WEBHOOK) or your substack.sid session cookie in Author Personas."
+    )
