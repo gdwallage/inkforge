@@ -1442,6 +1442,37 @@ async function ghostwriteChapter(action) {
   }
 }
 
+async function ensembleMergeChapter() {
+  if (!currentFilePath) return toast("Select a chapter first");
+  const btn = document.getElementById("gwEnsembleBtn");
+  const origLabel = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⚖️ Merging models..."; }
+  try {
+    await saveCurrentFile();
+    const ed = document.getElementById("editorBody");
+    lastEditorSnapshot = ed.value;
+    toast("Running chat-large, prose-12b & author-deep per scene, then merging via planner-24b...");
+    const res = await api("/api/ai/ensemble-rewrite", {
+      method: "POST",
+      body: JSON.stringify({
+        series_id: currentSeriesId,
+        chapter_path: currentFilePath,
+        direction: document.getElementById("ghostDirection")?.value || "",
+        heat_level: parseInt(document.getElementById("metaHeat")?.value || "1", 10),
+        skill_ids: workflowStageSkills.stage_4_author || Array.from(selectedSkillIds),
+        include_research: document.getElementById("aiIncludeResearch")?.checked ?? true,
+      }),
+    });
+    ed.value = res.prose;
+    await saveCurrentFile();
+    toast(`Ensemble merged ${res.scenes_merged} scenes (${res.lint.word_count} words)! Compare report: ${res.compare_report_path}`);
+  } catch (e) {
+    toast("Ensemble merge error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
+}
+
 async function ghostwriteBatched() {
   if (!currentFilePath) return toast("Select a chapter first");
   const segs = parseInt(prompt("How many sequential segments should LiteLLM ghostwrite? (2–8, ~500 words each)", "4") || "0", 10);
@@ -2287,7 +2318,8 @@ async function saveUploadEdit(slug, runTarget = "") {
 async function runAutopilot(action) {
   const labels = {
     plan_all_books: "AI-plan all chapters across every book in this series",
-    ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (4 segments per chapter, auto-saved)",
+    ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (or rewrite chapters with open reviews)",
+    ensemble_book: "Multi-model compare/contrast & merge across every chapter in the active Book (writes compare reports to kb/reviews/)",
     ghostwrite_series: "Ghostwrite ALL undrafted chapters across EVERY Book in this Series",
     ghostwrite_all_series: "Ghostwrite ALL undrafted chapters across EVERY Series in InkForge",
     editorial_book: "Run Stage 5 De-AI, Ground Rules & Dynamic Continuity Polish across every drafted chapter in the active Book",

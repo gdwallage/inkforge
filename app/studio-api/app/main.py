@@ -2337,12 +2337,156 @@ async def ai_plan_chapters(req: PlanChaptersReq):
 class GhostwriteReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
-    action: str = "paragraphs"  # paragraphs | full_scene | beats | rewrite_ending
+    action: str = "paragraphs"  # paragraphs | full_scene | beats | rewrite_ending | rewrite_chapter
     direction: str = ""
     heat_level: int = 1
     model: Optional[str] = None
     skill_ids: List[str] = []
     include_research: bool = True
+
+
+class EnsembleRewriteReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    writer_models: List[str] = ["chat-large", "prose-12b", "author-deep"]
+    judge_model: str = "planner-24b"
+    direction: str = ""
+    heat_level: int = 1
+    skill_ids: List[str] = []
+    include_research: bool = True
+    save_compare_report: bool = True
+
+
+def _split_chapter_into_scenes(body: str, fallback_title: str = "", chapter_num: Any = "") -> tuple[str, str, List[str], bool]:
+    """Split a chapter body into (heading_line, beat_comment, scenes_list, had_explicit_breaks)."""
+    lines_b = body.splitlines()
+    heading_line = ""
+    rest_start = 0
+    if lines_b and lines_b[0].lstrip().startswith("# "):
+        heading_line = lines_b[0].strip()
+        rest_start = 1
+    rest_txt = "\n".join(lines_b[rest_start:]).lstrip()
+    beat_comment = ""
+    bm = re.match(r"^(<!--\s*Scene Beat Sheet[\s\S]*?-->)\s*", rest_txt, flags=re.IGNORECASE)
+    if bm:
+        beat_comment = bm.group(1).strip()
+        rest_txt = rest_txt[bm.end():].lstrip()
+
+    raw_scenes = [s.strip() for s in re.split(r"\n\s*(?:---|\*\*\*|\*\s+\*\s+\*)\s*\n", rest_txt) if s.strip()]
+    had_explicit_breaks = len(raw_scenes) > 1
+    if not had_explicit_breaks:
+        paras = [p.strip() for p in re.split(r"\n\s*\n", rest_txt) if p.strip()]
+        total_w = sum(len(p.split()) for p in paras)
+        target_scenes = max(2, min(4, round(total_w / 800) or 3))
+        per_scene_w = max(450, total_w // target_scenes)
+        raw_scenes = []
+        cur_p: List[str] = []
+        cur_w = 0
+        for p in paras:
+            pw = len(p.split())
+            if cur_p and cur_w >= per_scene_w and len(raw_scenes) < target_scenes - 1:
+                raw_scenes.append("\n\n".join(cur_p))
+                cur_p = [p]
+                cur_w = pw
+            else:
+                cur_p.append(p)
+                cur_w += pw
+        if cur_p:
+            raw_scenes.append("\n\n".join(cur_p))
+    if not heading_line and fallback_title:
+        prefix = f"Chapter {chapter_num}: " if chapter_num else ""
+        heading_line = f"# {prefix}{fallback_title}"
+    return heading_line, beat_comment, raw_scenes, had_explicit_breaks
+
+
+async def _prepare_ghostwrite_context(
+    series_id: str,
+    chapter_path: str,
+    meta: Dict[str, Any],
+    body: str,
+    direction: str,
+    heat_level: int,
+    skill_ids: List[str],
+    include_research: bool,
+) -> tuple[List[str], List[Dict[str, Any]], List[Dict[str, str]], List[Dict[str, str]], str, str]:
+    """Build shared system prompt parts, RAG hits, pending queries, and linked reviews for Ghostwriter & Ensemble."""
+    all_skills = {s["id"]: s for s in discover_skills()}
+    skill_blocks = [
+        f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
+        for sid in skill_ids if sid in all_skills
+    ]
+    sys_parts = [
+        "You are InkForge, the user's dedicated British fiction ghostwriter.",
+        f"POV: {meta.get('pov', 'Gemma Lewis')} | Tone: {meta.get('tone', 'Suburban Noir / Dark Comedy')} | Heat Level: {heat_level}/5.",
+        "Use strict British English spelling and idiom (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat). Never add meta-commentary.",
+    ]
+    if skill_blocks:
+        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
+    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(series_id, compact=True))
+    target = safe_subpath(BOOKS_DIR, chapter_path)
+    cont_win = _build_chapter_continuity_window(target)
+    if cont_win:
+        sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
+
+    book_id_guess = next((p for p in Path(chapter_path).parts if p.startswith("book-")), "")
+    linked_reviews = _collect_linked_reviews(
+        series_id, target_id=chapter_path, target_type="chapter", book_id=book_id_guess
+    )
+    if linked_reviews:
+        sys_parts.append(
+            "=== OPEN EDITOR / READER REVIEW COMMENTS FOR THIS CHAPTER (ADDRESS WHEN REVISING/DRAFTING) ===\n"
+            + "\n\n".join(f"[{r['title']}]\n{r['summary']}" for r in linked_reviews)
+        )
+
+    rag_sources: List[Dict[str, Any]] = []
+    rag_pending: List[Dict[str, str]] = []
+    if include_research:
+        beat_m = re.search(r"<!--\s*Scene Beat Sheet[^:]*:([\s\S]*?)-->", body, flags=re.IGNORECASE)
+        beat_txt = beat_m.group(1).strip() if beat_m else ""
+        clean_dir = re.sub(r"Segment\s+\d+\s+of\s+\d+\s+for\s+this\s+chapter\.?\s*", "", direction or "", flags=re.IGNORECASE).strip()
+        q_parts = [
+            str(meta.get("title") or ""),
+            str(meta.get("pov") or ""),
+            str(meta.get("tone") or ""),
+            beat_txt[:600] or " ".join(body.split())[:350],
+            clean_dir[:300],
+        ]
+        q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
+        raw_hits = await _search_research_chunks(series_id, q, limit=5)
+        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.70]
+        if hits:
+            rag_sources = [
+                {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
+                for h in hits
+            ]
+            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media & RAG) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
+
+        haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
+        char_hits, rag_pending = await _collect_character_rag_hits(series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
+        if char_hits:
+            existing_titles = {s["title"] for s in rag_sources}
+            for h in char_hits:
+                if h["title"] not in existing_titles:
+                    rag_sources.append({
+                        "title": h["title"],
+                        "media_type": h.get("media_type", ""),
+                        "score": round(float(h.get("score", 0.0)), 3),
+                        "character": h.get("character", ""),
+                    })
+                    existing_titles.add(h["title"])
+            sys_parts.append(
+                "=== CHARACTER-GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n"
+                + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{h['content']}" for h in char_hits)
+            )
+        if rag_pending:
+            sys_parts.append(
+                "=== PENDING VECTOR QUERIES (FALLBACK TO CHARACTER DOSSIER GROUNDING) ===\n"
+                + "\n".join(f"- [{p['character']}] {p['query']} (vectors not yet embedded; rely on local dossier directives)" for p in rag_pending)
+            )
+
+    body_exp, _ = await _expand_rag_placeholders(series_id, body)
+    dir_exp, _ = await _expand_rag_placeholders(series_id, direction)
+    return sys_parts, rag_sources, rag_pending, linked_reviews, body_exp, dir_exp
 
 
 @app.post("/api/ai/ghostwrite")
@@ -2391,123 +2535,15 @@ async def ai_ghostwrite(req: GhostwriteReq):
         ),
     }
 
-    sys_parts = [
-        "You are InkForge, the user's dedicated British fiction ghostwriter.",
-        f"POV: {meta.get('pov', 'Gemma Lewis')} | Tone: {meta.get('tone', 'Suburban Noir / Dark Comedy')} | Heat Level: {req.heat_level}/5.",
-        "Use strict British English spelling and idiom. Never add meta-commentary like 'Here is your scene'.",
-    ]
-    if skill_blocks:
-        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
-    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(req.series_id, compact=True))
-    cont_win = _build_chapter_continuity_window(target)
-    if cont_win:
-        sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
-
-    book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
-    linked_reviews = _collect_linked_reviews(
-        req.series_id, target_id=req.chapter_path, target_type="chapter", book_id=book_id_guess
+    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp = await _prepare_ghostwrite_context(
+        req.series_id, req.chapter_path, meta, body, req.direction, req.heat_level, req.skill_ids, req.include_research
     )
-    if linked_reviews:
-        sys_parts.append(
-            "=== OPEN EDITOR / READER REVIEW COMMENTS FOR THIS CHAPTER (ADDRESS WHEN REVISING/DRAFTING) ===\n"
-            + "\n\n".join(f"[{r['title']}]\n{r['summary']}" for r in linked_reviews)
-        )
-
-    rag_sources: List[Dict[str, Any]] = []
-    rag_pending: List[Dict[str, str]] = []
-    if req.include_research:
-        # Build a rich semantic RAG query from the chapter's actual title, Scene Beat Sheet, POV & custom direction
-        # (never let batched boilerplate like "Segment 1 of 4 for this chapter..." drown out the real scene query!)
-        beat_m = re.search(r"<!--\s*Scene Beat Sheet[^:]*:([\s\S]*?)-->", body, flags=re.IGNORECASE)
-        beat_txt = beat_m.group(1).strip() if beat_m else ""
-        clean_dir = re.sub(
-            r"Segment\s+\d+\s+of\s+\d+\s+for\s+this\s+chapter\.?\s*",
-            "",
-            req.direction or "",
-            flags=re.IGNORECASE,
-        ).strip()
-        q_parts = [
-            str(meta.get("title") or ""),
-            str(meta.get("pov") or ""),
-            str(meta.get("tone") or ""),
-            beat_txt[:600] or " ".join(body.split())[:350],
-            clean_dir[:300],
-        ]
-        q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
-        raw_hits = await _search_research_chunks(req.series_id, q, limit=5)
-        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.70]
-        if hits:
-            rag_sources = [
-                {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
-                for h in hits
-            ]
-            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media & RAG) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
-
-        # Also pull character-grounded research passages from pgvector for characters present in this scene
-        haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
-        char_hits, rag_pending = await _collect_character_rag_hits(req.series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
-        if char_hits:
-            existing_titles = {s["title"] for s in rag_sources}
-            for h in char_hits:
-                if h["title"] not in existing_titles:
-                    rag_sources.append({
-                        "title": h["title"],
-                        "media_type": h.get("media_type", ""),
-                        "score": round(float(h.get("score", 0.0)), 3),
-                        "character": h.get("character", ""),
-                    })
-                    existing_titles.add(h["title"])
-            sys_parts.append(
-                "=== CHARACTER-GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n"
-                + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{h['content']}" for h in char_hits)
-            )
-        if rag_pending:
-            sys_parts.append(
-                "=== PENDING VECTOR QUERIES (FALLBACK TO CHARACTER DOSSIER GROUNDING) ===\n"
-                + "\n".join(f"- [{p['character']}] {p['query']} (vectors not yet embedded; rely on local dossier directives)" for p in rag_pending)
-            )
-
-    # Expand any {{RAG: query}} placeholders in the chapter/direction before ghostwriting
-    body, _ = await _expand_rag_placeholders(req.series_id, body)
-    direction_exp, _ = await _expand_rag_placeholders(req.series_id, req.direction)
 
     # Scene-by-scene rewrite prevents output truncation and naturally expands chapters to ~3,300-3,800 words
     if req.action == "rewrite_chapter":
-        lines_b = body.splitlines()
-        heading_line = ""
-        rest_start = 0
-        if lines_b and lines_b[0].lstrip().startswith("# "):
-            heading_line = lines_b[0].strip()
-            rest_start = 1
-        rest_txt = "\n".join(lines_b[rest_start:]).lstrip()
-        beat_comment = ""
-        bm = re.match(r"^(<!--\s*Scene Beat Sheet[\s\S]*?-->)\s*", rest_txt, flags=re.IGNORECASE)
-        if bm:
-            beat_comment = bm.group(1).strip()
-            rest_txt = rest_txt[bm.end():].lstrip()
-
-        # Split on explicit scene dividers if present, otherwise group paragraphs into ~750-950w scenes
-        raw_scenes = [s.strip() for s in re.split(r"\n\s*(?:---|\*\*\*|\*\s+\*\s+\*)\s*\n", rest_txt) if s.strip()]
-        had_explicit_breaks = len(raw_scenes) > 1
-        if not had_explicit_breaks:
-            paras = [p.strip() for p in re.split(r"\n\s*\n", rest_txt) if p.strip()]
-            total_w = sum(len(p.split()) for p in paras)
-            target_scenes = max(2, min(4, round(total_w / 800) or 3))
-            per_scene_w = max(450, total_w // target_scenes)
-            raw_scenes = []
-            cur_p: List[str] = []
-            cur_w = 0
-            for p in paras:
-                pw = len(p.split())
-                if cur_p and cur_w >= per_scene_w and len(raw_scenes) < target_scenes - 1:
-                    raw_scenes.append("\n\n".join(cur_p))
-                    cur_p = [p]
-                    cur_w = pw
-                else:
-                    cur_p.append(p)
-                    cur_w += pw
-            if cur_p:
-                raw_scenes.append("\n\n".join(cur_p))
+        heading_line, beat_comment, raw_scenes, had_explicit_breaks = _split_chapter_into_scenes(
+            body, fallback_title=str(meta.get("title") or target.stem), chapter_num=meta.get("chapter_number", "")
+        )
 
         rewritten_scenes: List[str] = []
         model_used_name = selected_model
@@ -2594,6 +2630,170 @@ async def ai_ghostwrite(req: GhostwriteReq):
             }
     except Exception as e:
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
+
+
+@app.post("/api/ai/ensemble-rewrite")
+async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
+    """Run multiple named writer models per scene, compare/contrast their strengths, and merge into one definitive chapter."""
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+
+    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp = await _prepare_ghostwrite_context(
+        req.series_id, req.chapter_path, meta, body, req.direction, req.heat_level, req.skill_ids, req.include_research
+    )
+    heading_line, beat_comment, raw_scenes, had_explicit_breaks = _split_chapter_into_scenes(
+        body, fallback_title=str(meta.get("title") or target.stem), chapter_num=meta.get("chapter_number", "")
+    )
+    writers = [m.strip() for m in req.writer_models if m and m.strip()] or ["chat-large", "prose-12b"]
+    judge = (req.judge_model or "planner-24b").strip()
+    sys_blob = "\n\n".join(sys_parts)
+
+    async def _draft_scene(client: httpx.AsyncClient, model_name: str, scene_prompt: str) -> tuple[str, str]:
+        resp = await client.post(
+            f"{LITELLM_BASE_URL}/chat/completions",
+            headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+            json={
+                "model": model_name,
+                "messages": [
+                    {"role": "system", "content": sys_blob},
+                    {"role": "user", "content": scene_prompt},
+                ],
+                "temperature": 0.78,
+                "max_tokens": 4096,
+            },
+        )
+        resp.raise_for_status()
+        txt = resp.json()["choices"][0]["message"]["content"].strip()
+        txt = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", txt, flags=re.IGNORECASE).strip()
+        return model_name, txt
+
+    merged_scenes: List[str] = []
+    compare_notes: List[Dict[str, Any]] = []
+    prev_tail = ""
+
+    async with httpx.AsyncClient(timeout=240.0) as client:
+        for s_idx, scene_txt in enumerate(raw_scenes, start=1):
+            scene_prompt = (
+                f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
+                "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words, "
+                "weaving in all open Editor/Reader Review comments and character-grounded research nuances. "
+                "Use STRICT British English (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
+                "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
+                + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
+                + (f"\nBridge smoothly from Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
+                + f"\nOriginal Scene {s_idx}:\n{scene_txt}"
+            )
+            results = await asyncio.gather(
+                *[_draft_scene(client, w, scene_prompt) for w in writers],
+                return_exceptions=True,
+            )
+            drafts: List[tuple[str, str]] = []
+            errors: List[str] = []
+            for idx_r, res_r in enumerate(results):
+                if isinstance(res_r, Exception):
+                    errors.append(f"{writers[idx_r]}: {res_r}")
+                elif res_r[1]:
+                    drafts.append(res_r)
+
+            if not drafts:
+                raise HTTPException(502, f"All writer models failed on Scene {s_idx}: {'; '.join(errors)}")
+
+            variant_stats = [
+                {"model": m_name, "words": lint_prose(txt)["word_count"], "score": lint_prose(txt)["quality_score"]}
+                for m_name, txt in drafts
+            ]
+
+            if len(drafts) == 1:
+                chosen_prose = drafts[0][1]
+                rationale = f"Single surviving draft ({drafts[0][0]}); others errored: {'; '.join(errors)}"
+            else:
+                drafts_block = "\n\n".join(
+                    f"=== DRAFT FROM {m_name} ({lint_prose(txt)['word_count']} words) ===\n{txt}"
+                    for m_name, txt in drafts
+                )
+                judge_prompt = (
+                    f"You are InkForge's Senior Editor & Merger for Scene {s_idx} of {len(raw_scenes)} ('{meta.get('title', target.stem)}').\n"
+                    "1. Briefly COMPARE & CONTRAST the drafts below (1 concise bullet per model: strongest sensory/dialogue lines vs. weaknesses/US-isms).\n"
+                    "2. MERGE the single definitive British-English scene (~1,000-1,250 words) combining the sharpest beats, UK realism, "
+                    "character research accuracy, and open editor review fixes from across the drafts.\n"
+                    "Format your response EXACTLY as:\n"
+                    "### COMPARE\n- ...\n\n### MERGED SCENE\n<merged prose only, no chapter heading>"
+                )
+                try:
+                    jresp = await client.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": judge,
+                            "messages": [
+                                {"role": "system", "content": sys_blob},
+                                {"role": "user", "content": f"{judge_prompt}\n\n{drafts_block}"},
+                            ],
+                            "temperature": 0.45,
+                            "max_tokens": 4096,
+                        },
+                    )
+                    jresp.raise_for_status()
+                    jout = jresp.json()["choices"][0]["message"]["content"].strip()
+                    m_split = re.search(r"###\s*MERGED SCENE\s*\n([\s\S]+)$", jout, flags=re.IGNORECASE)
+                    if m_split:
+                        chosen_prose = m_split.group(1).strip()
+                        c_split = re.search(r"###\s*COMPARE\s*\n([\s\S]*?)###\s*MERGED SCENE", jout, flags=re.IGNORECASE)
+                        rationale = c_split.group(1).strip() if c_split else "Merged by judge."
+                    else:
+                        chosen_prose = jout
+                        rationale = "Merged by judge (unformatted)."
+                except Exception as je:
+                    # Fallback to highest-scoring draft if judge fails
+                    best = max(drafts, key=lambda d: lint_prose(d[1])["quality_score"])
+                    chosen_prose = best[1]
+                    rationale = f"Judge ({judge}) failed ({je}); selected best draft ({best[0]})."
+
+            chosen_prose = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", chosen_prose, flags=re.IGNORECASE).strip()
+            merged_scenes.append(chosen_prose)
+            compare_notes.append({"scene": s_idx, "variants": variant_stats, "errors": errors, "compare": rationale})
+            prev_tail = chosen_prose[-600:]
+
+    joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
+    header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
+    prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(merged_scenes)
+
+    compare_path = ""
+    if req.save_compare_report:
+        rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/reviews")
+        rev_dir.mkdir(parents=True, exist_ok=True)
+        cfile = rev_dir / f"{target.stem}-ensemble-compare.md"
+        cmeta = {
+            "id": f"{target.stem}-ensemble-compare",
+            "title": f"Multi-Model Compare & Merge: {meta.get('title', target.stem)}",
+            "target_type": "chapter",
+            "target_id": req.chapter_path,
+            "writers": writers,
+            "judge": judge,
+            "status": "resolved",
+        }
+        cbody_lines = [f"# Multi-Model Compare & Merge: {meta.get('title', target.stem)}\n"]
+        for cn in compare_notes:
+            v_str = ", ".join(f"{v['model']} ({v['words']}w, {v['score']}/100)" for v in cn["variants"])
+            cbody_lines.append(f"## Scene {cn['scene']} — Variants: {v_str}\n{cn['compare']}\n")
+        cfile.write_text(dump_frontmatter(cmeta, "\n".join(cbody_lines)), encoding="utf-8")
+        compare_path = cfile.relative_to(BOOKS_DIR).as_posix()
+
+    return {
+        "prose": prose,
+        "lint": lint_prose(prose),
+        "judge_model": judge,
+        "writer_models": writers,
+        "scenes_merged": len(merged_scenes),
+        "compare_notes": compare_notes,
+        "compare_report_path": compare_path,
+        "rag_sources": rag_sources,
+        "rag_pending": rag_pending,
+        "open_reviews": [r["file"] for r in linked_reviews],
+    }
 
 
 class BatchedGhostwriteReq(BaseModel):
@@ -3791,9 +3991,9 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
             s_dir = safe_subpath(BOOKS_DIR, s_id)
             wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
             book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
-            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"}:
+            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book"}:
                 book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
-            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book"} and book_dirs:
+            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book"} and book_dirs:
                 book_dirs = book_dirs[:1]
 
             for b_dir in book_dirs:
@@ -3929,6 +4129,27 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             )
                         )
                         completed_items.append(f"Reviewed {cf.name} -> {res['saved_path']}")
+
+                    elif req.action == "ensemble_book":
+                        if wc < 150:
+                            continue
+                        job["progress"] = f"Ensemble Merge {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        res = await ai_ensemble_rewrite(
+                            EnsembleRewriteReq(
+                                series_id=s_id,
+                                chapter_path=rel_path,
+                                heat_level=int(cmeta.get("heat_level") or 1),
+                                skill_ids=wf_plan.get("stage_4_author", []),
+                                include_research=True,
+                            )
+                        )
+                        cf.write_text(dump_frontmatter(cmeta, res["prose"]), encoding="utf-8")
+                        for rev_path in res.get("open_reviews", []):
+                            try:
+                                resolve_review_item(ResolveReviewReq(review_path=rev_path, item_match=cf.stem))
+                            except Exception:
+                                pass
+                        completed_items.append(f"Merged {cf.name} ({res['lint']['word_count']}w) -> {res.get('compare_report_path', '')}")
 
         was_cancelled = job_id in CANCELLED_JOBS
         CANCELLED_JOBS.discard(job_id)

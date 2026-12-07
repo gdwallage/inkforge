@@ -102,6 +102,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn sm" onclick="runAutopilot('plan_all_books')">📑 1-Click Plan All Chapters</button>
             <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">✍️ 1-Click Ghostwrite Book</button>
+            <button class="btn sm" onclick="runAutopilot('ensemble_book')" title="Compare/contrast & merge every scene across multiple models">⚖️ Ensemble Merge Book</button>
             <button class="btn sm" onclick="runAutopilot('ghostwrite_series')">📚 Ghostwrite All Books (Series)</button>
             <button class="btn sm" onclick="runAutopilot('ghostwrite_all_series')">🌐 Ghostwrite ALL Series</button>
           </div>
@@ -455,6 +456,7 @@
             <button id="gwBatchBtn" class="btn sm" onclick="ghostwriteBatched()">🔥 Deep Batched (4x)</button>
             <button id="gwSceneBtn" class="btn sm" onclick="ghostwriteChapter('full_scene')">🎬 Full Scene</button>
             <button id="gwRewriteBtn" class="btn sm" onclick="ghostwriteChapter('rewrite_chapter')" title="Rewrite full chapter in place applying open editor/reader reviews & RAG">🔄 Rewrite Chapter</button>
+            <button id="gwEnsembleBtn" class="btn sm" onclick="ensembleMergeChapter()" title="Run chat-large, prose-12b & author-deep in parallel, then compare/contrast & merge via planner-24b">⚖️ Multi-Model Merge</button>
             <button id="gwBeatsBtn" class="btn sm" onclick="ghostwriteChapter('beats')">📋 Beats</button>
             <button class="btn sm" onclick="undoLastGhostwrite()">↩ Undo</button>
             <span id="lintSummary" style="margin-left:auto;font-size:0.78rem;color:var(--muted);">Words: 0</span>
