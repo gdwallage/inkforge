@@ -1759,6 +1759,70 @@ async def _search_research_chunks(series_id: str, query: str, limit: int = 4) ->
     return results
 
 
+def _extract_character_rag_queries(body: str) -> List[str]:
+    """Extract live `- RAG_QUERY: ...` cues from a character dossier."""
+    queries: List[str] = []
+    for m in re.finditer(r"^\s*[-*]?\s*RAG_QUERY:\s*(.+)$", body or "", flags=re.IGNORECASE | re.MULTILINE):
+        q = m.group(1).strip()
+        if q and q not in queries:
+            queries.append(q)
+    return queries
+
+
+async def _collect_character_rag_hits(
+    series_id: str,
+    text_haystack: str,
+    pov_name: str = "",
+    limit_per_query: int = 2,
+    max_total: int = 6,
+) -> List[Dict[str, Any]]:
+    """Find characters referenced in the scene/chapter, extract their RAG_QUERY cues,
+    and pull grounded research book passages from pgvector."""
+    c_dir = BOOKS_DIR / series_id / "kb" / "characters"
+    if not c_dir.exists() or not text_haystack.strip():
+        return []
+    matched: List[tuple[int, str, List[str]]] = []
+    pov_low = (pov_name or "").lower()
+    for p in sorted(c_dir.glob("*.md")):
+        try:
+            raw = p.read_text(encoding="utf-8", errors="ignore")
+            meta, cbody = parse_frontmatter(raw)
+        except Exception:
+            continue
+        queries = _extract_character_rag_queries(cbody)
+        if not queries:
+            continue
+        display = str(meta.get("name") or p.stem)
+        tokens = [
+            str(meta.get("first_name") or "").strip(),
+            str(meta.get("surname") or "").strip(),
+            str(meta.get("nickname") or "").strip(),
+        ]
+        tokens = [t for t in tokens if len(t) >= 4]
+        if not any(re.search(rf"\b{re.escape(t)}\b", text_haystack, flags=re.IGNORECASE) for t in tokens):
+            continue
+        is_pov = 0 if (pov_low and any(t.lower() in pov_low for t in tokens)) else 1
+        matched.append((is_pov, display, queries[:2]))
+    matched.sort(key=lambda x: (x[0], x[1]))
+
+    seen: set[tuple[str, str]] = set()
+    hits: List[Dict[str, Any]] = []
+    for _, char_name, queries in matched[:4]:
+        for q in queries:
+            chunk_hits = await _search_research_chunks(series_id, q, limit=limit_per_query)
+            for h in chunk_hits:
+                sig = (str(h.get("title") or ""), str(h.get("content") or "")[:120])
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                h_copy = dict(h)
+                h_copy["character"] = char_name
+                hits.append(h_copy)
+    hits.sort(key=lambda x: float(x.get("score") or 0.0), reverse=True)
+    return hits[:max_total]
+
+
+
 @app.post("/api/ai/run")
 async def run_ai(req: AIGenerateReq):
     # Smart model selection based on heat_level and mode
@@ -2215,6 +2279,25 @@ async def ai_ghostwrite(req: GhostwriteReq):
                 for h in hits
             ]
             sys_parts.append("=== RESEARCH EXCERPTS (/srv/media & RAG) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
+
+        # Also pull character-grounded research passages from pgvector for characters present in this scene
+        haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
+        char_hits = await _collect_character_rag_hits(req.series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
+        if char_hits:
+            existing_titles = {s["title"] for s in rag_sources}
+            for h in char_hits:
+                if h["title"] not in existing_titles:
+                    rag_sources.append({
+                        "title": h["title"],
+                        "media_type": h.get("media_type", ""),
+                        "score": round(float(h.get("score", 0.0)), 3),
+                        "character": h.get("character", ""),
+                    })
+                    existing_titles.add(h["title"])
+            sys_parts.append(
+                "=== CHARACTER-GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n"
+                + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{h['content']}" for h in char_hits)
+            )
 
     # Expand any {{RAG: query}} placeholders in the chapter/direction before ghostwriting
     body, _ = await _expand_rag_placeholders(req.series_id, body)
@@ -4481,16 +4564,40 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
     if len(body.strip()) < 80:
         raise HTTPException(400, "Add biography/notes to Backstory & Notes (or in GitHub under '## Autobiography / Source Material') first.")
     effective_model = _normalize_model(req.model or "smart")
+    # Pull live pgvector research excerpts from any RAG_QUERY cues embedded in the character dossier
+    char_rag_block = ""
+    char_rag_sources: List[str] = []
+    rag_queries = _extract_character_rag_queries(body)
+    if rag_queries:
+        rag_snippets: List[str] = []
+        seen_sigs: set[tuple[str, str]] = set()
+        for q in rag_queries[:4]:
+            for h in await _search_research_chunks(req.series_id, q, limit=2):
+                sig = (str(h.get("title") or ""), str(h.get("content") or "")[:120])
+                if sig in seen_sigs:
+                    continue
+                seen_sigs.add(sig)
+                char_rag_sources.append(h["title"])
+                rag_snippets.append(f"[{h['title']}]\n{h['content'][:900]}")
+        if rag_snippets:
+            char_rag_block = "\n\n=== GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n" + "\n\n".join(rag_snippets[:6])
+
     sys_prompt = (
-        "You are InkForge's Character Architect. Read the author's full character biography/autobiography below "
-        "and richly break it out into the 4 structured character tabs as multi-paragraph, concrete prose (preserving "
-        "exact physical traits, wardrobe, brands, fragrances, music, career history, lovers, secrets, quotes, and book arcs). "
+        "You are InkForge's Character Architect. Read the author's full character biography/autobiography and any "
+        "pgvector research excerpts below, and richly break them out into the 4 structured character tabs as "
+        "multi-paragraph, concrete British English prose (preserving exact physical traits, wardrobe, brands, "
+        "fragrances, music, career history, lovers, secrets, clinical/tactical grounding, quotes, and book arcs). "
         "Return ONLY a valid JSON object (no markdown fences):\n"
         '{"age":"","role":"","public_face":"","secret_life":"","voice":"","arc":""}\n'
         "Leave age/role empty if already accurate; never output placeholder text like 'Not specified'."
     )
     async with httpx.AsyncClient(timeout=180.0) as client:
-        data = await _llm_json_object(client, effective_model, sys_prompt, f"Character: {meta.get('name', slug)}\n\n{body[:18000]}")
+        data = await _llm_json_object(
+            client,
+            effective_model,
+            sys_prompt,
+            f"Character: {meta.get('name', slug)}\n\n{body[:18000]}{char_rag_block}",
+        )
     if not data:
         raise HTTPException(502, "Model did not return structured character fields")
     for k in ["age", "role", "public_face", "secret_life", "voice", "arc"]:
@@ -4500,7 +4607,7 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
     meta["id"] = slug
     target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
     _auto_commit_series_git(req.series_id, f"Elaborate character tabs for {slug}")
-    return {"ok": True, "id": slug, "meta": meta}
+    return {"ok": True, "id": slug, "meta": meta, "rag_sources": sorted(set(char_rag_sources))}
 
 
 @app.get("/api/git/diff/{commit_hash}")
