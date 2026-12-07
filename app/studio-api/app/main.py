@@ -2355,7 +2355,7 @@ class EnsembleRewriteReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
     writer_models: List[str] = ["chat-large", "prose-12b", "author-deep"]
-    judge_model: str = "planner-24b"
+    judge_model: str = "chat-large"
     direction: str = ""
     heat_level: int = 1
     skill_ids: List[str] = []
@@ -2424,7 +2424,7 @@ async def _prepare_ghostwrite_context(
     sys_parts = [
         "You are InkForge, the user's dedicated British fiction ghostwriter.",
         f"POV: {meta.get('pov', 'Gemma Lewis')} | Tone: {meta.get('tone', 'Suburban Noir / Dark Comedy')} | Heat Level: {heat_level}/5.",
-        "Use strict British English spelling and idiom (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat). Never add meta-commentary.",
+        "Use strict British English spelling and idiom. Never add meta-commentary, scene headers, or editorial notes.",
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
@@ -2561,7 +2561,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                         f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
                         "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words for this scene, "
                         "weaving in any relevant open Editor/Reader Review comments and character-grounded research nuances. "
-                        "Use STRICT British English (e.g., 80gsm A4 paper, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
+                        "Use STRICT British English spelling and idiom. Never invent characters appearing in scenes before their canon entrance.\n"
                         "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
                         + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
                         + (f"\nBridge smoothly from the end of Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
@@ -2654,7 +2654,7 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
         body, fallback_title=str(meta.get("title") or target.stem), chapter_num=meta.get("chapter_number", "")
     )
     writers = [m.strip() for m in req.writer_models if m and m.strip()] or ["chat-large", "prose-12b", "author-deep"]
-    judge = (req.judge_model or "planner-24b").strip()
+    judge = (req.judge_model or "chat-large").strip()
     sys_blob = "\n\n".join(sys_parts)
     num_scenes = len(raw_scenes)
 
@@ -2673,7 +2673,7 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
                     f"Task: Re-write and expand Scene {s_idx} of {num_scenes} for '{meta.get('title', target.stem)}'.\n"
                     "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words, "
                     "weaving in all open Editor/Reader Review comments and character-grounded research nuances. "
-                    "Use STRICT British English (80gsm A4, four-storey, microfibre, fibre, patronising, cream-coloured, eighteen-carat).\n"
+                    "Use STRICT British English spelling and idiom. Never invent characters appearing in scenes before their canon entrance.\n"
                     "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
                     + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
                     + (f"\nBridge smoothly from Scene {s_idx - 1}:\n{prev_tail}\n" if prev_tail else "")
@@ -2760,6 +2760,12 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
                     else:
                         chosen_prose = jout
                         rationale = "Merged by judge (unformatted)."
+                    # Reject judge output if it leaked meta-commentary or dropped too short; fall back to best clean writer draft
+                    bad_markers = ("the rewritten scene", "here are some key changes", "### rewritten scene", "improvements:")
+                    if any(bm in chosen_prose.lower() for bm in bad_markers) or len(chosen_prose.split()) < 350:
+                        best = max(drafts, key=lambda d: lint_prose(d[1])["quality_score"])
+                        chosen_prose = best[1]
+                        rationale = f"Judge output contained meta-commentary/truncation; selected cleanest writer draft ({best[0]})."
                 except Exception as je:
                     best = max(drafts, key=lambda d: lint_prose(d[1])["quality_score"])
                     chosen_prose = best[1]
