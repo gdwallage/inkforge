@@ -1474,21 +1474,15 @@ async function generateChapterAudio() {
   const btn = document.getElementById("gwAudioBtn");
   const origLabel = btn ? btn.textContent : "";
   const voice = document.getElementById("ttsVoiceSelect")?.value || "bf_emma";
-  if (btn) { btn.disabled = true; btn.textContent = "🎧 Narrating..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "🎧 Queuing..."; }
   try {
     await saveCurrentFile();
-    toast(`Synthesising natural British narration (${voice})...`);
-    const res = await api("/api/audio/chapter", {
+    const res = await api("/api/audio/chapter-job", {
       method: "POST",
       body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0 }),
     });
-    const player = document.getElementById("chapterAudioPlayer");
-    if (player) {
-      player.src = res.audio_url + "?t=" + Date.now();
-      player.style.display = "block";
-      player.play().catch(() => {});
-    }
-    toast(`Audio ready (~${res.duration_est_min} min)${res.audiobookshelf_path ? " · synced to Audiobookshelf!" : ""}`);
+    toast(`Kokoro narration (${voice}) queued (no timeout)! Watch Background Jobs.`);
+    if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
   } catch (e) {
     toast("Audiobook TTS error: " + e.message);
   } finally {

@@ -5445,6 +5445,43 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     }
 
 
+@app.post("/api/audio/chapter-job")
+async def start_chapter_audio_job(req: ChapterAudioReq):
+    """Synthesise a full chapter MP3 in the background (zero Cloudflare/HTTP timeout)."""
+    target = safe_subpath(BOOKS_DIR, req.chapter_path)
+    if not target.exists():
+        raise HTTPException(404, "Chapter not found")
+    job_id = str(uuid.uuid4())[:10]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "title": f"Audiobook ({req.voice}): {target.stem}",
+        "status": "running",
+        "progress": f"Preparing Kokoro TTS ({req.voice})...",
+        "summary": "",
+        "error": "",
+        "audio_url": "",
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+
+    async def _runner():
+        job = AUGMENT_JOBS[job_id]
+        try:
+            res = await generate_chapter_audio(req)
+            job.update(
+                status="done",
+                progress="Audiobook Ready!",
+                audio_url=res["audio_url"],
+                summary=f"Saved {res['audio_url']} (~{res['duration_est_min']} min, {res['bytes'] // 1024} KB)"
+                + (f"\nAudiobookshelf: {res['audiobookshelf_path']}" if res.get("audiobookshelf_path") else ""),
+            )
+        except Exception as e:
+            job.update(status="error", progress="Failed", error=str(e), summary=f"TTS error: {e}")
+
+    asyncio.create_task(_runner())
+    return {"job_id": job_id, "status": "running"}
+
+
 @app.get("/api/audio/file/{rel_path:path}")
 def stream_generated_audio(rel_path: str):
     target = safe_subpath(PUBLISHED_AUDIO_DIR, rel_path)
