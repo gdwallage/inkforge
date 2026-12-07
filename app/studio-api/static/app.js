@@ -2797,3 +2797,34 @@ async function autoPublishSubstack(publishLive) {
     toast("Substack publish error: " + e.message);
   }
 }
+
+let cachedSubstackKit = null;
+async function copyKitSection(key) {
+  if (!currentAuthorId) return toast("Select an author first");
+  try {
+    if (!cachedSubstackKit || cachedSubstackKit._aid !== currentAuthorId) {
+      cachedSubstackKit = await api(`/api/authors/${encodeURIComponent(currentAuthorId)}/substack-kit`);
+      cachedSubstackKit._aid = currentAuthorId;
+    }
+    const txt = cachedSubstackKit[key] || "";
+    const prev = document.getElementById("authorSubstackKitPreview");
+    if (prev) prev.textContent = txt || "(Empty section)";
+    if (!txt) return toast("Section empty");
+    await navigator.clipboard?.writeText(txt);
+    toast(`Copied ${key.replace("_", " ")} to clipboard!`);
+  } catch (e) {
+    toast("Copy kit error: " + e.message);
+  }
+}
+
+async function pushSubstackWelcome() {
+  if (!currentAuthorId) return toast("Select an author first");
+  try {
+    const res = await api(`/api/substack/push-welcome?author_id=${encodeURIComponent(currentAuthorId)}`, { method: "POST" });
+    const prev = document.getElementById("authorSubstackKitPreview");
+    if (prev) prev.textContent = `Draft created on Substack: ${res.pub_url}`;
+    toast("Start Here Welcome Post pushed to Substack Drafts!");
+  } catch (e) {
+    toast("Substack welcome push error: " + e.message);
+  }
+}

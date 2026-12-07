@@ -648,6 +648,18 @@
             <textarea id="authVisualDna" rows="3" style="width:100%;box-sizing:border-box;margin-top:6px;font-size:0.82rem;"></textarea>
           </div>
           <div id="authorMediaGallery" style="display:flex;gap:10px;flex-wrap:wrap;"></div>
+          <div class="card" style="padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:0.84rem;">📰 Substack Personalisation Kit (1-Click Copy &amp; Push)</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn sm" onclick="copyKitSection('about')">📋 About Page</button>
+                <button class="btn sm" onclick="copyKitSection('welcome_free')">📋 Free Welcome</button>
+                <button class="btn sm" onclick="copyKitSection('welcome_paid')">📋 Velvet Key Welcome</button>
+                <button class="btn primary sm" onclick="pushSubstackWelcome()">🚀 Push "Start Here" Draft</button>
+              </div>
+            </div>
+            <pre id="authorSubstackKitPreview" style="margin:8px 0 0;white-space:pre-wrap;font-size:0.78rem;color:var(--muted);max-height:140px;overflow-y:auto;">Click a copy button above or Push "Start Here" Draft to send Post #1 straight to your Substack Drafts.</pre>
+          </div>
           <label style="font-size:0.82rem;color:var(--muted);">Full Author Dossier, Bios, Substack Kit & Voice Boundaries (Markdown)</label>
           <textarea id="authBody" class="prose" style="min-height:280px;width:100%;box-sizing:border-box;"></textarea>
         </div>

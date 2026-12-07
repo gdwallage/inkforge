@@ -5779,6 +5779,67 @@ async def narrate_author_bio(author_id: str):
         raise HTTPException(502, f"Author bio TTS failed: {e}")
 
 
+@app.get("/api/authors/{author_id}/substack-kit")
+def get_author_substack_kit(author_id: str):
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    kit_file = a_dir / "substack-personalisation-kit.md"
+    if not kit_file.exists():
+        raise HTTPException(404, "Substack personalisation kit not found for this author")
+    raw = kit_file.read_text(encoding="utf-8", errors="ignore")
+    _, body = parse_frontmatter(raw)
+    # Extract named sections for 1-click Copy buttons in Studio
+    def _sec(heading_pat: str) -> str:
+        m = re.search(rf"##\s+[^\n]*{heading_pat}[^\n]*\n([\s\S]*?)(?=\n---\s*\n|\n##\s+|\Z)", body, flags=re.IGNORECASE)
+        return m.group(1).strip() if m else ""
+    return {
+        "ok": True,
+        "about": _sec("About"),
+        "welcome_free": _sec("Welcome Email — Free"),
+        "welcome_paid": _sec("Welcome Email — Paid"),
+        "start_here": _sec("Start Here"),
+        "raw": body,
+    }
+
+
+@app.post("/api/substack/push-welcome")
+async def push_substack_welcome_post(author_id: str = "helena-drake"):
+    """Push the author's pinned 'Start Here' Welcome Post directly to Substack Drafts."""
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    if not (a_dir / "persona.md").exists():
+        raise HTTPException(404, "Author persona not found")
+    kit = get_author_substack_kit(author_id)
+    persona = _read_author_persona(a_dir)
+    pm = persona["meta"]
+    sid_cookie = str(pm.get("substack_sid") or "").strip()
+    sub_url = str(pm.get("substack_url") or "").strip()
+    if not sid_cookie:
+        raise HTTPException(400, "No substack.sid cookie configured for this author")
+    from urllib.parse import urlparse
+    parsed = urlparse(sub_url if sub_url.startswith("http") else f"https://{sub_url}")
+    if parsed.path.strip("/").startswith("@"):
+        pub_base = f"https://{parsed.path.strip('/').lstrip('@')}.substack.com"
+    else:
+        pub_base = f"{parsed.scheme}://{parsed.netloc}"
+    import markdown as md_lib
+    html_body = md_lib.markdown(kit["start_here"] or kit["about"])
+    try:
+        async with httpx.AsyncClient(timeout=30.0, cookies={"substack.sid": sid_cookie}) as client:
+            dr = await client.post(
+                f"{pub_base}/api/v1/drafts",
+                json={
+                    "draft_title": "Start Here: Why I Left the Margin Uncut",
+                    "draft_subtitle": "Suburban noir, neurodivergent pattern recognition, and the women who stop accommodating.",
+                    "draft_body": html_body,
+                    "type": "newsletter",
+                },
+            )
+            dr.raise_for_status()
+            d_id = dr.json().get("id")
+            return {"ok": True, "status": "draft_created", "draft_id": d_id, "pub_url": f"{pub_base}/publish/post/{d_id}"}
+    except Exception as e:
+        raise HTTPException(502, f"Substack welcome draft push failed ({pub_base}): {e}")
+
+
 class SubstackPublishReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
