@@ -1343,9 +1343,65 @@ async function loadGitStatus() {
   const l = document.getElementById("gitRepoLink");
   if (h) h.textContent = `Series GitHub Repo: ${res.repo || currentSeriesId}`;
   if (l && res.url) l.href = res.url;
-  document.getElementById("gitStatusBox").textContent = res.ok
-    ? `Private Repo: ${res.repo}\n\n=== Modified ===\n${res.status || "(clean)"}\n\n=== Tags ===\n${res.tags || "(none)"}\n\n=== Recent Commits ===\n${res.log || ""}`
+  const box = document.getElementById("gitStatusBox");
+  box.textContent = res.ok
+    ? `Private Repo: ${res.repo} (Auto-pull every 60s · Auto-push on every change)\n\n=== Modified ===\n${res.status || "(clean)"}\n\n=== Tags ===\n${res.tags || "(none)"}`
     : `Repo: ${res.repo}\n${res.error || "Not initialized"}`;
+
+  // Render interactive Commit History with Diff + Non-Destructive Revert/Unpick
+  let hist = document.getElementById("gitCommitHistory");
+  if (!hist && box && box.parentElement) {
+    hist = document.createElement("div");
+    hist.id = "gitCommitHistory";
+    hist.style.cssText = "display:flex;flex-direction:column;gap:6px;margin-top:10px;";
+    box.parentElement.appendChild(hist);
+  }
+  if (hist) {
+    if (!res.ok || !res.log) {
+      hist.innerHTML = "";
+    } else {
+      const lines = res.log.split("\n").map(s => s.trim()).filter(Boolean);
+      hist.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong style="font-size:0.86rem;">Version History (Inspect Diff or Unpick / Revert)</strong>
+          <button class="btn sm" onclick="pullSeriesGit()">⬇️ Pull Git Now</button>
+        </div>
+        ${lines.map(line => {
+          const sp = line.indexOf(" ");
+          const hash = sp > 0 ? line.slice(0, sp) : line;
+          const msg = sp > 0 ? line.slice(sp + 1) : "";
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:0.8rem;">
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><code>${esc(hash)}</code> ${esc(msg)}</span>
+            <div style="display:flex;gap:4px;flex-shrink:0;">
+              <button class="btn sm" onclick="viewGitDiff('${escAttr(hash)}')">🔍 Diff</button>
+              <button class="btn danger sm" onclick="revertGitCommit('${escAttr(hash)}','${escAttr(msg)}')">↩️ Unpick</button>
+            </div>
+          </div>`;
+        }).join("")}
+        <pre id="gitDiffViewer" class="output-box" style="display:none;max-height:280px;margin-top:6px;font-size:0.75rem;"></pre>
+      `;
+    }
+  }
+}
+
+async function viewGitDiff(hash) {
+  const viewer = document.getElementById("gitDiffViewer");
+  const res = await api(`/api/git/diff/${encodeURIComponent(hash)}?series_id=${encodeURIComponent(currentSeriesId)}`);
+  if (viewer) {
+    viewer.style.display = "block";
+    viewer.textContent = `${res.stat}\n\n=== DIFF ===\n${res.diff || "(no textual diff)"}`;
+  }
+}
+
+async function revertGitCommit(hash, msg) {
+  if (!confirm(`Unpick / Revert commit ${hash}?\n\n"${msg}"\n\nThis creates a clean Git revert commit (preserving full history) and pushes to GitHub.`)) return;
+  await api("/api/git/revert", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId, commit_hash: hash }),
+  });
+  toast(`Reverted commit ${hash} & pushed to GitHub`);
+  await refreshSeriesCatalog();
+  await loadGitStatus();
 }
 
 async function initSeriesGitRepo() {

@@ -1877,11 +1877,33 @@ async def ai_ghostwrite(req: GhostwriteReq):
     if cont_win:
         sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
 
+    rag_sources: List[Dict[str, Any]] = []
     if req.include_research:
-        q = req.direction or meta.get("title", "") or body[-400:]
-        hits = await _search_research_chunks(req.series_id, q, limit=3)
+        # Build a rich semantic RAG query from the chapter's actual title, Scene Beat Sheet, POV & custom direction
+        # (never let batched boilerplate like "Segment 1 of 4 for this chapter..." drown out the real scene query!)
+        beat_m = re.search(r"<!--\s*Scene Beat Sheet[^:]*:([\s\S]*?)-->", body, flags=re.IGNORECASE)
+        beat_txt = beat_m.group(1).strip() if beat_m else ""
+        clean_dir = re.sub(
+            r"Segment\s+\d+\s+of\s+\d+\s+for\s+this\s+chapter\.?\s*",
+            "",
+            req.direction or "",
+            flags=re.IGNORECASE,
+        ).strip()
+        q_parts = [
+            str(meta.get("title") or ""),
+            str(meta.get("pov") or ""),
+            str(meta.get("tone") or ""),
+            beat_txt[:600],
+            clean_dir[:300],
+        ]
+        q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
+        hits = await _search_research_chunks(req.series_id, q, limit=5)
         if hits:
-            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
+            rag_sources = [
+                {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
+                for h in hits
+            ]
+            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media & RAG) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
 
     # Expand any {{RAG: query}} placeholders in the chapter/direction before ghostwriting
     body, _ = await _expand_rag_placeholders(req.series_id, body)
@@ -1914,6 +1936,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                 "model_used": data.get("model", selected_model),
                 "prose": prose,
                 "lint": lint_prose(prose),
+                "rag_sources": rag_sources,
             }
     except Exception as e:
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
@@ -1973,6 +1996,7 @@ async def ai_ghostwrite_batched(req: BatchedGhostwriteReq):
 
     final_raw = target.read_text(encoding="utf-8", errors="ignore")
     _, final_body = parse_frontmatter(final_raw)
+    _auto_commit_series_git(req.series_id, f"Ghostwrite {req.chapter_path} ({total_added_words:,}w)")
     return {
         "segments_completed": num_segments,
         "total_added_words": total_added_words,
@@ -4164,6 +4188,52 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
     target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
     _auto_commit_series_git(req.series_id, f"Elaborate character tabs for {slug}")
     return {"ok": True, "id": slug, "meta": meta}
+
+
+@app.get("/api/git/diff/{commit_hash}")
+def git_commit_diff(commit_hash: str, series_id: str = "suburban-secrets"):
+    """Return the stat summary and unified diff of a specific Git commit so authors can inspect version differences."""
+    if not re.fullmatch(r"[0-9a-fA-F]{4,40}", commit_hash):
+        raise HTTPException(400, "Invalid commit hash")
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not (s_dir / ".git").exists():
+        raise HTTPException(400, "Series Git repo not initialized")
+    try:
+        stat = _run_git_in(s_dir, ["show", "--stat", "--format=fuller", commit_hash])
+        diff = _run_git_in(s_dir, ["show", "--format=", commit_hash])
+        return {"ok": True, "commit": commit_hash, "stat": stat, "diff": diff[:18000]}
+    except Exception as e:
+        raise HTTPException(500, f"Could not inspect commit {commit_hash}: {e}")
+
+
+class GitRevertReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    commit_hash: str
+
+
+@app.post("/api/git/revert")
+async def git_revert_commit(req: GitRevertReq):
+    """Non-destructively unpick/revert a specific commit (manual GitHub edit, AI ghostwrite, or augmentation) and push."""
+    if not re.fullmatch(r"[0-9a-fA-F]{4,40}", req.commit_hash):
+        raise HTTPException(400, "Invalid commit hash")
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    if not (s_dir / ".git").exists():
+        raise HTTPException(400, "Series Git repo not initialized")
+    try:
+        with _git_lock(req.series_id):
+            _run_git_in(s_dir, ["revert", "--no-edit", req.commit_hash])
+            if GITHUB_TOKEN:
+                repo_full = _series_repo_name(req.series_id)
+                auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+                _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
+        return {"ok": True, "reverted": req.commit_hash}
+    except Exception as e:
+        # Abort any half-finished conflict revert cleanly so repo is never left dirty
+        try:
+            _run_git_in(s_dir, ["revert", "--abort"])
+        except Exception:
+            pass
+        raise HTTPException(500, f"Could not revert commit {req.commit_hash}: {e}")
 
 
 @app.post("/api/git/pull")
