@@ -1475,6 +1475,165 @@ class ElaborateEntityReq(BaseModel):
     skill_ids: List[str] = []
 
 
+class AugmentAllLocationsReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    model: str = "chat-large"
+    max_existing_words: int = 80
+    force: bool = False
+
+
+def _gather_location_canon_hints(s_dir: Path, loc_name: str, loc_id: str) -> str:
+    """Extract only short factual lines from series-bible.md and book outlines mentioning this location."""
+    needles = [n.lower() for n in [loc_name, loc_id.replace("-", " ")] if n and len(n) >= 4]
+    if not needles:
+        return ""
+    hits: List[str] = []
+    candidates = [s_dir / "series-bible.md"] + sorted(s_dir.glob("book-*/outline.md"))
+    for fp in candidates:
+        if not fp.exists():
+            continue
+        for line in fp.read_text(encoding="utf-8", errors="ignore").splitlines():
+            ll = line.lower()
+            if any(n in ll for n in needles):
+                clean = line.strip().lstrip("-* ").strip()
+                if clean and clean not in hits:
+                    hits.append(clean[:220])
+                if len(hits) >= 6:
+                    return "\n".join(f"- {h}" for h in hits)
+    return "\n".join(f"- {h}" for h in hits)
+
+
+async def _run_augment_all_locations_job(job_id: str, series_id: str, effective_model: str, max_existing_words: int, force: bool):
+    job = AUGMENT_JOBS[job_id]
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    locs_dir = s_dir / "kb/locations"
+    if not locs_dir.exists():
+        job.update(status="done", progress="No locations folder found", summary="0 locations processed.")
+        return
+
+    sys_prompt = (
+        "You are a British architectural draughtsman and location scout writing Layer 1 Pure World Knowledge "
+        "for a grounded contemporary crime series set in Birmingham and the West Midlands, UK.\n\n"
+        "YOUR JOB: Describe ONLY the physical place itself so vividly and concretely that an AI image generator "
+        "or production designer can render it accurately without guessing.\n\n"
+        "STRICT RULES:\n"
+        "1. LAYER 1 PURITY: Describe ONLY the physical place (where it sits, neighbouring streets/landmarks, "
+        "architectural era, exterior & interior geometry, building materials, colour palette, lighting Kelvin "
+        "temperature, focal furniture/fixtures, acoustics, everyday smells). NEVER invent character plots, "
+        "blackmail, crimes, or story hooks—those live in Layer 2.\n"
+        "2. REAL UK / WEST MIDLANDS ACCURACY: Use authentic, accurate real-world Birmingham, Sutton Coldfield, "
+        "Lichfield, Coventry, Warwickshire, and Staffordshire geography, street names, and architectural history "
+        "whenever a real place is named.\n"
+        "3. CLEAN BRITISH ENGLISH: Crisp, restrained, concrete British vocabulary (tarmac, pavement, kerb, "
+        "brickwork, roller shutter, skylight, sash window, terrace). Zero purple prose, zero AI clichés "
+        "('a testament to', 'tapestry', 'nestled', 'whispered secrets').\n"
+        "4. RETURN ONLY VALID JSON (no markdown fences):\n"
+        "{\n"
+        '  "lighting_kelvin": "e.g. 4000K (Cool Retail) / 2200K (Street Sodium)",\n'
+        '  "where_it_is": "2-3 crisp sentences: exact West Midlands/UK location, bordering streets/buildings, approach.",\n'
+        '  "appearance": "4-6 crisp sentences: architectural era, exterior facade & materials, interior layout, floors, walls, ceilings, focal fixtures.",\n'
+        '  "atmosphere": "3-4 crisp sentences: lighting quality, temperature, acoustics, everyday smells, weather/street mood.",\n'
+        '  "notes": ["4-5 concrete visual/architectural zone bullets for a concept artist or AI image generator"]\n'
+        "}"
+    )
+
+    targets: List[Path] = []
+    for p in sorted(locs_dir.rglob("*.md")):
+        if p.name == "locations.md":
+            continue
+        meta, body = parse_frontmatter(p.read_text(encoding="utf-8", errors="ignore"))
+        vis_words = word_count(" ".join([
+            str(meta.get("where_it_is") or ""),
+            str(meta.get("appearance") or ""),
+            str(meta.get("atmosphere") or ""),
+            body,
+        ]))
+        if force or vis_words < max_existing_words or not str(meta.get("appearance") or "").strip():
+            targets.append(p)
+
+    if not targets:
+        job.update(status="done", progress="All locations already image-ready!", summary="0 thin locations needed augmentation.")
+        return
+
+    updated, failed = 0, 0
+    done_names: List[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=150.0) as client:
+            for idx, p in enumerate(targets, start=1):
+                if job.get("cancel_requested"):
+                    job.update(status="cancelled", progress=f"Stopped at {idx-1}/{len(targets)}", summary=f"Augmented {updated} locations before stop.")
+                    _auto_commit_series_git(series_id, f"Batch-augment {updated} locations (stopped)")
+                    return
+                meta, body = parse_frontmatter(p.read_text(encoding="utf-8", errors="ignore"))
+                lid = str(meta.get("id") or p.stem).strip()
+                lname = str(meta.get("name") or lid).strip()
+                job["progress"] = f"Augmenting location {idx}/{len(targets)}: {lname} ({effective_model})..."
+                hints = _gather_location_canon_hints(s_dir, lname, lid)
+                user_msg = (
+                    f"Location Name: {lname}\n"
+                    f"Parent Location: {meta.get('parent_id', '')}\n"
+                    f"Type: {meta.get('location_type', 'Place')}\n"
+                    f"Existing Notes:\n{body[:1000]}\n"
+                    + (f"\nCanon Physical Hints (extract ONLY physical/architectural facts, ignore plot):\n{hints}\n" if hints else "")
+                )
+                try:
+                    data = await _llm_json_object(client, effective_model, sys_prompt, user_msg)
+                    if not data or not data.get("appearance"):
+                        failed += 1
+                        continue
+                    meta["id"] = lid
+                    meta["name"] = lname
+                    for k in ["lighting_kelvin", "where_it_is", "appearance", "atmosphere"]:
+                        val = str(data.get(k) or "").strip()
+                        if val and not _is_placeholder_val(val):
+                            meta[k] = val
+                    raw_notes = data.get("notes")
+                    if isinstance(raw_notes, list):
+                        notes_md = "\n".join(f"- {str(x).strip().lstrip('-* ')}" for x in raw_notes if str(x).strip())
+                    else:
+                        notes_md = str(raw_notes or "").strip()
+                    comment = (
+                        "<!-- Paste or edit architectural specs, floor plans, dimensions, lighting & props directly in GitHub below.\n"
+                        "     InkForge auto-pulls every 60s and uses parent_id to nest rooms/buildings inside streets/districts. -->"
+                    )
+                    new_body = f"# {lname}\n\n## Spatial & Architectural Details\n{comment}\n\n{notes_md}\n"
+                    # Preserve any rich existing ASCII floor plans if present
+                    if "```" in body:
+                        new_body = body
+                    p.write_text(dump_frontmatter(meta, new_body), encoding="utf-8")
+                    updated += 1
+                    done_names.append(p.relative_to(locs_dir).as_posix())
+                except Exception:
+                    failed += 1
+
+        _auto_commit_series_git(series_id, f"Batch-augment {updated} locations to Layer 1 image-ready standard")
+        job.update(
+            status="done",
+            progress=f"Complete! {updated}/{len(targets)} locations upgraded.",
+            summary=f"Augmented {updated} locations ({failed} skipped/failed) with {effective_model} and synced to Git.\nSample: " + ", ".join(done_names[:12]),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
+
+
+@app.post("/api/locations/augment-all")
+async def augment_all_locations(req: AugmentAllLocationsReq):
+    effective_model = _normalize_model(req.model or "chat-large")
+    job_id = uuid.uuid4().hex[:10]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "title": "Batch Augment All Thin Locations (Layer 1 Image-Ready)",
+        "target": "locations_batch",
+        "status": "running",
+        "progress": f"Scanning thin locations ({effective_model})...",
+        "summary": "",
+        "error": "",
+    }
+    asyncio.create_task(_run_augment_all_locations_job(job_id, req.series_id, effective_model, req.max_existing_words, req.force))
+    return {"job_id": job_id, "status": "running"}
+
+
 @app.post("/api/ai/elaborate")
 async def elaborate_entity(req: ElaborateEntityReq):
     if req.kind not in ENTITY_KINDS:

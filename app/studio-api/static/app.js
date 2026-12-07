@@ -851,6 +851,20 @@ function populateOntologySelect(selectId, typeVal) {
   sel.innerHTML = opts.map(n => `<option value="${escAttr(n.id)}">${esc(n.label)} (${esc(n.id)})</option>`).join("");
 }
 
+async function triggerAugmentAllLocations() {
+  if (!confirm("Augment all thin/incomplete locations to Layer 1 Image-Ready standard?\n\nRuns in background via LiteLLM, preserves existing ASCII floor plans, and auto-pushes to GitHub.")) return;
+  const res = await api("/api/locations/augment-all", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      model: document.getElementById("aiModel")?.value || "chat-large",
+    }),
+  });
+  toast("Batch Location Augmentation started!");
+  openAugmentModal("jobs");
+  pollAugmentJob(res.job_id);
+}
+
 async function createTypedOntologyLink() {
   const from_type = document.getElementById("ogFromType")?.value || "character";
   const from_id = document.getElementById("ogFromId")?.value || "";
@@ -886,7 +900,10 @@ function renderOntologyGraphPanel(filterType = "all") {
           <h3 style="margin:0;">🗺️ Three-Layer World Ontology Map & Typed Relationships</h3>
           <div style="font-size:0.8rem;color:var(--muted);"><strong>Layer 1</strong> (Pure Facts) ← drawn on by <strong>Layer 2</strong> (Story · Plots · Secrets) ← grounded by <strong>Shadow Layer</strong> (Research Books & Audiobooks RAG). Every node and link is a single Markdown page in GitHub.</div>
         </div>
-        <button class="btn sm" onclick="loadOntologyGraph()">🔄 Refresh Map</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn primary sm" onclick="triggerAugmentAllLocations()">✨ Augment All Thin Locations</button>
+          <button class="btn sm" onclick="loadOntologyGraph()">🔄 Refresh Map</button>
+        </div>
       </div>
 
       <svg viewBox="0 0 860 300" style="width:100%;max-height:310px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
