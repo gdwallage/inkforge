@@ -1390,7 +1390,8 @@ async def elaborate_entity(req: ElaborateEntityReq):
         "- Return ONLY clean prose/notes belonging strictly to this single section (150–300 words).\n"
         "- NEVER output YAML frontmatter (`---`), HTML comments (`<!-- ... -->`), `### NESTING LOGIC`, `### CHARACTER SYNTHESIS`, or copy the bullet format of the Series Context.\n"
         + (
-            "- LOCATION PURITY RULE: Focus 100% on the physical place itself—where it is, what borders it, what it looks like outside and inside, materials, lighting, acoustics, and everyday British texture. Do NOT force story plots, character drama, or secrets into this tab (those live in the separate Links tab).\n"
+            "- LOCATION PURITY & IMAGE-READY RULE: Focus 100% on the physical place itself—never force story plots, character drama, or secrets into this tab (those live in the separate Links tab). "
+            "Your description MUST be visually concrete enough for an AI image generator or concept artist to render accurately: include exact architectural era, exterior & interior geometry, building materials, colour palette, lighting temperature/quality, focal fixtures/props, and surrounding streetscape/backdrop.\n"
             if is_pure_location_tab
             else "- Stay 100% faithful to the actual England & Wales geography and canon in the Series Context below.\n"
         ),
@@ -2760,7 +2761,8 @@ async def _run_augment_job(
                 client,
                 effective_model,
                 "Extract ALL new AND enriched existing locations (including nested locations inside locations using parent_id slug). "
-                'Return ONLY a JSON array: [{"id":"slug","name":"","parent_id":"","location_type":"Suburb/Building/Room","atmosphere":"","secrets_here":"","notes":""}]\n\n' + existing_ctx,
+                "Every location MUST be visually concrete enough for an AI image generator to render: include `where_it_is` (location & surroundings), `appearance` (architectural era, exterior/interior look, materials, colours, focal props), `lighting_kelvin`, and `atmosphere` (pure physical sensory texture, no forced plot hooks). Keep story links in `secrets_here`. "
+                'Return ONLY a JSON array: [{"id":"slug","name":"","parent_id":"","location_type":"Suburb/Building/Room","lighting_kelvin":"","where_it_is":"","appearance":"","atmosphere":"","secrets_here":"","notes":""}]\n\n' + existing_ctx,
                 user_mat,
             )
             l_new, l_enr = 0, 0
