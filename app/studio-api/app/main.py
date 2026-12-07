@@ -420,6 +420,9 @@ def save_workspace_file(req: SaveFileReq):
         content = dump_frontmatter(req.meta or {}, req.body or "")
     target.write_text(content, encoding="utf-8")
     _, body = parse_frontmatter(content)
+    sid = req.path.strip("/").split("/")[0]
+    if sid:
+        _auto_commit_series_git(sid, f"Save {req.path}")
     return {"saved": True, "path": req.path, "lint": lint_prose(body)}
 
 
@@ -1060,10 +1063,17 @@ def _load_series_context(series_id: str) -> str:
     gr = s_dir / "kb/ground-rules.md"
     if gr.exists():
         chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[:3000])
-    for rel in ["series-bible.md", "kb/style/voice-guide.md", "kb/secrets/matrix.md"]:
+    for rel, limit in [
+        ("series-bible.md", 3200),
+        ("kb/style/voice-guide.md", 1500),
+        ("kb/style/sensory-visual-continuity-directives.md", 2200),
+        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 2600),
+        ("kb/timeline/master-continuity-ledger.md", 2600),
+        ("kb/secrets/matrix.md", 2400),
+    ]:
         p = s_dir / rel
         if p.exists():
-            txt = p.read_text(encoding="utf-8", errors="ignore")[:2200]
+            txt = p.read_text(encoding="utf-8", errors="ignore")[:limit]
             chunks.append(f"### {rel}\n{txt}")
 
     for kind, heading in [
@@ -1076,6 +1086,7 @@ def _load_series_context(series_id: str) -> str:
         if not k_dir.exists():
             continue
         lines = []
+        snip_len = 850 if kind == "characters" else 300
         for f in sorted(k_dir.glob("*.md")):
             meta, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
             if not meta.get("id"):
@@ -1088,7 +1099,7 @@ def _load_series_context(series_id: str) -> str:
                 f"{k}: {v}" for k, v in meta.items()
                 if k not in {"id", "name", "title", "parent_id"} and v
             )
-            snippet = " ".join(body.split())[:260]
+            snippet = " ".join(body.split())[:snip_len]
             lines.append(f"- **{label}**{parent} ({summary_fields}) — {snippet}")
         if lines:
             chunks.append(f"### {heading}\n" + "\n".join(lines))
@@ -1133,6 +1144,22 @@ def _build_chapter_continuity_window(chapter_file: Path) -> str:
             f"### IMMEDIATELY FOLLOWING CHAPTER ON DISK (Ch {nnum}: {nm.get('title', nfp.stem)})\n"
             f"(Opening / beat sheet — set up smoothly into this):\n{nbody[:750]}"
         )
+    # Dynamically inject FULL deep character dossiers for characters featured in this chapter's POV or beat sheet
+    s_dir = b_dir.parent
+    c_dir = s_dir / "kb/characters"
+    if c_dir.exists() and chapter_file.exists():
+        ch_raw = chapter_file.read_text(encoding="utf-8", errors="ignore").lower()
+        deep_bios = []
+        for cf in sorted(c_dir.glob("*.md")):
+            cm, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+            cname = str(cm.get("name") or cf.stem).strip()
+            if not cname or len(cbody.strip()) < 200:
+                continue
+            tokens = [t.strip('"').strip("'").lower() for t in cname.split() if len(t.strip('"').strip("'")) >= 4]
+            if cname.lower() in ch_raw or any(tok in ch_raw for tok in tokens if tok not in {"doctor", "nurse", "detective", "inspector"}):
+                deep_bios.append(f"#### DEEP DOSSIER: {cname}\n{cbody[:4500]}")
+        if deep_bios:
+            parts.append("### ACTIVE CHARACTER DEEP DOSSIERS (WEAVE THESE CONCRETE SENSORY, VOICE & BACKSTORY DETAILS INTO PROSE)\n" + "\n\n".join(deep_bios[:4]))
     return "\n\n".join(parts)
 
 
@@ -1164,14 +1191,72 @@ class SaveEntityReq(BaseModel):
     body: str = ""
 
 
+_CHAR_TITLES = {
+    "dr", "doctor", "di", "ds", "dc", "dci", "pc", "ps", "detective", "inspector", "sergeant",
+    "constable", "nurse", "mr", "mrs", "ms", "miss", "sir", "lady", "lord", "prof", "professor",
+    "rev", "reverend", "mistress", "master",
+}
+
+
+def _canonical_character_slug(raw_name: str) -> str:
+    """Convert any character name into strict `surname-first` slug with titles, middle names, and nicknames stripped."""
+    s = str(raw_name or "").strip()
+    # Remove quoted nicknames ("Artie", 'Buster') and parentheticals ((DI), (Nurse))
+    s = re.sub(r'["\'][^"\']+["\']', " ", s)
+    s = re.sub(r"\([^)]*\)", " ", s)
+    if "," in s:
+        parts = [p.strip() for p in s.split(",", 1)]
+        surname_toks = [t for t in re.findall(r"[a-zA-Z0-9]+", parts[0]) if t.lower() not in _CHAR_TITLES]
+        first_toks = [t for t in re.findall(r"[a-zA-Z0-9]+", parts[1]) if t.lower() not in _CHAR_TITLES]
+        if surname_toks and first_toks:
+            return f"{surname_toks[-1].lower()}-{first_toks[0].lower()}"
+    toks = [t for t in re.findall(r"[a-zA-Z0-9]+", s) if t.lower() not in _CHAR_TITLES]
+    if not toks:
+        return "character"
+    if len(toks) == 1:
+        return toks[0].lower()
+    return f"{toks[-1].lower()}-{toks[0].lower()}"
+
+
+def _auto_commit_series_git(series_id: str, message: str) -> None:
+    """Best-effort auto-commit (and pull-rebase + push when GITHUB_TOKEN is set) so Git always stays in sync."""
+    try:
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        if not (s_dir / ".git").exists():
+            return
+        _run_git_in(s_dir, ["add", "-A"])
+        st = _run_git_in(s_dir, ["status", "--porcelain"])
+        if st.strip():
+            _run_git_in(s_dir, ["commit", "-m", message[:120]])
+        if GITHUB_TOKEN:
+            repo_full = _series_repo_name(series_id)
+            auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+            try:
+                _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
+            except Exception:
+                pass
+            try:
+                _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 @app.post("/api/entities/{kind}")
 def save_entity(kind: str, req: SaveEntityReq):
     if kind not in ENTITY_KINDS:
         raise HTTPException(400, "Unsupported entity kind")
-    raw_id = req.id or req.meta.get("id") or req.meta.get("name") or req.meta.get("title") or (
-        f"{req.meta.get('character_a', 'rel')}-{req.meta.get('character_b', 'pair')}"
-    )
-    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in str(raw_id).lower()).strip("-")
+    if kind == "characters":
+        if req.id and "-" in req.id:
+            slug = "".join(c if c.isalnum() or c == "-" else "-" for c in str(req.id).lower()).strip("-")
+        else:
+            slug = _canonical_character_slug(str(req.meta.get("name") or req.id or "character"))
+    else:
+        raw_id = req.id or req.meta.get("id") or req.meta.get("name") or req.meta.get("title") or (
+            f"{req.meta.get('character_a', 'rel')}-{req.meta.get('character_b', 'pair')}"
+        )
+        slug = "".join(c if c.isalnum() or c == "-" else "-" for c in str(raw_id).lower()).strip("-")
     while "--" in slug:
         slug = slug.replace("--", "-")
     if not slug:
@@ -1181,6 +1266,7 @@ def save_entity(kind: str, req: SaveEntityReq):
     target = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/{kind}/{slug}.md")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
+    _auto_commit_series_git(req.series_id, f"Update {kind}/{slug}")
     return {"saved": True, "id": slug}
 
 
@@ -1894,22 +1980,56 @@ import uuid
 AUGMENT_JOBS: Dict[str, Dict[str, Any]] = {}
 
 
+def _is_placeholder_val(v: Any) -> bool:
+    s = str(v or "").strip().lower()
+    if not s:
+        return True
+    bad_prefixes = (
+        "not explicitly",
+        "not specified",
+        "not mentioned",
+        "not detailed",
+        "unknown",
+        "n/a",
+        "none",
+        "no information",
+        "unspecified",
+    )
+    return any(s.startswith(p) or s == p for p in bad_prefixes)
+
+
+def _is_primary_bio_subject(char_name: str, upload_title: str, upload_body: str) -> bool:
+    """Detect when an upload is a dedicated biography/autobiography of this specific character."""
+    if len(upload_body.strip()) < 400:
+        return False
+    tl = upload_title.lower()
+    cn = char_name.lower().strip()
+    if not cn:
+        return False
+    if cn in tl:
+        return True
+    # Match first+last name tokens (e.g. 'Arthur "Artie" Pendelton' vs 'Arthur Pendelton')
+    tokens = [t.strip('"').strip("'") for t in cn.split() if len(t.strip('"').strip("'")) >= 4]
+    return len(tokens) >= 2 and all(tok in tl for tok in tokens[:2])
+
+
 def _merge_or_create_entity(f: Path, new_meta: Dict[str, Any], new_body: str, title_label: str) -> str:
     f.parent.mkdir(parents=True, exist_ok=True)
+    clean_new_meta = {k: v for k, v in new_meta.items() if not _is_placeholder_val(v) or k == "id"}
     if not f.exists():
-        f.write_text(dump_frontmatter(new_meta, new_body), encoding="utf-8")
+        f.write_text(dump_frontmatter(clean_new_meta, new_body), encoding="utf-8")
         return "created"
     old_meta, old_body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
     merged_meta = dict(old_meta)
-    for k, v in new_meta.items():
-        if not v:
+    for k, v in clean_new_meta.items():
+        if _is_placeholder_val(v):
             continue
-        if not merged_meta.get(k):
+        if not merged_meta.get(k) or _is_placeholder_val(merged_meta.get(k)):
             merged_meta[k] = v
-        elif k in {"public_face", "secret_life", "voice", "arc", "atmosphere", "secrets_here", "public_bond", "secret_dynamic", "power_balance", "characters", "locations", "first_appears", "payoff", "blurb"} and v.lower() not in str(merged_meta[k]).lower():
+        elif k in {"public_face", "secret_life", "voice", "arc", "atmosphere", "secrets_here", "public_bond", "secret_dynamic", "power_balance", "characters", "locations", "first_appears", "payoff", "blurb"} and str(v).lower() not in str(merged_meta[k]).lower():
             merged_meta[k] = f"{merged_meta[k]}\n\n{v}"
     merged_body = old_body.rstrip()
-    if new_body.strip() and new_body.strip()[:80].lower() not in old_body.lower():
+    if new_body.strip() and new_body.strip()[:120].lower() not in old_body.lower():
         merged_body = f"{merged_body}\n\n## Augmented ({title_label})\n{new_body.strip()}"
     f.write_text(dump_frontmatter(merged_meta, merged_body), encoding="utf-8")
     return "enriched"
@@ -1989,7 +2109,14 @@ async def _apply_dynamic_book_chapter_ops(
         "You are InkForge's Dynamic Series & Manuscript Architect. NOTHING in this series is fixed—every book and chapter is dynamic.\n"
         "Inspect the LIVE CURRENT BOOKS & CHAPTERS manifest below and the AUTHOR'S UPLOADED FILE.\n"
         "Determine every Book and Chapter operation warranted by the upload: ADD, CHANGE (rename, renumber, update blurb/outline/beats/POV/heat/prose), "
-        "MOVE (move a chapter to another book), or DELETE (only delete a book or chapter if the upload explicitly asks to remove/cut/merge/drop/delete it).\n"
+        "MOVE (move a chapter to another book), or DELETE.\n"
+        "IMPORTANT — MASTER SERIES BIBLE / FULL LINEUP REGENERATION:\n"
+        "- If the upload is a Master Series Bible, Narrative Architecture, or explicitly defines a new/authoritative multi-book lineup (e.g. Books 1–5) "
+        "that supersedes the current books, you MUST align the live books to the upload:\n"
+        "  * Emit `delete` ops for old books that are no longer in the lineup (all deletions are safely archived to kb/.trash/).\n"
+        "  * Emit `change` (with `replace_outline: true`, updated `title`, `blurb`, `outline`) or `add` ops for every book in the new lineup.\n"
+        "- NEVER dump Act headings or summaries from Book 2, 3, 4, or 5 into Book 1's `chapter_ops`! Every `chapter_ops` item MUST specify the exact `book_number` (or `book_id`) it belongs to.\n"
+        "- For incremental uploads (character dossiers, scene notes) that do NOT define a new series lineup, only delete a book or chapter if explicitly requested.\n"
         "Return ONLY a valid JSON object (no markdown fences, no commentary) with this exact schema:\n"
         "{\n"
         '  "book_ops": [\n'
@@ -2089,6 +2216,7 @@ async def _apply_dynamic_book_chapter_ops(
         else:
             out_f = existing_dir / "outline.md"
             meta, body = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+            old_dir_name = existing_dir.name
             if op.get("new_book_number") is not None and str(op.get("new_book_number")).isdigit():
                 meta["book_number"] = int(op["new_book_number"])
             if op.get("title"):
@@ -2101,10 +2229,27 @@ async def _apply_dynamic_book_chapter_ops(
                     body = outline_add
                 else:
                     body = body.rstrip() + f"\n\n## Augmented ({title})\n{outline_add}\n"
+            # Rename book folder and book_id if title or book_number changed
+            target_bnum = int(meta.get("book_number") or 1)
+            target_title = str(meta.get("title") or f"Book {target_bnum}").strip()
+            desired_bid = f"book-{target_bnum}-{_slugify(target_title, 45)}"
+            target_dir = existing_dir
+            if desired_bid != existing_dir.name:
+                cand_dir = safe_subpath(s_dir, desired_bid)
+                if not cand_dir.exists():
+                    existing_dir.rename(cand_dir)
+                    target_dir = cand_dir
+                    out_f = target_dir / "outline.md"
+                    meta["book_id"] = desired_bid
             out_f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
             enriched_files.append(out_f.relative_to(s_dir).as_posix())
             b_counts["changed"] += 1
-            changelog_entries.append(f"Updated Book `{existing_dir.name}` (\"{meta.get('title')}\") via upload '{title}'")
+            if target_dir.name != old_dir_name:
+                changelog_entries.append(
+                    f"Renamed & Updated Book `{old_dir_name}` -> `{target_dir.name}` (\"{meta.get('title')}\") via upload '{title}'"
+                )
+            else:
+                changelog_entries.append(f"Updated Book `{target_dir.name}` (\"{meta.get('title')}\") via upload '{title}'")
 
     # 2. Execute CHAPTER operations (add / change / move / delete)
     c_counts = {"added": 0, "changed": 0, "moved": 0, "deleted": 0}
@@ -2129,7 +2274,11 @@ async def _apply_dynamic_book_chapter_ops(
         act = str(op.get("action") or "change").strip().lower()
         b_dir = _find_book(op)
         if b_dir is None:
-            # Fallback to first book if only 1 exists or create book if book_number given
+            # Never silently dump a chapter targeting a specific missing book_number into Book 1
+            req_bnum = op.get("book_number")
+            req_bid = str(op.get("book_id") or "").strip()
+            if req_bnum is not None or req_bid:
+                continue
             all_b = _sorted_book_dirs(s_dir)
             if not all_b:
                 continue
@@ -2418,18 +2567,29 @@ async def _run_augment_job(
 
         async with httpx.AsyncClient(timeout=240.0) as client:
             # PASS 1/6: Series Bible & Themes
-            job["progress"] = f"Pass 1/6: Augmenting Series Bible & Themes ({effective_model})..."
+            is_master_replace = any(
+                kw in f"{title} {instruction}".lower()
+                for kw in ("master edition", "master bible", "regenerate", "replace", "rewrite", "reset", "series bible")
+            )
+            job["progress"] = f"Pass 1/6: {'Rebuilding' if is_master_replace else 'Augmenting'} Series Bible & Themes ({effective_model})..."
             try:
+                p1_sys = (
+                    "You are InkForge's series architect. Synthesise a clean, complete, authoritative series-bible.md body "
+                    "from the uploaded Master Series Bible, preserving all themes, character dossiers, book arcs, tone rules, and world rules. "
+                    "Do NOT add '## Augmented' headers."
+                    if is_master_replace
+                    else "You are InkForge's series architect. Extract new overarching themes, tone rules, series-level twists, and world rules from the uploaded material as crisp Markdown ready to append to series-bible.md.\n\n" + existing_ctx
+                )
                 r1 = await client.post(
                     f"{LITELLM_BASE_URL}/chat/completions",
                     headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
                     json={
                         "model": effective_model,
                         "messages": [
-                            {"role": "system", "content": "You are InkForge's series architect. Extract new overarching themes, tone rules, series-level twists, and world rules from the uploaded material as crisp Markdown ready to append to series-bible.md.\n\n" + existing_ctx},
+                            {"role": "system", "content": p1_sys},
                             {"role": "user", "content": user_mat},
                         ],
-                        "temperature": 0.5,
+                        "temperature": 0.4,
                     },
                 )
                 r1.raise_for_status()
@@ -2437,8 +2597,14 @@ async def _run_augment_job(
                 if bible_add:
                     bp = s_dir / "series-bible.md"
                     bm, bb = parse_frontmatter(bp.read_text(encoding="utf-8", errors="ignore")) if bp.exists() else ({"series_id": series_id, "title": series_id}, "")
-                    bp.write_text(dump_frontmatter(bm, bb.rstrip() + f"\n\n## Augmented ({title})\n{bible_add}"), encoding="utf-8")
-                    report.append("Pass 1/6 · Series Bible: enriched")
+                    if is_master_replace:
+                        if bp.exists():
+                            _archive_to_trash(s_dir, bp, reason=f"upload-{slug}-replace-bible")
+                        bp.write_text(dump_frontmatter(bm, bible_add), encoding="utf-8")
+                        report.append("Pass 1/6 · Series Bible: rebuilt from master upload")
+                    else:
+                        bp.write_text(dump_frontmatter(bm, bb.rstrip() + f"\n\n## Augmented ({title})\n{bible_add}"), encoding="utf-8")
+                        report.append("Pass 1/6 · Series Bible: enriched")
             except Exception as e:
                 report.append(f"Pass 1/6 · Series Bible: skipped ({e})")
 
@@ -2448,6 +2614,15 @@ async def _run_augment_job(
                 client,
                 effective_model,
                 "Extract ALL new AND enriched existing characters from the uploaded material. Use exact existing character names when enriching existing cast. "
+                "NEVER join two people into one character (e.g. ALWAYS output Dev Patel and Sunita Patel as TWO separate entries). "
+                "Format `name` as `Surname, First` (put titles like Dr./DI/Nurse and nicknames like Artie inside `role` or `backstory`, NOT the key). "
+                "NEVER output placeholder text like 'Not specified' or 'Not explicitly detailed'—leave unknown fields empty \"\". "
+                "RICHLY ELABORATE EVERY STRUCTURED FIELD (multi-sentence / multi-paragraph concrete detail, NOT 1-line blurbs): "
+                "`public_face` (physicality, height, daytime uniform/wardrobe, accessories, social facade), "
+                "`secret_life` (psychological drives, private/nocturnal identity, evening style/fragrance, romantic/erotic desires & past lovers), "
+                "`voice` (speech cadence, accent, signature quotes, mannerisms, musical soundtrack/tastes), "
+                "`arc` (book-by-book or stage-by-stage evolution & goals), "
+                "`backstory` (exhaustive concrete history: dates, birthplaces, employment, family, relationships). "
                 'Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]\n\n' + existing_ctx,
                 user_mat,
             )
@@ -2455,10 +2630,14 @@ async def _run_augment_job(
             for c in chars:
                 if not isinstance(c, dict) or not c.get("name"):
                     continue
-                cid = slugify(c["name"])
+                if "&" in str(c["name"]) or " and " in str(c["name"]).lower():
+                    continue
+                cid = _canonical_character_slug(c["name"])
                 meta = {k: str(c.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
                 meta["id"] = cid
-                st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, str(c.get("backstory") or ""), title)
+                # If this upload is a dedicated biography/autobiography of this character, preserve the FULL unabridged text losslessly!
+                rich_body = combined.strip() if _is_primary_bio_subject(c["name"], title, combined) else str(c.get("backstory") or "")
+                st = _merge_or_create_entity(s_dir / "kb/characters" / f"{cid}.md", meta, rich_body, title)
                 if st == "created": c_new += 1
                 else: c_enr += 1
             report.append(f"Pass 2/6 · Characters: {c_new} created, {c_enr} enriched")
@@ -2572,6 +2751,25 @@ def get_augment_job(job_id: str):
     return job
 
 
+@app.delete("/api/augment/jobs/{job_id}")
+def dismiss_augment_job(job_id: str):
+    job = AUGMENT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job.get("status") == "running":
+        raise HTTPException(400, "Stop a running job before dismissing it")
+    AUGMENT_JOBS.pop(job_id, None)
+    return {"dismissed": True, "job_id": job_id}
+
+
+@app.post("/api/augment/jobs/clear")
+def clear_completed_augment_jobs():
+    removed = [jid for jid, j in list(AUGMENT_JOBS.items()) if j.get("status") != "running"]
+    for jid in removed:
+        AUGMENT_JOBS.pop(jid, None)
+    return {"cleared": len(removed), "remaining": len(AUGMENT_JOBS)}
+
+
 # ---------------------------------------------------------------------------
 # Stored Uploads Library (Separate Upload from Processing!)
 # ---------------------------------------------------------------------------
@@ -2642,6 +2840,33 @@ def read_stored_upload(slug: str, series_id: str = "suburban-secrets"):
         raise HTTPException(404, "Upload not found")
     meta, body = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
     return {"slug": slug, "title": meta.get("title") or slug, "word_count": word_count(body), "body": body}
+
+
+class UpdateUploadReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    title: str = ""
+    body: str
+
+
+@app.put("/api/uploads/{slug}")
+def update_stored_upload(slug: str, req: UpdateUploadReq):
+    target = safe_subpath(_uploads_dir(req.series_id), f"{slug}.md")
+    if not target.exists():
+        raise HTTPException(404, "Upload not found")
+    meta, _ = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
+    new_body = req.body.strip()
+    if not new_body:
+        raise HTTPException(400, "Upload text cannot be empty")
+    if req.title.strip():
+        meta["title"] = req.title.strip()
+    meta["word_count"] = word_count(new_body)
+    target.write_text(dump_frontmatter(meta, new_body), encoding="utf-8")
+    return {
+        "updated": True,
+        "slug": slug,
+        "title": meta.get("title") or slug,
+        "word_count": meta["word_count"],
+    }
 
 
 def _manifest_path(series_id: str, slug: str) -> Path:
@@ -3154,7 +3379,7 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
             return out or "item"
 
         prompts = {
-            "characters": 'Extract ALL new AND enriched existing characters from the uploaded biographies/notes. Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]',
+            "characters": 'Extract ALL new AND enriched existing characters from the uploaded biographies/notes. NEVER write "Not specified" or "Not explicitly detailed"—leave unknown fields "". RICHLY ELABORATE EVERY FIELD with concrete multi-paragraph detail (NOT 1-line blurbs): public_face (physicality, daytime wardrobe, social facade), secret_life (psychology, nocturnal/private identity, scents, romantic/erotic desires & past lovers), voice (speech cadence, accent, quotes, mannerisms, music), arc (book-by-book evolution & goals), backstory (exhaustive dates, places, career, family). Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]',
             "locations": 'Extract ALL new AND enriched nested locations (use parent_id slug for locations inside locations). Return ONLY a JSON array: [{"id":"slug","name":"","parent_id":"","location_type":"Suburb/Building/Room","atmosphere":"","secrets_here":"","notes":""}]',
             "relationships": 'Extract ALL new AND enriched character relationships & shared histories. Return ONLY a JSON array: [{"character_a":"","character_b":"","public_bond":"","secret_dynamic":"","power_balance":"","history":""}]',
             "plotlines": 'Extract ALL new AND enriched plotlines & threads. Return ONLY a JSON array: [{"title":"","scope":"Series/Book 1","status":"active","book_numbers":[1,2],"characters":"","locations":"","first_appears":"","payoff":"","notes":""}]',
@@ -3170,11 +3395,14 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
                 continue
             target_fp = None
             if target_kind == "characters" and it.get("name"):
-                cid = slugify(it["name"])
+                if "&" in str(it["name"]) or " and " in str(it["name"]).lower():
+                    continue
+                cid = _canonical_character_slug(it["name"])
                 meta = {k: str(it.get(k) or "") for k in ["name", "age", "role", "public_face", "secret_life", "voice", "arc"]}
                 meta["id"] = cid
                 target_fp = s_dir / "kb/characters" / f"{cid}.md"
-                st = _merge_or_create_entity(target_fp, meta, str(it.get("backstory") or ""), title)
+                rich_body = combined.strip() if _is_primary_bio_subject(it["name"], title, combined) else str(it.get("backstory") or "")
+                st = _merge_or_create_entity(target_fp, meta, rich_body, title)
             elif target_kind == "locations" and (it.get("name") or it.get("id")):
                 lid = slugify(it.get("id") or it.get("name"))
                 meta = {"id": lid, "name": str(it.get("name") or lid), "parent_id": slugify(it["parent_id"]) if it.get("parent_id") else "", "location_type": str(it.get("location_type") or "Place"), "atmosphere": str(it.get("atmosphere") or ""), "secrets_here": str(it.get("secrets_here") or "")}
@@ -3202,6 +3430,7 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
                 enriched_paths.append(rel_p)
 
         _record_upload_provenance(series_id, job.get("slug", ""), title, created_paths, enriched_paths)
+        _auto_commit_series_git(series_id, f"Upload {target_kind}: {title}")
         job.update(status="done", progress="Complete!", summary=f"{target_kind.title()} updated from '{title}': {created} created, {enriched} enriched.")
     except Exception as e:
         job.update(status="error", progress="Failed", error=str(e), summary=f"Error: {e}")
@@ -3858,12 +4087,18 @@ async def git_sync(req: GitPushReq):
             _run_git_in(s_dir, ["tag", "-f", clean_tag])
             tag_created = clean_tag
         pushed = False
+        pulled = False
         if GITHUB_TOKEN:
             auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+            try:
+                _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
+                pulled = True
+            except Exception:
+                pass
             _run_git_in(s_dir, ["push", auth_url, "HEAD:main"])
             if tag_created:
                 _run_git_in(s_dir, ["push", "-f", auth_url, tag_created])
             pushed = True
-        return {"ok": True, "repo": repo_full, "committed": committed, "pushed": pushed, "tag": tag_created}
+        return {"ok": True, "repo": repo_full, "committed": committed, "pulled": pulled, "pushed": pushed, "tag": tag_created}
     except Exception as e:
         raise HTTPException(500, f"Series Git sync failed: {e}")

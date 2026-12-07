@@ -1777,17 +1777,19 @@ async function loadStoredUploads() {
     return;
   }
   wrap.innerHTML = items.map(u => `
-    <div class="card" style="padding:14px;gap:10px;">
+    <div class="card" style="padding:14px;gap:10px;" id="upload-card-${escAttr(u.slug)}">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <div>
           <strong style="font-size:0.95rem;">📄 ${esc(u.title)}</strong>
           <div style="font-size:0.76rem;color:var(--muted);">${u.word_count.toLocaleString()} words ${u.files?.length ? "· " + esc(u.files.join(", ")) : ""}</div>
         </div>
         <div style="display:flex;gap:6px;">
+          <button class="btn sm" onclick="openUploadEditor('${escAttr(u.slug)}')" title="Edit stored upload text and resubmit">✏️ Edit</button>
           <button class="btn danger sm" onclick="unpickAndDeleteUpload('${escAttr(u.slug)}','${escAttr(u.title)}')" title="Remove ideas created by this upload across the entire ontology & RAG, then delete upload">🧶 Unpick & Delete</button>
         </div>
       </div>
       <div style="font-size:0.8rem;color:var(--muted);line-height:1.45;">${esc(u.preview)}...</div>
+      <div id="upload-editor-${escAttr(u.slug)}" style="display:none;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--border);"></div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','augment_series')">🌱 Full 6-Pass (incl. Books & Chs)</button>
         <button class="btn primary sm" onclick="processStoredUpload('${escAttr(u.slug)}','books_chapters')" title="Dynamically ADD, CHANGE, MOVE, or DELETE any Book or Chapter based on this upload">📚 Books & Chapters (Add/Edit/Del)</button>
@@ -1800,6 +1802,47 @@ async function loadStoredUploads() {
       </div>
     </div>
   `).join("");
+}
+
+async function openUploadEditor(slug) {
+  const box = document.getElementById(`upload-editor-${slug}`);
+  if (!box) return;
+  if (box.style.display === "flex") {
+    box.style.display = "none";
+    box.innerHTML = "";
+    return;
+  }
+  const data = await api(`/api/uploads/${encodeURIComponent(slug)}?series_id=${encodeURIComponent(currentSeriesId)}`);
+  box.style.display = "flex";
+  box.innerHTML = `
+    <input type="text" id="upload-edit-title-${escAttr(slug)}" value="${escAttr(data.title || slug)}" placeholder="Upload title" />
+    <textarea id="upload-edit-body-${escAttr(slug)}" style="min-height:220px;font-family:var(--mono);font-size:0.82rem;resize:vertical;"></textarea>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button class="btn primary sm" onclick="saveUploadEdit('${escAttr(slug)}')">💾 Save Changes</button>
+      <button class="btn primary sm" onclick="saveUploadEdit('${escAttr(slug)}','augment_series')">💾 Save & Run Full 6-Pass</button>
+      <button class="btn sm" onclick="saveUploadEdit('${escAttr(slug)}','books_chapters')">💾 Save & Update Books/Chs</button>
+      <button class="btn sm" onclick="openUploadEditor('${escAttr(slug)}')">Cancel</button>
+    </div>
+  `;
+  const ta = document.getElementById(`upload-edit-body-${slug}`);
+  if (ta) ta.value = data.body || "";
+}
+
+async function saveUploadEdit(slug, runTarget = "") {
+  const titleEl = document.getElementById(`upload-edit-title-${slug}`);
+  const bodyEl = document.getElementById(`upload-edit-body-${slug}`);
+  const title = titleEl ? titleEl.value.trim() : "";
+  const body = bodyEl ? bodyEl.value : "";
+  if (!body.trim()) return toast("Upload text cannot be empty");
+  const res = await api(`/api/uploads/${encodeURIComponent(slug)}`, {
+    method: "PUT",
+    body: JSON.stringify({ series_id: currentSeriesId, title, body }),
+  });
+  toast(`Saved "${res.title}" (${res.word_count.toLocaleString()} words)`);
+  await loadStoredUploads();
+  if (runTarget) {
+    await processStoredUpload(slug, runTarget);
+  }
 }
 
 async function runAutopilot(action) {
@@ -1835,6 +1878,20 @@ async function cancelAutopilotJob(jobId) {
   loadAugmentJobs();
 }
 
+async function dismissAugmentJob(jobId) {
+  await api(`/api/augment/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+  toast("Job dismissed");
+  loadAutopilotJobsPanel();
+  if (document.getElementById("augmentJobsList")) loadAugmentJobs();
+}
+
+async function clearCompletedJobs() {
+  const res = await api("/api/augment/jobs/clear", { method: "POST" });
+  toast(`Cleared ${res.cleared} completed job${res.cleared === 1 ? "" : "s"}`);
+  loadAutopilotJobsPanel();
+  if (document.getElementById("augmentJobsList")) loadAugmentJobs();
+}
+
 async function loadAutopilotJobsPanel() {
   const data = await api("/api/augment/jobs");
   const wrap = document.getElementById("autopilotJobsPanel");
@@ -1844,12 +1901,18 @@ async function loadAutopilotJobsPanel() {
     wrap.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No background jobs running yet. Tap any 1-Click action above to start.</div>`;
     return;
   }
-  wrap.innerHTML = jobs.map(j => `
+  const hasCompleted = jobs.some(j => j.status !== "running");
+  const toolbar = hasCompleted
+    ? `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;"><button class="btn sm" onclick="clearCompletedJobs()">🧹 Clear Completed</button></div>`
+    : "";
+  wrap.innerHTML = toolbar + jobs.map(j => `
     <div class="card" style="padding:12px;gap:6px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <strong>${esc(j.title || j.job_id)} <span class="pill">${esc(j.target || "job")}</span></strong>
         <div style="display:flex;gap:6px;align-items:center;">
-          ${j.status === "running" ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>` : ""}
+          ${j.status === "running"
+            ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>`
+            : `<button class="btn sm" onclick="dismissAugmentJob('${escAttr(j.job_id)}')" title="Mark as read and remove from list">✓ Dismiss</button>`}
           <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
         </div>
       </div>
@@ -1980,17 +2043,24 @@ async function processStoredUpload(slug, target) {
 async function loadAugmentJobs() {
   const data = await api("/api/augment/jobs");
   const wrap = document.getElementById("augmentJobsList");
+  if (!wrap) return;
   const jobs = data.jobs || [];
   if (!jobs.length) {
     wrap.innerHTML = `<div style="color:var(--muted);font-size:0.86rem;padding:12px;">No active or recent jobs.</div>`;
     return;
   }
-  wrap.innerHTML = jobs.map(j => `
+  const hasCompleted = jobs.some(j => j.status !== "running");
+  const toolbar = hasCompleted
+    ? `<div style="display:flex;justify-content:flex-end;margin-bottom:6px;"><button class="btn sm" onclick="clearCompletedJobs()">🧹 Clear Completed</button></div>`
+    : "";
+  wrap.innerHTML = toolbar + jobs.map(j => `
     <div class="card" style="padding:12px;gap:6px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
         <strong>${esc(j.title || j.job_id)} <span class="pill">${esc(j.target || "augment")}</span></strong>
         <div style="display:flex;gap:6px;align-items:center;">
-          ${j.status === "running" ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>` : ""}
+          ${j.status === "running"
+            ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(j.job_id)}')">⏹ Stop</button>`
+            : `<button class="btn sm" onclick="dismissAugmentJob('${escAttr(j.job_id)}')" title="Mark as read and remove from list">✓ Dismiss</button>`}
           <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
         </div>
       </div>
