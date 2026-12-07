@@ -2383,8 +2383,9 @@ async def ai_ghostwrite(req: GhostwriteReq):
             "Output ONLY the improved paragraphs."
         ),
         "rewrite_chapter": (
-            "Re-write and elevate the FULL chapter below in place. Preserve its `# Chapter` heading, any `<!-- Scene Beat Sheet: ... -->` HTML comment, "
-            "POV, core plot events, and full scene depth (approx. 2,000–3,200 words), while seamlessly weaving in ALL open Editor/Reader Review comments, "
+            "Re-write and expand the FULL chapter below in place. Preserve its `# Chapter` heading, any `<!-- Scene Beat Sheet: ... -->` HTML comment, "
+            "POV, core plot events, and existing prose strengths, while expanding scene transitions, sensory grounding, and pacing toward "
+            "novel-length depth (approx. 3,200–3,800 words) and seamlessly weaving in ALL open Editor/Reader Review comments, "
             "character-grounded research nuances, reconciled plotlines, and strict British English / England & Wales procedural realism. "
             "Output ONLY the complete revised chapter Markdown—no preamble, no meta-commentary."
         ),
@@ -2397,7 +2398,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
-    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(req.series_id))
+    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(req.series_id, compact=True))
     cont_win = _build_chapter_continuity_window(target)
     if cont_win:
         sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
