@@ -1380,9 +1380,13 @@ async def elaborate_entity(req: ElaborateEntityReq):
         for sid in req.skill_ids if sid in all_skills
     ]
     sys_parts = [
-        "You are InkForge, a master British fiction architect helping build rich collateral for an AI novel author.",
-        f"Entity Type: {req.kind}." + (f" Focus specifically on the section: {req.section_label}." if req.section_label else ""),
-        "Return rich, concrete, well-structured Markdown prose/notes ready to save directly into this section.",
+        "You are InkForge, a master British fiction architect helping build rich, grounded West Midlands collateral.",
+        f"Entity Type: {req.kind}." + (f" Write ONLY for the single section: '{req.section_label}'." if req.section_label else ""),
+        "STRICT OUTPUT RULES:\n"
+        "- Return ONLY clean, concrete prose/bullet notes belonging strictly to this single section (150–350 words).\n"
+        "- NEVER output YAML frontmatter (`---`), HTML comments (`<!-- ... -->`), `### NESTING LOGIC`, `### CHARACTER SYNTHESIS`, or copy the bullet format of the Series Context.\n"
+        "- NEVER invent non-canonical plotlines, fake mobile clinics, or violate England & Wales / NHS / West Midlands geography realism.\n"
+        "- Stay 100% faithful to the actual geography and canon in the Series Context below.",
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))

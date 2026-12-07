@@ -581,7 +581,12 @@ const ENTITY_PAGES = {
   ],
 };
 
-const draftState = { kind: null, id: "", meta: {}, body: "", activePage: "overview" };
+const draftStates = {
+  characters: { id: "", meta: {}, body: "", activePage: "overview" },
+  locations: { id: "", meta: {}, body: "", activePage: "overview" },
+  relationships: { id: "", meta: {}, body: "", activePage: "overview" },
+  plotlines: { id: "", meta: {}, body: "", activePage: "overview" },
+};
 
 function renderEntityDetail(kind, item, isNew = false) {
   const container = document.getElementById("detail-" + kind);
@@ -589,61 +594,63 @@ function renderEntityDetail(kind, item, isNew = false) {
     container.innerHTML = `<div style="color:var(--muted);padding:40px 0;">Select an item on the left or click <strong>+ Add</strong>.</div>`;
     return;
   }
-  draftState.kind = kind;
-  draftState.id = item.id || "";
-  draftState.meta = { ...(item.meta || {}) };
-  draftState.body = item.body || "";
-  draftState.activePage = "overview";
+  const st = draftStates[kind];
+  st.id = item.id || "";
+  st.meta = { ...(item.meta || {}) };
+  st.body = item.body || "";
+  st.activePage = "overview";
   paintEntityPage(kind, isNew);
 }
 
-function captureCurrentPageInput() {
-  const kind = draftState.kind;
-  if (!kind) return;
-  const page = ENTITY_PAGES[kind].find(p => p.key === draftState.activePage);
+function captureCurrentPageInput(kind) {
+  const st = draftStates[kind];
+  const container = document.getElementById("detail-" + kind);
+  if (!st || !container) return;
+  const page = ENTITY_PAGES[kind].find(p => p.key === st.activePage);
   if (!page) return;
   if (page.type === "text") {
-    const el = document.getElementById("bigPageEditor");
-    if (el) draftState.meta[page.field] = el.value;
+    const el = container.querySelector(".big-editor");
+    if (el) st.meta[page.field] = el.value;
   } else if (page.type === "body") {
-    const el = document.getElementById("bigPageEditor");
-    if (el) draftState.body = el.value;
+    const el = container.querySelector(".big-editor");
+    if (el) st.body = el.value;
   } else if (page.type === "plot_links") {
-    const ch = document.getElementById("f_characters");
-    const loc = document.getElementById("f_locations");
-    if (ch) draftState.meta.characters = ch.value;
-    if (loc) draftState.meta.locations = loc.value;
+    const ch = container.querySelector('[data-field="characters"]');
+    const loc = container.querySelector('[data-field="locations"]');
+    if (ch) st.meta.characters = ch.value;
+    if (loc) st.meta.locations = loc.value;
   } else if (page.type === "overview") {
     ["name", "age", "role", "parent_id", "location_type", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
-      const el = document.getElementById("f_" + f);
-      if (el) draftState.meta[f] = el.value.trim();
+      const el = container.querySelector(`[data-field="${f}"]`) || container.querySelector(`#f_${f}`);
+      if (el) st.meta[f] = el.value.trim();
     });
     if (kind === "plotlines") {
-      const chks = document.querySelectorAll(".plot-book-chk");
+      const chks = container.querySelectorAll(".plot-book-chk");
       if (chks.length) {
-        draftState.meta.books = Array.from(chks).filter(c => c.checked).map(c => c.value).join(", ");
+        st.meta.books = Array.from(chks).filter(c => c.checked).map(c => c.value).join(", ");
       }
     }
   }
 }
 
-function switchEntityPage(pageKey) {
-  captureCurrentPageInput();
-  draftState.activePage = pageKey;
-  paintEntityPage(draftState.kind, !draftState.id);
+function switchEntityPage(kind, pageKey) {
+  captureCurrentPageInput(kind);
+  draftStates[kind].activePage = pageKey;
+  paintEntityPage(kind, !draftStates[kind].id);
 }
 
 function paintEntityPage(kind, isNew = false) {
   const container = document.getElementById("detail-" + kind);
-  const m = draftState.meta;
+  const st = draftStates[kind];
+  const m = st.meta;
   const pages = ENTITY_PAGES[kind];
-  const curPage = pages.find(p => p.key === draftState.activePage) || pages[0];
+  const curPage = pages.find(p => p.key === st.activePage) || pages[0];
   const heading = isNew
     ? `New ${kind.slice(0, -1)}`
     : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`);
 
   const tabsHtml = pages.map(p =>
-    `<button class="page-tab ${p.key === curPage.key ? "active" : ""}" onclick="switchEntityPage('${p.key}')">${p.label}</button>`
+    `<button class="page-tab ${p.key === curPage.key ? "active" : ""}" onclick="switchEntityPage('${kind}','${p.key}')">${p.label}</button>`
   ).join("");
 
   let pageHtml = "";
@@ -658,7 +665,7 @@ function paintEntityPage(kind, isNew = false) {
     } else if (kind === "locations") {
       const parentOpts = `<option value="">(Top-Level Location)</option>` +
         entityStore.locations
-          .filter(l => l.id !== draftState.id)
+          .filter(l => l.id !== st.id)
           .map(l => `<option value="${l.id}" ${m.parent_id === l.id ? "selected" : ""}>${esc(l.meta.name || l.id)}</option>`)
           .join("");
       pageHtml = `<div class="form-grid">
@@ -697,31 +704,31 @@ function paintEntityPage(kind, isNew = false) {
     pageHtml = `
       <div class="field" style="flex:1;display:flex;flex-direction:column;">
         <label>Horizontal — Characters Involved & Roles in This Thread</label>
-        <textarea id="f_characters" class="big-editor" style="min-height:150px;">${esc(m.characters || "")}</textarea>
+        <textarea data-field="characters" class="big-editor" style="min-height:150px;">${esc(m.characters || "")}</textarea>
       </div>
       <div class="field" style="flex:1;display:flex;flex-direction:column;">
         <label>Horizontal — Locations Involved</label>
-        <textarea id="f_locations" class="big-editor" style="min-height:150px;">${esc(m.locations || "")}</textarea>
+        <textarea data-field="locations" class="big-editor" style="min-height:150px;">${esc(m.locations || "")}</textarea>
       </div>`;
   } else {
-    const val = curPage.type === "body" ? draftState.body : (m[curPage.field] || "");
+    const val = curPage.type === "body" ? st.body : (m[curPage.field] || "");
     pageHtml = `
-      <textarea id="bigPageEditor" class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>
+      <textarea class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>
       <div class="ai-bar">
         <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ AI Elaborate: ${curPage.label}</div>
         <div class="ai-bar-row">
-          <input id="elab_prompt" style="flex:1;" value="Deepen '${curPage.label}' with rich British detail, contradictions, sensory specifics, and story hooks." />
-          <button id="elab_btn" class="btn primary" onclick="elaborateCurrentPage()">Elaborate</button>
+          <input class="elab-prompt" style="flex:1;" value="Deepen '${curPage.label}' with rich British detail, contradictions, sensory specifics, and story hooks." />
+          <button class="btn primary elab-btn" onclick="elaborateCurrentPage('${kind}')">Elaborate</button>
         </div>
       </div>`;
   }
 
-  const addChildBtn = (kind === "locations" && draftState.id)
-    ? `<button class="btn sm" onclick="newEntity('locations', '${draftState.id}')">+ Inside</button>`
+  const addChildBtn = (kind === "locations" && st.id)
+    ? `<button class="btn sm" onclick="newEntity('locations', '${st.id}')">+ Inside</button>`
     : "";
-  const charTools = (kind === "characters" && draftState.id)
+  const charTools = (kind === "characters" && st.id)
     ? `<button class="btn sm" onclick="pullSeriesGit()" title="Pull latest edits made directly in GitHub">⬇️ Pull Git</button>
-       <button class="btn sm" onclick="elaborateCharacterTabs('${escAttr(draftState.id)}')" title="Read full Backstory / GitHub Autobiography and richly populate Public Face, Secret Life, Voice & Arc">✨ Elaborate Tabs</button>`
+       <button class="btn sm" onclick="elaborateCharacterTabs('${escAttr(st.id)}')" title="Read full Backstory / GitHub Autobiography and richly populate Public Face, Secret Life, Voice & Arc">✨ Elaborate Tabs</button>`
     : "";
 
   container.innerHTML = `
@@ -730,8 +737,8 @@ function paintEntityPage(kind, isNew = false) {
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${addChildBtn}
         ${charTools}
-        ${draftState.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${draftState.id}')">Delete</button>` : ""}
-        <button class="btn primary sm" onclick="saveCurrentEntity()">Save</button>
+        ${st.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${st.id}')">Delete</button>` : ""}
+        <button class="btn primary sm" onclick="saveCurrentEntity('${kind}')">Save</button>
       </div>
     </div>
     <div class="page-tabs">${tabsHtml}</div>
@@ -764,19 +771,19 @@ async function elaborateCharacterTabs(slug) {
   await loadEntities("characters");
 }
 
-async function saveCurrentEntity() {
-  captureCurrentPageInput();
-  const kind = draftState.kind;
+async function saveCurrentEntity(kind) {
+  captureCurrentPageInput(kind);
+  const st = draftStates[kind];
   const res = await api(`/api/entities/${kind}`, {
     method: "POST",
     body: JSON.stringify({
       series_id: currentSeriesId,
-      id: draftState.id || null,
-      meta: draftState.meta,
-      body: draftState.body,
+      id: st.id || null,
+      meta: st.meta,
+      body: st.body,
     }),
   });
-  draftState.id = res.id;
+  st.id = res.id;
   activeEntityId[kind] = res.id;
   toast("Saved " + res.id);
   await loadEntities(kind);
@@ -790,35 +797,37 @@ async function deleteEntity(kind, id) {
   await loadEntities(kind);
 }
 
-async function elaborateCurrentPage() {
-  captureCurrentPageInput();
-  const kind = draftState.kind;
-  const curPage = ENTITY_PAGES[kind].find(p => p.key === draftState.activePage);
-  const btn = document.getElementById("elab_btn");
-  btn.disabled = true; btn.textContent = "Writing...";
+async function elaborateCurrentPage(kind) {
+  captureCurrentPageInput(kind);
+  const st = draftStates[kind];
+  const container = document.getElementById("detail-" + kind);
+  const curPage = ENTITY_PAGES[kind].find(p => p.key === st.activePage);
+  const btn = container?.querySelector(".elab-btn");
+  if (btn) { btn.disabled = true; btn.textContent = "Writing..."; }
   try {
-    const currentSectionText = curPage.type === "body" ? draftState.body : (draftState.meta[curPage.field] || "");
+    const currentSectionText = curPage.type === "body" ? st.body : (st.meta[curPage.field] || "");
+    const promptInput = container?.querySelector(".elab-prompt");
     const res = await api("/api/ai/elaborate", {
       method: "POST",
       body: JSON.stringify({
         series_id: currentSeriesId,
         kind,
-        meta: draftState.meta,
-        body: draftState.body,
+        meta: st.meta,
+        body: st.body,
         section_label: curPage.label,
         section_text: currentSectionText,
-        instruction: document.getElementById("elab_prompt").value,
+        instruction: promptInput ? promptInput.value : "",
         skill_ids: Array.from(selectedSkillIds),
       }),
     });
-    const ta = document.getElementById("bigPageEditor");
-    ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
-    captureCurrentPageInput();
+    const ta = container?.querySelector(".big-editor");
+    if (ta) ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
+    captureCurrentPageInput(kind);
     toast("AI elaboration added — tap Save");
   } catch (e) {
     toast("AI error: " + e.message);
   } finally {
-    btn.disabled = false; btn.textContent = "Elaborate";
+    if (btn) { btn.disabled = false; btn.textContent = "Elaborate"; }
   }
 }
 
