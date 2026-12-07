@@ -2602,15 +2602,17 @@ async function loadAuthors() {
     }
     const listEl = document.getElementById("authorList");
     if (listEl) {
+      listEl.className = "list-items";
       listEl.innerHTML = authorsList.map(a => `
-        <div class="list-item ${a.id === currentAuthorId ? "active" : ""}" onclick="selectAuthor('${escAttr(a.id)}')">
-          <div style="display:flex;gap:8px;align-items:center;">
-            ${a.avatar_url ? `<img src="${escAttr(a.avatar_url)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;">` : `<span>🎭</span>`}
-            <div>
-              <strong>${esc(a.pen_name)}</strong>
-              <div style="font-size:0.75rem;color:var(--muted);">${esc((a.linked_series || []).join(", ") || "Unlinked")}</div>
+        <div class="item-card ${a.id === currentAuthorId ? "active" : ""}" onclick="selectAuthor('${escAttr(a.id)}')">
+          <div style="display:flex;gap:10px;align-items:center;min-width:0;flex:1;">
+            ${a.avatar_url ? `<img src="${escAttr(a.avatar_url)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;flex-shrink:0;">` : `<span style="flex-shrink:0;">🎭</span>`}
+            <div class="item-main">
+              <div class="item-title">${esc(a.pen_name)}</div>
+              <div class="item-sub">${esc((a.linked_series || []).join(", ") || "Unlinked")}</div>
             </div>
           </div>
+          <span class="item-chev">›</span>
         </div>
       `).join("") || `<div style="color:var(--muted);padding:10px;">Click + Author to create your first pen name.</div>`;
     }
@@ -2741,6 +2743,31 @@ async function narrateAuthorBio() {
   if (p) { p.src = res.url + "?t=" + Date.now(); p.style.display = "block"; p.play().catch(() => {}); }
   await selectAuthor(currentAuthorId);
   toast(`Author voice sample ready (${res.voice})!`);
+}
+
+function copyAuthorVisualDna() {
+  const dna = document.getElementById("authVisualDna")?.value.trim() || "";
+  const seed = document.getElementById("authAvatarSeed")?.value.trim() || "48291037";
+  const full = `${dna} --seed ${seed}`;
+  navigator.clipboard?.writeText(full).then(
+    () => toast("Copied locked Visual DNA Prompt & Seed!"),
+    () => prompt("Copy Visual DNA Prompt & Seed:", full)
+  );
+}
+
+async function generateAuthorAvatar() {
+  if (!currentAuthorId) return toast("Select an author first");
+  await saveAuthor();
+  try {
+    const res = await api(`/api/authors/${encodeURIComponent(currentAuthorId)}/generate-avatar`, { method: "POST" });
+    if (res.ok && res.url) {
+      toast("Master Avatar generated!");
+      await loadAuthors();
+    }
+  } catch (e) {
+    copyAuthorVisualDna();
+    toast("No local image server configured — copied locked Visual DNA Prompt & Seed so you can paste & upload!");
+  }
 }
 
 loadAuthors();

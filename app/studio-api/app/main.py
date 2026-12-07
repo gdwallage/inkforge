@@ -5670,6 +5670,40 @@ def serve_author_media(author_id: str, filename: str):
     return FileResponse(target)
 
 
+@app.post("/api/authors/{author_id}/generate-avatar")
+async def generate_author_avatar(author_id: str):
+    """Attempt avatar generation via configured IMAGE_GEN_URL (/v1/images/generations); otherwise return 501 with locked Visual DNA prompt."""
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    if not (a_dir / "persona.md").exists():
+        raise HTTPException(404, "Author persona not found")
+    item = _read_author_persona(a_dir)
+    dna = str(item["meta"].get("visual_dna_prompt") or "").strip()
+    seed = item["meta"].get("avatar_seed") or 48291037
+    img_base = os.getenv("IMAGE_GEN_URL", "").strip().rstrip("/")
+    if not img_base:
+        raise HTTPException(501, f"IMAGE_GEN_URL not configured. Use locked Visual DNA prompt (seed {seed}) and Upload Avatar.")
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            r = await client.post(
+                f"{img_base}/images/generations",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={"prompt": dna, "size": "1024x1024", "response_format": "b64_json", "seed": seed},
+            )
+            r.raise_for_status()
+            import base64
+            b64 = r.json()["data"][0]["b64_json"]
+            fname = f"author_profile_{author_id.replace('-', '_')}.png"
+            m_dir = a_dir / "media"
+            m_dir.mkdir(parents=True, exist_ok=True)
+            (m_dir / fname).write_bytes(base64.b64decode(b64))
+            meta, body = parse_frontmatter((a_dir / "persona.md").read_text(encoding="utf-8", errors="ignore"))
+            meta["avatar_image"] = fname
+            (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+            return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}"}
+    except Exception as e:
+        raise HTTPException(502, f"Avatar generation failed: {e}")
+
+
 @app.post("/api/authors/{author_id}/narrate-bio")
 async def narrate_author_bio(author_id: str):
     """Synthesise a natural British voice intro for this author persona using Kokoro TTS."""
