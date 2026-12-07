@@ -56,6 +56,7 @@ function mobileShowDetail() { if (isMobile()) document.body.classList.add("mobil
 function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
 const VIEW_TITLES = {
+  authors: "Author Personas (Top-Level)",
   dashboard: "Readiness Dashboard",
   autopilot: "1-Click Factory",
   pipeline: "Workflow Planner",
@@ -172,6 +173,7 @@ function goView(v) {
   }
 
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
+  if (v === "authors") loadAuthors();
   if (v === "dashboard") loadDashboard();
   if (v === "autopilot") loadAutopilotJobsPanel();
   if (v === "pipeline") renderPipelineView();
@@ -396,7 +398,8 @@ async function onBookChange(newBookId) {
 }
 
 async function reloadActiveView() {
-  if (currentActiveView === "dashboard") await loadDashboard();
+  if (currentActiveView === "authors") await loadAuthors();
+  else if (currentActiveView === "dashboard") await loadDashboard();
   else if (currentActiveView === "pipeline") renderPipelineView();
   else if (currentActiveView === "idea") loadIdeaDoc(currentIdeaDocType);
   else if (["characters", "locations", "relationships", "plotlines"].includes(currentActiveView)) {
@@ -2579,4 +2582,166 @@ async function pollAugmentJob(jobId) {
 function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
 function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 
+// ---------------------------------------------------------------------------
+// Top-Level Author Personas (Above Series: Consistent Avatar, Media & Voice)
+// ---------------------------------------------------------------------------
+let currentAuthorId = "";
+let authorsList = [];
+
+async function loadAuthors() {
+  try {
+    const res = await api("/api/authors");
+    authorsList = res.authors || [];
+    const sel = document.getElementById("authorSelect");
+    if (sel) {
+      sel.innerHTML = authorsList.length
+        ? authorsList.map(a => `<option value="${escAttr(a.id)}">${esc(a.pen_name)}</option>`).join("")
+        : `<option value="">No Authors</option>`;
+      if (currentAuthorId && authorsList.some(a => a.id === currentAuthorId)) sel.value = currentAuthorId;
+      else if (authorsList.length) currentAuthorId = authorsList[0].id;
+    }
+    const listEl = document.getElementById("authorList");
+    if (listEl) {
+      listEl.innerHTML = authorsList.map(a => `
+        <div class="list-item ${a.id === currentAuthorId ? "active" : ""}" onclick="selectAuthor('${escAttr(a.id)}')">
+          <div style="display:flex;gap:8px;align-items:center;">
+            ${a.avatar_url ? `<img src="${escAttr(a.avatar_url)}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;">` : `<span>🎭</span>`}
+            <div>
+              <strong>${esc(a.pen_name)}</strong>
+              <div style="font-size:0.75rem;color:var(--muted);">${esc((a.linked_series || []).join(", ") || "Unlinked")}</div>
+            </div>
+          </div>
+        </div>
+      `).join("") || `<div style="color:var(--muted);padding:10px;">Click + Author to create your first pen name.</div>`;
+    }
+    if (currentAuthorId) await selectAuthor(currentAuthorId);
+  } catch (e) {
+    console.warn("Author load warning:", e);
+  }
+}
+
+async function onAuthorChange(aid) {
+  currentAuthorId = aid;
+  if (currentActiveView === "authors") await selectAuthor(aid);
+  const a = authorsList.find(x => x.id === aid);
+  if (a && a.linked_series && a.linked_series.length && !a.linked_series.includes(currentSeriesId)) {
+    const sSel = document.getElementById("seriesSelect");
+    if (sSel) { sSel.value = a.linked_series[0]; await onSeriesChange(a.linked_series[0]); }
+  }
+}
+
+async function selectAuthor(aid) {
+  currentAuthorId = aid;
+  const sel = document.getElementById("authorSelect");
+  if (sel) sel.value = aid;
+  const data = await api(`/api/authors/${encodeURIComponent(aid)}`);
+  const m = data.meta || {};
+  const h = m.handles || {};
+  document.getElementById("authPenName").value = m.pen_name || aid;
+  document.getElementById("authPronouns").value = m.pronouns || "";
+  document.getElementById("authAge").value = m.age || "";
+  document.getElementById("authLocation").value = m.location || "";
+  document.getElementById("authLinkedSeries").value = (m.linked_series || []).join(", ");
+  document.getElementById("authSubstackName").value = m.substack_name || "";
+  document.getElementById("authSubstackUrl").value = m.substack_url || "";
+  document.getElementById("authInstagram").value = h.instagram || "";
+  document.getElementById("authBluesky").value = h.bluesky || "";
+  document.getElementById("authTiktok").value = h.tiktok || "";
+  document.getElementById("authWebsite").value = h.website || "";
+  document.getElementById("authVoiceTts").value = m.voice_tts_id || "bf_isabella";
+  document.getElementById("authAvatarSeed").value = m.avatar_seed || 48291037;
+  document.getElementById("authVisualDna").value = m.visual_dna_prompt || "";
+  document.getElementById("authBody").value = data.body || "";
+
+  const avImg = document.getElementById("authorAvatarImg");
+  const avPh = document.getElementById("authorAvatarPlaceholder");
+  if (data.avatar_url) {
+    avImg.src = data.avatar_url + "?t=" + Date.now();
+    avImg.style.display = "block";
+    avPh.style.display = "none";
+  } else {
+    avImg.style.display = "none";
+    avPh.style.display = "flex";
+  }
+
+  const gal = document.getElementById("authorMediaGallery");
+  if (gal) {
+    gal.innerHTML = (data.media || []).map(item => {
+      if (item.kind === "video") {
+        return `<div class="card" style="padding:6px;width:210px;"><video controls src="${escAttr(item.url)}" style="width:100%;border-radius:6px;"></video><small>${esc(item.filename)}</small></div>`;
+      }
+      if (item.kind === "audio") {
+        return `<div class="card" style="padding:6px;width:210px;"><audio controls src="${escAttr(item.url)}" style="width:100%;"></audio><small>${esc(item.filename)}</small></div>`;
+      }
+      return `<div class="card" style="padding:6px;width:120px;"><img src="${escAttr(item.url)}" style="width:100%;height:96px;object-fit:cover;border-radius:6px;"><small>${esc(item.filename)}</small></div>`;
+    }).join("");
+  }
+}
+
+async function saveAuthor() {
+  if (!currentAuthorId) return toast("Select or create an author first");
+  const linked = document.getElementById("authLinkedSeries").value.split(",").map(s => s.trim()).filter(Boolean);
+  await api(`/api/authors/${encodeURIComponent(currentAuthorId)}`, {
+    method: "PUT",
+    body: JSON.stringify({
+      pen_name: document.getElementById("authPenName").value.trim(),
+      pronouns: document.getElementById("authPronouns").value.trim(),
+      age: document.getElementById("authAge").value.trim(),
+      location: document.getElementById("authLocation").value.trim(),
+      linked_series: linked,
+      avatar_image: (authorsList.find(a => a.id === currentAuthorId)?.avatar_image) || "author_profile_helena_drake.png",
+      avatar_seed: parseInt(document.getElementById("authAvatarSeed").value || "48291037", 10),
+      visual_dna_prompt: document.getElementById("authVisualDna").value.trim(),
+      voice_tts_id: document.getElementById("authVoiceTts").value,
+      substack_name: document.getElementById("authSubstackName").value.trim(),
+      substack_url: document.getElementById("authSubstackUrl").value.trim(),
+      handles: {
+        substack: document.getElementById("authSubstackUrl").value.trim(),
+        instagram: document.getElementById("authInstagram").value.trim(),
+        bluesky: document.getElementById("authBluesky").value.trim(),
+        tiktok: document.getElementById("authTiktok").value.trim(),
+        website: document.getElementById("authWebsite").value.trim(),
+      },
+      body: document.getElementById("authBody").value,
+    }),
+  });
+  toast("Author Persona saved!");
+  await loadAuthors();
+}
+
+async function promptNewAuthor() {
+  const name = prompt("New Pen Name (e.g. Helena Drake):");
+  if (!name || !name.trim()) return;
+  const created = await api("/api/authors", {
+    method: "POST",
+    body: JSON.stringify({ pen_name: name.trim(), linked_series: [currentSeriesId].filter(Boolean) }),
+  });
+  currentAuthorId = created.id;
+  await loadAuthors();
+  toast(`Created Author Persona: ${name.trim()}`);
+}
+
+async function uploadAuthorMedia(input) {
+  if (!currentAuthorId || !input.files?.length) return;
+  const fd = new FormData();
+  fd.append("file", input.files[0]);
+  const setAvatar = document.getElementById("authorSetAsAvatar")?.checked ? "true" : "false";
+  const r = await fetch(`/api/authors/${encodeURIComponent(currentAuthorId)}/media?set_as_avatar=${setAvatar}`, { method: "POST", body: fd });
+  if (!r.ok) return toast("Upload failed");
+  input.value = "";
+  toast("Media uploaded to Author Persona!");
+  await loadAuthors();
+}
+
+async function narrateAuthorBio() {
+  if (!currentAuthorId) return;
+  toast("Synthesising Author Bio voice sample via Kokoro...");
+  const res = await api(`/api/authors/${encodeURIComponent(currentAuthorId)}/narrate-bio`, { method: "POST" });
+  const p = document.getElementById("authorAudioPlayer");
+  if (p) { p.src = res.url + "?t=" + Date.now(); p.style.display = "block"; p.play().catch(() => {}); }
+  await selectAuthor(currentAuthorId);
+  toast(`Author voice sample ready (${res.voice})!`);
+}
+
+loadAuthors();
 init();

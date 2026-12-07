@@ -30,6 +30,7 @@ from .substack import (
     save_feed,
 )
 from .workspace import (
+    AUTHORS_DIR,
     BOOKS_DIR,
     MEDIA_DIR,
     PUBLISHED_DIR,
@@ -5488,3 +5489,206 @@ def stream_generated_audio(rel_path: str):
     if not target.exists():
         raise HTTPException(404, "Audio file not found")
     return FileResponse(target, media_type="audio/mpeg", filename=target.name)
+
+
+# ---------------------------------------------------------------------------
+# Top-Level Author Personas (Above Series: Consistent Avatar, Media & Voice)
+# ---------------------------------------------------------------------------
+def _list_author_media(a_dir: Path, author_id: str) -> List[Dict[str, Any]]:
+    m_dir = a_dir / "media"
+    if not m_dir.exists():
+        return []
+    out: List[Dict[str, Any]] = []
+    for f in sorted(m_dir.iterdir()):
+        if not f.is_file():
+            continue
+        ext = f.suffix.lower()
+        kind = "video" if ext in {".mp4", ".mov", ".webm", ".mkv"} else ("audio" if ext in {".mp3", ".wav", ".m4a"} else "image")
+        out.append({
+            "filename": f.name,
+            "kind": kind,
+            "bytes": f.stat().st_size,
+            "url": f"/api/authors/{author_id}/media/{f.name}",
+        })
+    return out
+
+
+def _read_author_persona(a_dir: Path) -> Dict[str, Any]:
+    p_file = a_dir / "persona.md"
+    raw = p_file.read_text(encoding="utf-8", errors="ignore") if p_file.exists() else ""
+    meta, body = parse_frontmatter(raw)
+    aid = str(meta.get("id") or a_dir.name)
+    media = _list_author_media(a_dir, aid)
+    av_img = str(meta.get("avatar_image") or "").strip()
+    av_url = ""
+    if av_img and (a_dir / "media" / av_img).exists():
+        av_url = f"/api/authors/{aid}/media/{av_img}"
+    elif any(m["kind"] == "image" for m in media):
+        av_url = next(m["url"] for m in media if m["kind"] == "image")
+    return {
+        "id": aid,
+        "meta": meta,
+        "body": body,
+        "media": media,
+        "avatar_url": av_url,
+    }
+
+
+@app.get("/api/authors")
+def list_authors(series_id: str = ""):
+    AUTHORS_DIR.mkdir(parents=True, exist_ok=True)
+    authors = []
+    for d in sorted(AUTHORS_DIR.iterdir()):
+        if not d.is_dir() or not (d / "persona.md").exists():
+            continue
+        item = _read_author_persona(d)
+        linked = [str(s) for s in (item["meta"].get("linked_series") or [])]
+        if series_id and series_id not in linked:
+            continue
+        authors.append({
+            "id": item["id"],
+            "pen_name": item["meta"].get("pen_name") or item["id"],
+            "age": item["meta"].get("age", ""),
+            "location": item["meta"].get("location", ""),
+            "linked_series": linked,
+            "avatar_url": item["avatar_url"],
+            "avatar_image": item["meta"].get("avatar_image", ""),
+            "avatar_seed": item["meta"].get("avatar_seed", ""),
+            "voice_tts_id": item["meta"].get("voice_tts_id", "bf_isabella"),
+            "substack_name": item["meta"].get("substack_name", ""),
+            "substack_url": item["meta"].get("substack_url", ""),
+            "handles": item["meta"].get("handles") or {},
+            "media_count": len(item["media"]),
+        })
+    return {"authors": authors}
+
+
+@app.get("/api/authors/{author_id}")
+def get_author(author_id: str):
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    if not (a_dir / "persona.md").exists():
+        raise HTTPException(404, "Author persona not found")
+    return _read_author_persona(a_dir)
+
+
+class AuthorSaveReq(BaseModel):
+    pen_name: str
+    pronouns: str = "She / Her"
+    age: str = ""
+    location: str = ""
+    linked_series: List[str] = []
+    avatar_image: str = ""
+    avatar_seed: int = 48291037
+    visual_dna_prompt: str = ""
+    voice_tts_id: str = "bf_isabella"
+    substack_name: str = ""
+    substack_url: str = ""
+    substack_tagline: str = ""
+    handles: Dict[str, str] = {}
+    body: str = ""
+
+
+@app.post("/api/authors")
+def create_author(req: AuthorSaveReq):
+    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in req.pen_name.lower()).strip("-") or "author"
+    a_dir = safe_subpath(AUTHORS_DIR, slug)
+    (a_dir / "media").mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": slug,
+        "pen_name": req.pen_name,
+        "pronouns": req.pronouns,
+        "age": req.age,
+        "location": req.location,
+        "linked_series": req.linked_series,
+        "avatar_image": req.avatar_image,
+        "avatar_seed": req.avatar_seed,
+        "visual_dna_prompt": req.visual_dna_prompt,
+        "voice_tts_id": req.voice_tts_id,
+        "substack_name": req.substack_name,
+        "substack_url": req.substack_url,
+        "substack_tagline": req.substack_tagline,
+        "handles": req.handles,
+    }
+    body = req.body.strip() or f"# Author Persona Dossier: {req.pen_name}\n\n## 1. Identity & Brand Foundations\n\n## 2. Back of the Book Bios\n\n## 3. Voice & Boundaries\n"
+    (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    return _read_author_persona(a_dir)
+
+
+@app.put("/api/authors/{author_id}")
+def update_author(author_id: str, req: AuthorSaveReq):
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    (a_dir / "media").mkdir(parents=True, exist_ok=True)
+    meta = {
+        "id": author_id,
+        "pen_name": req.pen_name,
+        "pronouns": req.pronouns,
+        "age": req.age,
+        "location": req.location,
+        "linked_series": req.linked_series,
+        "avatar_image": req.avatar_image,
+        "avatar_seed": req.avatar_seed,
+        "visual_dna_prompt": req.visual_dna_prompt,
+        "voice_tts_id": req.voice_tts_id,
+        "substack_name": req.substack_name,
+        "substack_url": req.substack_url,
+        "substack_tagline": req.substack_tagline,
+        "handles": req.handles,
+    }
+    (a_dir / "persona.md").write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
+    return _read_author_persona(a_dir)
+
+
+@app.post("/api/authors/{author_id}/media")
+async def upload_author_media(
+    author_id: str,
+    file: UploadFile = File(...),
+    set_as_avatar: bool = False,
+):
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    if not (a_dir / "persona.md").exists():
+        raise HTTPException(404, "Author persona not found")
+    m_dir = a_dir / "media"
+    m_dir.mkdir(parents=True, exist_ok=True)
+    fname = Path(file.filename or "asset.bin").name
+    fname = "".join(c if c.isalnum() or c in "-_." else "_" for c in fname)
+    dest = m_dir / fname
+    data = await file.read()
+    dest.write_bytes(data)
+    if set_as_avatar:
+        raw = (a_dir / "persona.md").read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        meta["avatar_image"] = fname
+        (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}"}
+
+
+@app.get("/api/authors/{author_id}/media/{filename}")
+def serve_author_media(author_id: str, filename: str):
+    target = safe_subpath(AUTHORS_DIR, f"{author_id}/media/{filename}")
+    if not target.exists():
+        raise HTTPException(404, "Author media not found")
+    return FileResponse(target)
+
+
+@app.post("/api/authors/{author_id}/narrate-bio")
+async def narrate_author_bio(author_id: str):
+    """Synthesise a natural British voice intro for this author persona using Kokoro TTS."""
+    a_dir = safe_subpath(AUTHORS_DIR, author_id)
+    if not (a_dir / "persona.md").exists():
+        raise HTTPException(404, "Author persona not found")
+    item = _read_author_persona(a_dir)
+    voice = str(item["meta"].get("voice_tts_id") or "bf_isabella")
+    spoken = _markdown_to_spoken_prose(item["body"])[:1500]
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            r = await client.post(
+                f"{TTS_BASE_URL}/audio/speech",
+                json={"model": "kokoro", "input": spoken, "voice": voice, "response_format": "mp3", "speed": 1.0},
+            )
+            r.raise_for_status()
+            out_file = a_dir / "media" / f"{author_id}_voice_intro.mp3"
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_bytes(r.content)
+            return {"ok": True, "url": f"/api/authors/{author_id}/media/{out_file.name}", "voice": voice, "bytes": len(r.content)}
+    except Exception as e:
+        raise HTTPException(502, f"Author bio TTS failed: {e}")

@@ -8,6 +8,7 @@ WORKSPACE_DIR = Path(os.getenv("WORKSPACE_DIR", "/workspace"))
 BOOKS_DIR = WORKSPACE_DIR / "books"
 SKILLS_DIR = WORKSPACE_DIR / ".agents" / "skills"
 PUBLISHED_DIR = WORKSPACE_DIR / "published"
+AUTHORS_DIR = WORKSPACE_DIR / "authors"
 MEDIA_DIR = Path(os.getenv("MEDIA_DIR", "/srv/media"))
 
 
