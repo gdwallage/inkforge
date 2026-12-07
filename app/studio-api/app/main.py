@@ -1317,7 +1317,23 @@ def get_ontology_graph(series_id: str = "suburban-secrets"):
             })
             counts["relationship"] += 1
 
-    return {"series_id": series_id, "counts": counts, "nodes": nodes, "edges": edges}
+    # Shadow Layer stats (External Research Books, Audiobooks, Video/Audio in pgvector)
+    shadow = {"media_ready": 0, "media_queued": 0, "vectors": 0}
+    try:
+        with get_conn() as conn, conn.cursor() as cur:
+            cur.execute("SELECT status, COUNT(*) FROM media_items GROUP BY status")
+            for st_name, cnt in cur.fetchall():
+                if st_name == "ready":
+                    shadow["media_ready"] = int(cnt)
+                elif st_name == "queued":
+                    shadow["media_queued"] = int(cnt)
+            cur.execute("SELECT COUNT(embedding) FROM research_chunks")
+            row = cur.fetchone()
+            shadow["vectors"] = int(row[0] or 0) if row else 0
+    except Exception:
+        pass
+
+    return {"series_id": series_id, "counts": counts, "shadow": shadow, "nodes": nodes, "edges": edges}
 
 
 @app.get("/api/entities/{kind}")

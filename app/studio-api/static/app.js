@@ -875,6 +875,7 @@ function renderOntologyGraphPanel(filterType = "all") {
   const wrap = document.getElementById("ontologyGraphPanel");
   if (!wrap || !ontologyGraphCache) return;
   const c = ontologyGraphCache.counts || {};
+  const sh = ontologyGraphCache.shadow || {};
   const edges = (ontologyGraphCache.edges || []).filter(e =>
     filterType === "all" || e.from_type === filterType || e.to_type === filterType
   );
@@ -882,27 +883,44 @@ function renderOntologyGraphPanel(filterType = "all") {
     <div class="card" style="padding:16px;gap:12px;">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
         <div>
-          <h3 style="margin:0;">🗺️ World Ontology Map & Typed Relationships</h3>
-          <div style="font-size:0.8rem;color:var(--muted);">Every ontology element and every relationship (<code>type:item → [relation] → type:item</code>) is a single Markdown page in GitHub.</div>
+          <h3 style="margin:0;">🗺️ Three-Layer World Ontology Map & Typed Relationships</h3>
+          <div style="font-size:0.8rem;color:var(--muted);"><strong>Layer 1</strong> (Pure Facts) ← drawn on by <strong>Layer 2</strong> (Story · Plots · Secrets) ← grounded by <strong>Shadow Layer</strong> (Research Books & Audiobooks RAG). Every node and link is a single Markdown page in GitHub.</div>
         </div>
         <button class="btn sm" onclick="loadOntologyGraph()">🔄 Refresh Map</button>
       </div>
 
-      <svg viewBox="0 0 820 190" style="width:100%;max-height:195px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
+      <svg viewBox="0 0 860 300" style="width:100%;max-height:310px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
         <defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7c8aa5"/></marker></defs>
-        <!-- Relationship arcs -->
-        <line x1="175" y1="55" x2="325" y2="55" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
-        <line x1="485" y1="55" x2="635" y2="55" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
-        <line x1="100" y1="88" x2="255" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
-        <line x1="405" y1="88" x2="275" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
-        <line x1="405" y1="88" x2="545" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
-        <line x1="710" y1="88" x2="565" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
-        <!-- Nodes -->
-        <g style="cursor:pointer" onclick="goView('characters')"><rect x="25" y="25" width="150" height="60" rx="10" fill="#1e293b" stroke="#60a5fa"/><text x="100" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">👤 Characters</text><text x="100" y="70" text-anchor="middle" fill="#93c5fd" font-size="11">${c.character || 0} pages</text></g>
-        <g style="cursor:pointer" onclick="goView('locations')"><rect x="330" y="25" width="155" height="60" rx="10" fill="#1e293b" stroke="#34d399"/><text x="407" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">📍 Locations</text><text x="407" y="70" text-anchor="middle" fill="#6ee7b7" font-size="11">${c.location || 0} nested pages</text></g>
-        <g style="cursor:pointer" onclick="goView('plotlines')"><rect x="640" y="25" width="155" height="60" rx="10" fill="#1e293b" stroke="#c084fc"/><text x="717" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">🧵 Plotlines</text><text x="717" y="70" text-anchor="middle" fill="#d8b4fe" font-size="11">${c.plotline || 0} pages</text></g>
-        <g><rect x="185" y="128" width="160" height="48" rx="10" fill="#1e293b" stroke="#f59e0b"/><text x="265" y="150" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔐 Secrets (${c.secret || 0})</text><text x="265" y="166" text-anchor="middle" fill="#fcd34d" font-size="10">kb/secrets/matrix.md</text></g>
-        <g style="cursor:pointer" onclick="goView('relationships')"><rect x="475" y="128" width="195" height="48" rx="10" fill="#1e293b" stroke="#f472b6"/><text x="572" y="150" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔗 Relationships (${c.relationship || 0})</text><text x="572" y="166" text-anchor="middle" fill="#f9a8d4" font-size="10">1 .md page per link in Git</text></g>
+        <!-- Layer bands -->
+        <rect x="12" y="10" width="836" height="84" rx="10" fill="rgba(192,132,252,0.06)" stroke="rgba(192,132,252,0.35)"/>
+        <text x="26" y="28" fill="#d8b4fe" font-size="11" font-weight="700">LAYER 2 — STORY, PLOTS &amp; SECRETS (Draws on Layer 1 via Typed Links)</text>
+
+        <rect x="12" y="110" width="836" height="84" rx="10" fill="rgba(52,211,153,0.06)" stroke="rgba(52,211,153,0.35)"/>
+        <text x="26" y="128" fill="#6ee7b7" font-size="11" font-weight="700">LAYER 1 — PURE WORLD KNOWLEDGE &amp; FACTS (Story-Independent, Image-Ready)</text>
+
+        <rect x="12" y="210" width="836" height="78" rx="10" fill="rgba(251,191,36,0.06)" stroke="rgba(251,191,36,0.35)" stroke-dasharray="5,4"/>
+        <text x="26" y="228" fill="#fcd34d" font-size="11" font-weight="700">SHADOW LAYER — EXTERNAL RESEARCH CORPUS (pgvector RAG · Books, Audiobooks, Video)</text>
+
+        <!-- Vertical flow arrows -->
+        <line x1="210" y1="110" x2="210" y2="94" stroke="#c084fc" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="430" y1="110" x2="430" y2="94" stroke="#c084fc" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="650" y1="110" x2="650" y2="94" stroke="#c084fc" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="280" y1="210" x2="280" y2="194" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+        <line x1="580" y1="210" x2="580" y2="194" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arr)"/>
+
+        <!-- Layer 2 Nodes -->
+        <g style="cursor:pointer" onclick="goView('books')"><rect x="30" y="38" width="180" height="46" rx="8" fill="#1e293b" stroke="#a855f7"/><text x="120" y="58" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">📘 Books &amp; Chapters</text><text x="120" y="74" text-anchor="middle" fill="#d8b4fe" font-size="10">${c.book || 0} books (120 chs)</text></g>
+        <g style="cursor:pointer" onclick="goView('plotlines')"><rect x="235" y="38" width="180" height="46" rx="8" fill="#1e293b" stroke="#c084fc"/><text x="325" y="58" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🧵 Plotlines</text><text x="325" y="74" text-anchor="middle" fill="#d8b4fe" font-size="10">${c.plotline || 0} pages</text></g>
+        <g><rect x="440" y="38" width="180" height="46" rx="8" fill="#1e293b" stroke="#f59e0b"/><text x="530" y="58" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔐 Secrets Matrix</text><text x="530" y="74" text-anchor="middle" fill="#fcd34d" font-size="10">${c.secret || 0} secrets (SEC-01..10)</text></g>
+        <g style="cursor:pointer" onclick="goView('relationships')"><rect x="645" y="38" width="185" height="46" rx="8" fill="#1e293b" stroke="#f472b6"/><text x="737" y="58" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔗 Typed Links</text><text x="737" y="74" text-anchor="middle" fill="#f9a8d4" font-size="10">${c.relationship || 0} single-page edges</text></g>
+
+        <!-- Layer 1 Nodes -->
+        <g style="cursor:pointer" onclick="goView('characters')"><rect x="30" y="138" width="245" height="46" rx="8" fill="#1e293b" stroke="#60a5fa"/><text x="152" y="158" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">👤 People (Surname, First)</text><text x="152" y="174" text-anchor="middle" fill="#93c5fd" font-size="10">${c.character || 0} dossiers · GitHub-ready</text></g>
+        <g style="cursor:pointer" onclick="goView('locations')"><rect x="305" y="138" width="250" height="46" rx="8" fill="#1e293b" stroke="#34d399"/><text x="430" y="158" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">📍 Places (Nested Folders)</text><text x="430" y="174" text-anchor="middle" fill="#6ee7b7" font-size="10">${c.location || 0} places · image-ready</text></g>
+        <g style="cursor:pointer" onclick="goView('idea')"><rect x="585" y="138" width="245" height="46" rx="8" fill="#1e293b" stroke="#38bdf8"/><text x="707" y="158" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">⚖️ World &amp; Statutory Rules</text><text x="707" y="174" text-anchor="middle" fill="#7dd3fc" font-size="10">UK law, NHS CQC, Spatial Atlas</text></g>
+
+        <!-- Shadow Layer Node -->
+        <g style="cursor:pointer" onclick="goView('research')"><rect x="30" y="236" width="800" height="42" rx="8" fill="#1e293b" stroke="#fbbf24" stroke-dasharray="4,3"/><text x="430" y="254" text-anchor="middle" fill="#fef3c7" font-size="12" font-weight="600">📚 /srv/media &amp; Substack Research Corpus → pgvector Semantic RAG</text><text x="430" y="270" text-anchor="middle" fill="#fcd34d" font-size="10">${(sh.media_ready || 0).toLocaleString()} ready items (${(sh.media_queued || 0).toLocaleString()} queued) · ${(sh.vectors || 0).toLocaleString()} embedded vectors feeding Ghostwriter &amp; {{RAG: query}}</text></g>
       </svg>
 
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px;background:rgba(255,255,255,0.03);border-radius:8px;">
