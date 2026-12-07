@@ -1077,13 +1077,23 @@ async def run_reader_review(req: ReaderReviewReq):
     except Exception as e:
         raise HTTPException(502, f"Reader review failed: {e}")
 
-    # Save review to kb/reviews/
+    # Save review to kb/reviews/ with side-link frontmatter
     rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/reviews")
     rev_dir.mkdir(parents=True, exist_ok=True)
     slug = "".join(c if c.isalnum() or c == "-" else "-" for c in f"{target.stem}-{req.persona}".lower()).strip("-")[:70]
     out_file = rev_dir / f"{slug}.md"
+    book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
+    rev_meta = {
+        "id": slug,
+        "title": f"Reader Review: {meta.get('title', target.stem)}",
+        "target_type": "chapter",
+        "target_id": req.chapter_path,
+        "book_id": book_id_guess,
+        "persona": req.persona,
+        "status": "open",
+    }
     out_file.write_text(
-        f"# Reader Review: {meta.get('title', target.stem)}\n*Persona: {req.persona}*\n\n{review_text}\n",
+        dump_frontmatter(rev_meta, f"# Reader Review: {meta.get('title', target.stem)}\n*Persona: {req.persona}*\n\n{review_text}\n"),
         encoding="utf-8",
     )
     return {
@@ -1091,6 +1101,103 @@ async def run_reader_review(req: ReaderReviewReq):
         "saved_path": out_file.relative_to(BOOKS_DIR).as_posix(),
         "lint": lint_prose(body),
     }
+
+
+def _collect_linked_reviews(
+    series_id: str,
+    target_id: str = "",
+    target_type: str = "",
+    book_id: str = "",
+    max_items: int = 5,
+) -> List[Dict[str, str]]:
+    """Collect open editorial/reader critiques side-linked to a chapter, book, character, location, or plotline."""
+    rev_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/reviews")
+    if not rev_dir.exists():
+        return []
+    t_id = (target_id or "").strip()
+    t_stem = Path(t_id).stem if t_id else ""
+    t_name = Path(t_id).name if t_id else ""
+    b_id = (book_id or "").strip()
+    hits: List[Dict[str, str]] = []
+
+    for f in sorted(rev_dir.glob("*.md")):
+        try:
+            raw = f.read_text(encoding="utf-8", errors="ignore")
+            meta, body = parse_frontmatter(raw)
+        except Exception:
+            continue
+        status = str(meta.get("status") or "open").strip().lower()
+        if status in {"resolved", "closed", "done"}:
+            continue
+
+        m_tid = str(meta.get("target_id") or meta.get("chapter_path") or "").strip()
+        m_ttype = str(meta.get("target_type") or "").strip().lower()
+        m_bid = str(meta.get("book_id") or "").strip()
+        m_targets = [str(x).strip() for x in (meta.get("targets") or []) if x]
+
+        direct_match = bool(
+            (t_id and (m_tid == t_id or t_id in m_targets or (t_name and m_tid.endswith(f"/{t_name}"))))
+            or (b_id and m_ttype == "book" and m_bid == b_id)
+        )
+        # Also match open `- [ ] ...` checklist items inside a book/series review mentioning this chapter/entity
+        open_lines: List[str] = []
+        if t_stem:
+            for line in body.splitlines():
+                if re.match(r"^\s*[-*]\s+\[\s\]\s+", line) and (t_stem in line or (t_id and t_id in line)):
+                    open_lines.append(line.strip())
+
+        if not direct_match and not open_lines:
+            continue
+
+        summary = "\n".join(open_lines[:8]) if open_lines else body.strip()[:1400]
+        hits.append({
+            "file": f.relative_to(BOOKS_DIR).as_posix(),
+            "title": str(meta.get("title") or f.stem),
+            "target_type": m_ttype or target_type or "general",
+            "summary": summary,
+        })
+        if len(hits) >= max_items:
+            break
+    return hits
+
+
+@app.get("/api/reviews/for-target")
+def get_reviews_for_target(
+    series_id: str = "suburban-secrets",
+    target_id: str = "",
+    target_type: str = "",
+    book_id: str = "",
+):
+    return {"reviews": _collect_linked_reviews(series_id, target_id=target_id, target_type=target_type, book_id=book_id)}
+
+
+class ResolveReviewReq(BaseModel):
+    review_path: str
+    item_match: Optional[str] = None  # If provided, flips matching `- [ ] ...` line to `- [x] ...`; otherwise marks file status: resolved
+
+
+@app.post("/api/reviews/resolve")
+def resolve_review_item(req: ResolveReviewReq):
+    target = safe_subpath(BOOKS_DIR, req.review_path)
+    if not target.exists():
+        raise HTTPException(404, "Review file not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+    if req.item_match:
+        new_lines = []
+        changed = False
+        for line in body.splitlines():
+            if not changed and re.match(r"^\s*[-*]\s+\[\s\]\s+", line) and req.item_match.lower() in line.lower():
+                line = re.sub(r"\[\s\]", "[x]", line, count=1)
+                changed = True
+            new_lines.append(line)
+        body = "\n".join(new_lines) + ("\n" if raw.endswith("\n") else "")
+    else:
+        meta["status"] = "resolved"
+    target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    series_id = Path(req.review_path).parts[0]
+    _auto_commit_series_git(series_id, f"Resolve review item in {target.name}")
+    return {"ok": True, "path": req.review_path, "status": meta.get("status", "open")}
 
 
 # ---------------------------------------------------------------------------
@@ -1692,6 +1799,14 @@ async def elaborate_entity(req: ElaborateEntityReq):
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
+    ent_id = str(req.meta.get("id") or "").strip()
+    if ent_id:
+        ent_reviews = _collect_linked_reviews(req.series_id, target_id=ent_id, target_type=req.kind)
+        if ent_reviews:
+            sys_parts.append(
+                "=== OPEN EDITORIAL CRITIQUE COMMENTS FOR THIS ENTRY (ADDRESS THESE) ===\n"
+                + "\n\n".join(f"[{r['title']}]\n{r['summary']}" for r in ent_reviews)
+            )
     sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id))
 
     user_msg = (
@@ -2280,6 +2395,16 @@ async def ai_ghostwrite(req: GhostwriteReq):
     cont_win = _build_chapter_continuity_window(target)
     if cont_win:
         sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
+
+    book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
+    linked_reviews = _collect_linked_reviews(
+        req.series_id, target_id=req.chapter_path, target_type="chapter", book_id=book_id_guess
+    )
+    if linked_reviews:
+        sys_parts.append(
+            "=== OPEN EDITOR / READER REVIEW COMMENTS FOR THIS CHAPTER (ADDRESS WHEN REVISING/DRAFTING) ===\n"
+            + "\n\n".join(f"[{r['title']}]\n{r['summary']}" for r in linked_reviews)
+        )
 
     rag_sources: List[Dict[str, Any]] = []
     rag_pending: List[Dict[str, str]] = []
@@ -4624,6 +4749,14 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
         if rag_snippets:
             char_rag_block = "\n\n=== GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n" + "\n\n".join(rag_snippets[:6])
 
+    char_reviews = _collect_linked_reviews(req.series_id, target_id=slug, target_type="characters")
+    char_rev_block = (
+        "\n\n=== OPEN EDITORIAL CRITIQUE COMMENTS FOR THIS CHARACTER ===\n"
+        + "\n\n".join(f"[{r['title']}]\n{r['summary']}" for r in char_reviews)
+        if char_reviews
+        else ""
+    )
+
     sys_prompt = (
         "You are InkForge's Character Architect. Read the author's full character biography/autobiography and any "
         "pgvector research excerpts below, and richly break them out into the 4 structured character tabs as "
@@ -4638,7 +4771,7 @@ async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterR
             client,
             effective_model,
             sys_prompt,
-            f"Character: {meta.get('name', slug)}\n\n{body[:18000]}{char_rag_block}",
+            f"Character: {meta.get('name', slug)}\n\n{body[:18000]}{char_rag_block}{char_rev_block}",
         )
     if not data:
         raise HTTPException(502, "Model did not return structured character fields")
