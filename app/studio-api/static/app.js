@@ -719,12 +719,17 @@ function paintEntityPage(kind, isNew = false) {
   const addChildBtn = (kind === "locations" && draftState.id)
     ? `<button class="btn sm" onclick="newEntity('locations', '${draftState.id}')">+ Inside</button>`
     : "";
+  const charTools = (kind === "characters" && draftState.id)
+    ? `<button class="btn sm" onclick="pullSeriesGit()" title="Pull latest edits made directly in GitHub">⬇️ Pull Git</button>
+       <button class="btn sm" onclick="elaborateCharacterTabs('${escAttr(draftState.id)}')" title="Read full Backstory / GitHub Autobiography and richly populate Public Face, Secret Life, Voice & Arc">✨ Elaborate Tabs</button>`
+    : "";
 
   container.innerHTML = `
     <div class="detail-top">
       <h2>${esc(heading)}</h2>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${addChildBtn}
+        ${charTools}
         ${draftState.id ? `<button class="btn danger sm" onclick="deleteEntity('${kind}','${draftState.id}')">Delete</button>` : ""}
         <button class="btn primary sm" onclick="saveCurrentEntity()">Save</button>
       </div>
@@ -732,6 +737,31 @@ function paintEntityPage(kind, isNew = false) {
     <div class="page-tabs">${tabsHtml}</div>
     <div class="section-page">${pageHtml}</div>
   `;
+}
+
+async function pullSeriesGit() {
+  toast("Pulling latest edits from GitHub...");
+  const res = await api("/api/git/pull", {
+    method: "POST",
+    body: JSON.stringify({ series_id: currentSeriesId }),
+  });
+  toast("Git pulled: " + (res.output || "up to date").slice(0, 80));
+  await refreshSeriesCatalog();
+  await reloadActiveView();
+}
+
+async function elaborateCharacterTabs(slug) {
+  toast("Pulling Git & elaborating Public Face, Secret Life, Voice & Arc...");
+  const res = await api(`/api/entities/characters/${encodeURIComponent(slug)}/elaborate`, {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      model: document.getElementById("aiModel")?.value || "smart",
+    }),
+  });
+  toast("All 4 character tabs elaborated & synced to Git!");
+  activeEntityId.characters = slug;
+  await loadEntities("characters");
 }
 
 async function saveCurrentEntity() {

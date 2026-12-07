@@ -4068,6 +4068,71 @@ class GitPushReq(BaseModel):
     tag: str = ""
 
 
+class ElaborateCharacterReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    model: str = "smart"
+
+
+@app.post("/api/entities/characters/{slug}/elaborate")
+async def elaborate_character_tabs_from_body(slug: str, req: ElaborateCharacterReq):
+    """Pulls latest Git edits, reads the character's full Backstory/Autobiography, and richly populates
+    Public Face, Secret Life & Desires, Voice & Mannerisms, and Character Arc without losing a word of body."""
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    # Pull any fresh edits made directly in GitHub first
+    if (s_dir / ".git").exists() and GITHUB_TOKEN:
+        try:
+            repo_full = _series_repo_name(req.series_id)
+            auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+            _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
+        except Exception:
+            pass
+    target = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/characters/{slug}.md")
+    if not target.exists():
+        raise HTTPException(404, f"Character '{slug}' not found")
+    meta, body = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
+    if len(body.strip()) < 80:
+        raise HTTPException(400, "Add biography/notes to Backstory & Notes (or in GitHub under '## Autobiography / Source Material') first.")
+    effective_model = _normalize_model(req.model or "smart")
+    sys_prompt = (
+        "You are InkForge's Character Architect. Read the author's full character biography/autobiography below "
+        "and richly break it out into the 4 structured character tabs as multi-paragraph, concrete prose (preserving "
+        "exact physical traits, wardrobe, brands, fragrances, music, career history, lovers, secrets, quotes, and book arcs). "
+        "Return ONLY a valid JSON object (no markdown fences):\n"
+        '{"age":"","role":"","public_face":"","secret_life":"","voice":"","arc":""}\n'
+        "Leave age/role empty if already accurate; never output placeholder text like 'Not specified'."
+    )
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        data = await _llm_json_object(client, effective_model, sys_prompt, f"Character: {meta.get('name', slug)}\n\n{body[:18000]}")
+    if not data:
+        raise HTTPException(502, "Model did not return structured character fields")
+    for k in ["age", "role", "public_face", "secret_life", "voice", "arc"]:
+        val = str(data.get(k) or "").strip()
+        if val and not _is_placeholder_val(val):
+            meta[k] = val
+    meta["id"] = slug
+    target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _auto_commit_series_git(req.series_id, f"Elaborate character tabs for {slug}")
+    return {"ok": True, "id": slug, "meta": meta}
+
+
+@app.post("/api/git/pull")
+async def git_pull_series(req: InitSeriesGitReq):
+    """Pull latest edits authored directly in GitHub/Git into the live InkForge workspace."""
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    if not (s_dir / ".git").exists():
+        raise HTTPException(400, "Series Git repo not initialized")
+    repo_full = _series_repo_name(req.series_id)
+    try:
+        if GITHUB_TOKEN:
+            auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git"
+            out = _run_git_in(s_dir, ["pull", "--rebase", "--autostash", auth_url, "main"])
+        else:
+            out = _run_git_in(s_dir, ["pull", "--rebase", "--autostash", "origin", "main"])
+        return {"ok": True, "repo": repo_full, "output": out or "Already up to date."}
+    except Exception as e:
+        raise HTTPException(500, f"Git pull failed: {e}")
+
+
 @app.post("/api/git/sync")
 async def git_sync(req: GitPushReq):
     s_dir = safe_subpath(BOOKS_DIR, req.series_id)
