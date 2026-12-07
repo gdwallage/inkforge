@@ -1402,7 +1402,7 @@ async function aiPlanBookChapters() {
 
 async function ghostwriteChapter(action) {
   if (!currentFilePath) return toast("Select a chapter or outline first");
-  const btnMap = { paragraphs: "gwParaBtn", full_scene: "gwSceneBtn", beats: "gwBeatsBtn" };
+  const btnMap = { paragraphs: "gwParaBtn", full_scene: "gwSceneBtn", beats: "gwBeatsBtn", rewrite_chapter: "gwRewriteBtn" };
   const btn = document.getElementById(btnMap[action]);
   const origLabel = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "Ghostwriting..."; }
@@ -1425,10 +1425,16 @@ async function ghostwriteChapter(action) {
         include_research: document.getElementById("aiIncludeResearch")?.checked ?? true,
       }),
     });
-    ed.value = (ed.value.trimEnd() + "\n\n" + res.prose).trimStart();
-    ed.scrollTop = ed.scrollHeight;
-    await saveCurrentFile();
-    toast(`LiteLLM (${res.model_used}) wrote +${res.lint.word_count} words & saved!`);
+    if (action === "rewrite_chapter") {
+      ed.value = res.prose;
+      await saveCurrentFile();
+      toast(`LiteLLM (${res.model_used}) rewrote chapter (${res.lint.word_count} words) & saved!`);
+    } else {
+      ed.value = (ed.value.trimEnd() + "\n\n" + res.prose).trimStart();
+      ed.scrollTop = ed.scrollHeight;
+      await saveCurrentFile();
+      toast(`LiteLLM (${res.model_used}) wrote +${res.lint.word_count} words & saved!`);
+    }
   } catch (e) {
     toast("Ghostwriter error: " + e.message);
   } finally {

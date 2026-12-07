@@ -2382,6 +2382,12 @@ async def ai_ghostwrite(req: GhostwriteReq):
             "Rewrite and elevate the final 2–3 paragraphs of the draft with sharper sensory detail, tighter dialogue, and stronger emotional/suspense punch. "
             "Output ONLY the improved paragraphs."
         ),
+        "rewrite_chapter": (
+            "Re-write and elevate the FULL chapter below in place. Preserve its `# Chapter` heading, any `<!-- Scene Beat Sheet: ... -->` HTML comment, "
+            "POV, core plot events, and full scene depth (approx. 2,000–3,200 words), while seamlessly weaving in ALL open Editor/Reader Review comments, "
+            "character-grounded research nuances, reconciled plotlines, and strict British English / England & Wales procedural realism. "
+            "Output ONLY the complete revised chapter Markdown—no preamble, no meta-commentary."
+        ),
     }
 
     sys_parts = [
@@ -2463,10 +2469,11 @@ async def ai_ghostwrite(req: GhostwriteReq):
     body, _ = await _expand_rag_placeholders(req.series_id, body)
     direction_exp, _ = await _expand_rag_placeholders(req.series_id, req.direction)
 
+    chapter_excerpt = body[:18000] if req.action == "rewrite_chapter" else body[-9000:]
     user_msg = (
         f"Task: {action_prompts.get(req.action, action_prompts['paragraphs'])}\n"
         + (f"Author Direction: {direction_exp}\n" if direction_exp.strip() else "")
-        + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{body[-9000:]}"
+        + f"\nCurrent Chapter ({meta.get('title', target.stem)}):\n{chapter_excerpt}"
     )
 
     try:
@@ -2492,6 +2499,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                 "lint": lint_prose(prose),
                 "rag_sources": rag_sources,
                 "rag_pending": rag_pending,
+                "open_reviews": [r["file"] for r in linked_reviews],
             }
     except Exception as e:
         raise HTTPException(502, f"LiteLLM ghostwrite failed ({selected_model}): {e}")
@@ -3735,8 +3743,32 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                     wc = word_count(cbody)
 
                     if req.action.startswith("ghostwrite"):
-                        # Skip chapters already substantially drafted (>= 1500 words) so it's 100% restartable!
+                        # If chapter is already substantially drafted (>= 1500 words):
+                        # Re-WRITE it in place if there are open side-linked editor/reader review comments; otherwise skip!
                         if wc >= 1500:
+                            open_revs = _collect_linked_reviews(s_id, target_id=rel_path, target_type="chapter", book_id=b_id)
+                            if not open_revs:
+                                continue
+                            job["progress"] = f"Re-writing {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) from {len(open_revs)} review(s)..."
+                            res = await ai_ghostwrite(
+                                GhostwriteReq(
+                                    series_id=s_id,
+                                    chapter_path=rel_path,
+                                    action="rewrite_chapter",
+                                    direction="Apply every open editor/reader review comment for this chapter cleanly without losing existing plot/voice.",
+                                    heat_level=int(cmeta.get("heat_level") or 1),
+                                    model=req.model or "smart",
+                                    skill_ids=wf_plan.get("stage_4_author", []),
+                                    include_research=True,
+                                )
+                            )
+                            cf.write_text(dump_frontmatter(cmeta, res["prose"]), encoding="utf-8")
+                            for rev in open_revs:
+                                try:
+                                    resolve_review_item(ResolveReviewReq(review_path=rev["file"], item_match=cf.stem))
+                                except Exception:
+                                    pass
+                            completed_items.append(f"Re-wrote {b_id}/{cf.name} ({res['lint']['word_count']} words)")
                             continue
                         heat = int(cmeta.get("heat_level") or 1)
                         segs = max(2, min(req.segments_per_chapter, 6))
