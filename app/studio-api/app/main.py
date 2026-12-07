@@ -1236,6 +1236,90 @@ def _resolve_location_path(locs_dir: Path, lid: str, parent_id: str = "") -> Pat
     return locs_dir / f"{lid}.md"
 
 
+@app.get("/api/ontology/graph")
+def get_ontology_graph(series_id: str = "suburban-secrets"):
+    """Return the complete typed Ontology Graph (all nodes across Characters, Locations, Plotlines,
+    Secrets & Books, plus all typed Relationship edges from kb/relationships/*.md)."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    nodes: List[Dict[str, Any]] = []
+    counts = {"character": 0, "location": 0, "plotline": 0, "secret": 0, "book": 0, "relationship": 0}
+
+    for kind, ntype in [("characters", "character"), ("locations", "location"), ("plotlines", "plotline")]:
+        k_dir = s_dir / "kb" / kind
+        if not k_dir.exists():
+            continue
+        for f in sorted(k_dir.rglob("*.md")):
+            meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+            nid = str(meta.get("id") or "").strip()
+            if not nid:
+                continue
+            label = str(meta.get("name") or meta.get("title") or nid)
+            nodes.append({
+                "type": ntype,
+                "id": nid,
+                "label": label,
+                "parent_id": str(meta.get("parent_id") or ""),
+                "file": f.relative_to(s_dir).as_posix(),
+            })
+            counts[ntype] += 1
+
+    # Books as first-class ontology nodes
+    for bnum, b_dir, bmeta in _sorted_book_dirs(s_dir):
+        nodes.append({
+            "type": "book",
+            "id": b_dir.name,
+            "label": f"Book {bnum}: {bmeta.get('title', b_dir.name)}",
+            "parent_id": "",
+            "file": (b_dir / "outline.md").relative_to(s_dir).as_posix(),
+        })
+        counts["book"] += 1
+
+    # Secrets from kb/secrets/matrix.md (SEC-01 .. SEC-10)
+    sec_file = s_dir / "kb/secrets/matrix.md"
+    if sec_file.exists():
+        for line in sec_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = re.match(r"^\|\s*(SEC-\d+)\s*\|\s*([^|]+)\|", line.strip())
+            if m:
+                sid = m.group(1).lower()
+                nodes.append({
+                    "type": "secret",
+                    "id": sid,
+                    "label": f"{m.group(1)}: {m.group(2).strip()[:65]}",
+                    "parent_id": "",
+                    "file": "kb/secrets/matrix.md",
+                })
+                counts["secret"] += 1
+
+    # Edges from kb/relationships/*.md (every relationship is a single page in Git)
+    edges: List[Dict[str, Any]] = []
+    r_dir = s_dir / "kb/relationships"
+    if r_dir.exists():
+        for f in sorted(r_dir.rglob("*.md")):
+            meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+            rid = str(meta.get("id") or f.stem).strip()
+            from_type = str(meta.get("from_type") or "character").strip().lower()
+            to_type = str(meta.get("to_type") or "character").strip().lower()
+            from_id = str(meta.get("from_id") or meta.get("character_a") or "").strip()
+            to_id = str(meta.get("to_id") or meta.get("character_b") or "").strip()
+            relation = str(meta.get("relation") or "linked_to").strip()
+            status = str(meta.get("status") or "active").strip()
+            edges.append({
+                "id": rid,
+                "from_type": from_type,
+                "from_id": from_id,
+                "relation": relation,
+                "to_type": to_type,
+                "to_id": to_id,
+                "status": status,
+                "public_bond": str(meta.get("public_bond") or ""),
+                "secret_dynamic": str(meta.get("secret_dynamic") or ""),
+                "file": f.relative_to(s_dir).as_posix(),
+            })
+            counts["relationship"] += 1
+
+    return {"series_id": series_id, "counts": counts, "nodes": nodes, "edges": edges}
+
+
 @app.get("/api/entities/{kind}")
 def list_entities(kind: str, series_id: str = "suburban-secrets"):
     if kind not in ENTITY_KINDS:
@@ -1323,6 +1407,12 @@ def save_entity(kind: str, req: SaveEntityReq):
             slug = "".join(c if c.isalnum() or c == "-" else "-" for c in str(req.id).lower()).strip("-")
         else:
             slug = _canonical_character_slug(str(req.meta.get("name") or req.id or "character"))
+    elif kind == "relationships" and not req.id and req.meta.get("from_id") and req.meta.get("to_id"):
+        ft = str(req.meta.get("from_type") or "character").strip().lower()
+        tt = str(req.meta.get("to_type") or "character").strip().lower()
+        fi = "".join(c if c.isalnum() or c == "-" else "-" for c in str(req.meta["from_id"]).lower()).strip("-")
+        ti = "".join(c if c.isalnum() or c == "-" else "-" for c in str(req.meta["to_id"]).lower()).strip("-")
+        slug = f"{ft}-{fi}--{tt}-{ti}"
     else:
         raw_id = req.id or req.meta.get("id") or req.meta.get("name") or req.meta.get("title") or (
             f"{req.meta.get('character_a', 'rel')}-{req.meta.get('character_b', 'pair')}"

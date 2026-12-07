@@ -176,7 +176,8 @@ function goView(v) {
   if (v === "autopilot") loadAutopilotJobsPanel();
   if (v === "pipeline") renderPipelineView();
   if (v === "idea") loadIdeaDoc("bible");
-  if (["characters", "locations", "relationships", "plotlines"].includes(v)) loadEntities(v);
+  if (v === "world") loadOntologyGraph();
+  if (["characters", "locations", "relationships", "plotlines"].includes(v)) { loadEntities(v); loadOntologyGraph(true); }
   if (v === "research") { openResearchPage("hub"); }
   if (v === "authoring") loadSeries();
   if (v === "editorial") loadEditorialChapters();
@@ -626,7 +627,7 @@ function captureCurrentPageInput(kind) {
       if (el) st.meta[f] = el.value;
     });
   } else if (page.type === "overview") {
-    ["name", "age", "role", "parent_id", "location_type", "lighting_kelvin", "where_it_is", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
+    ["name", "age", "role", "parent_id", "location_type", "lighting_kelvin", "where_it_is", "from_type", "from_id", "relation", "to_type", "to_id", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
       const el = container.querySelector(`[data-field="${f}"]`) || container.querySelector(`#f_${f}`);
       if (el) st.meta[f] = el.value.trim();
     });
@@ -683,11 +684,19 @@ function paintEntityPage(kind, isNew = false) {
       </div>
       <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Describe the <strong>place itself</strong> in <strong>Appearance & Inside</strong> and <strong>Atmosphere & Sensory</strong>. Keep story connections separate in <strong>Links (People · Plot · Secrets)</strong>.</div>`;
     } else if (kind === "relationships") {
+      const typeOpts = (sel) => ["character", "location", "plotline", "secret", "book"]
+        .map(t => `<option value="${t}" ${(sel || "character") === t ? "selected" : ""}>${t}</option>`).join("");
+      const statusOpts = (sel) => ["active", "potential", "hidden", "broken"]
+        .map(t => `<option value="${t}" ${(sel || "active") === t ? "selected" : ""}>${t}</option>`).join("");
       pageHtml = `<div class="form-grid">
-        <div class="field"><label>Character A</label><input id="f_character_a" value="${escAttr(m.character_a)}" /></div>
-        <div class="field"><label>Character B</label><input id="f_character_b" value="${escAttr(m.character_b)}" /></div>
+        <div class="field"><label>From Type</label><select data-field="from_type">${typeOpts(m.from_type || "character")}</select></div>
+        <div class="field"><label>From Item ID (e.g. lewis-gemma)</label><input data-field="from_id" value="${escAttr(m.from_id || m.character_a || "")}" /></div>
+        <div class="field"><label>Relation (e.g. lives_at, blackmails, romantic_foil)</label><input data-field="relation" value="${escAttr(m.relation || "linked_to")}" /></div>
+        <div class="field"><label>Status</label><select data-field="status">${statusOpts(m.status || "active")}</select></div>
+        <div class="field"><label>To Type</label><select data-field="to_type">${typeOpts(m.to_type || "character")}</select></div>
+        <div class="field"><label>To Item ID (e.g. bullring, croft-karen)</label><input data-field="to_id" value="${escAttr(m.to_id || m.character_b || "")}" /></div>
       </div>
-      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above for dedicated full-page collateral on their <strong>Public Bond</strong>, <strong>Secret Dynamic</strong>, <strong>Power Balance</strong>, and <strong>Shared History</strong>.</div>`;
+      <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Unified ontology edge: <code>${esc(m.from_type || "character")}:${esc(m.from_id || m.character_a || "?")} → [${esc(m.relation || "linked_to")}] → ${esc(m.to_type || "character")}:${esc(m.to_id || m.character_b || "?")}</code>. Stored as a single Markdown file in GitHub (<code>kb/relationships/</code>).</div>`;
     } else if (kind === "plotlines") {
       const activeSeries = getActiveSeriesObj();
       const sBooks = activeSeries ? (activeSeries.books || []) : [];
@@ -756,6 +765,10 @@ function paintEntityPage(kind, isNew = false) {
        <button class="btn sm" onclick="elaborateCharacterTabs('${escAttr(st.id)}')" title="Read full Backstory / GitHub Autobiography and richly populate Public Face, Secret Life, Voice & Arc">✨ Elaborate Tabs</button>`
     : "";
 
+  const inlineBacklinks = (curPage.type === "overview" && st.id && ["characters", "locations", "plotlines"].includes(kind))
+    ? renderInlineOntologyLinks(kind.slice(0, -1), st.id)
+    : "";
+
   container.innerHTML = `
     <div class="detail-top">
       <h2>${esc(heading)}</h2>
@@ -767,8 +780,169 @@ function paintEntityPage(kind, isNew = false) {
       </div>
     </div>
     <div class="page-tabs">${tabsHtml}</div>
-    <div class="section-page">${pageHtml}</div>
+    <div class="section-page">${pageHtml}${inlineBacklinks}</div>
   `;
+}
+
+// ---------------------------------------------------------------------------
+// Unified Ontology Graph & Typed Relationships Map (World Collateral Page)
+// ---------------------------------------------------------------------------
+let ontologyGraphCache = null;
+
+function _typeIcon(t) {
+  return { character: "👤", location: "📍", plotline: "🧵", secret: "🔐", book: "📘" }[t] || "🔗";
+}
+
+function _typeToView(t) {
+  return { character: "characters", location: "locations", plotline: "plotlines" }[t] || null;
+}
+
+async function openOntologyNode(type, id) {
+  const view = _typeToView(type);
+  if (!view) return toast(`${type}:${id} lives in kb/secrets/matrix.md or books/`);
+  activeEntityId[view] = id;
+  goView(view);
+}
+
+async function openRelationshipById(relId) {
+  activeEntityId.relationships = relId;
+  goView("relationships");
+}
+
+function renderInlineOntologyLinks(nodeType, nodeId) {
+  if (!ontologyGraphCache || !ontologyGraphCache.edges) return "";
+  const matches = ontologyGraphCache.edges.filter(e =>
+    (e.from_type === nodeType && e.from_id === nodeId) ||
+    (e.to_type === nodeType && e.to_id === nodeId)
+  );
+  if (!matches.length) {
+    return `<div style="margin-top:14px;padding:10px;border:1px dashed var(--border);border-radius:8px;font-size:0.82rem;color:var(--muted);">
+      No typed ontology links yet for <code>${esc(nodeType)}:${esc(nodeId)}</code>. Add links on <strong>2 · World & Collateral</strong> or in <strong>Relationships</strong>.
+    </div>`;
+  }
+  return `<div style="margin-top:14px;padding:12px;border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:6px;">
+    <strong style="font-size:0.84rem;">🔗 Linked Ontology Pages (${matches.length})</strong>
+    ${matches.map(e => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.8rem;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
+        <span>
+          <a href="#" onclick="openOntologyNode('${escAttr(e.from_type)}','${escAttr(e.from_id)}');return false;">${_typeIcon(e.from_type)} ${esc(e.from_type)}:${esc(e.from_id)}</a>
+          <span class="pill" style="margin:0 4px;">${esc(e.relation)}</span>
+          <a href="#" onclick="openOntologyNode('${escAttr(e.to_type)}','${escAttr(e.to_id)}');return false;">${_typeIcon(e.to_type)} ${esc(e.to_type)}:${esc(e.to_id)}</a>
+        </span>
+        <button class="btn sm" onclick="openRelationshipById('${escAttr(e.id)}')">Edit Link</button>
+      </div>
+    `).join("")}
+  </div>`;
+}
+
+async function loadOntologyGraph(silent = false) {
+  try {
+    ontologyGraphCache = await api(`/api/ontology/graph?series_id=${encodeURIComponent(currentSeriesId)}`);
+    if (!silent) renderOntologyGraphPanel();
+  } catch (e) {
+    console.warn("Ontology graph load failed:", e);
+  }
+}
+
+function populateOntologySelect(selectId, typeVal) {
+  const sel = document.getElementById(selectId);
+  if (!sel || !ontologyGraphCache) return;
+  const opts = (ontologyGraphCache.nodes || []).filter(n => n.type === typeVal);
+  sel.innerHTML = opts.map(n => `<option value="${escAttr(n.id)}">${esc(n.label)} (${esc(n.id)})</option>`).join("");
+}
+
+async function createTypedOntologyLink() {
+  const from_type = document.getElementById("ogFromType")?.value || "character";
+  const from_id = document.getElementById("ogFromId")?.value || "";
+  const relation = (document.getElementById("ogRelation")?.value || "linked_to").trim();
+  const to_type = document.getElementById("ogToType")?.value || "location";
+  const to_id = document.getElementById("ogToId")?.value || "";
+  const status = document.getElementById("ogStatus")?.value || "active";
+  if (!from_id || !to_id) return toast("Pick both From and To items");
+  const res = await api("/api/entities/relationships", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      meta: { from_type, from_id, relation, to_type, to_id, status, character_a: from_id, character_b: to_id },
+      body: `# ${from_type}:${from_id} -> ${to_type}:${to_id}\n\n- **Relation:** ${relation} (${status})\n`,
+    }),
+  });
+  toast(`Created link page kb/relationships/${res.id}.md & synced to Git!`);
+  await loadOntologyGraph();
+}
+
+function renderOntologyGraphPanel(filterType = "all") {
+  const wrap = document.getElementById("ontologyGraphPanel");
+  if (!wrap || !ontologyGraphCache) return;
+  const c = ontologyGraphCache.counts || {};
+  const edges = (ontologyGraphCache.edges || []).filter(e =>
+    filterType === "all" || e.from_type === filterType || e.to_type === filterType
+  );
+  wrap.innerHTML = `
+    <div class="card" style="padding:16px;gap:12px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <h3 style="margin:0;">🗺️ World Ontology Map & Typed Relationships</h3>
+          <div style="font-size:0.8rem;color:var(--muted);">Every ontology element and every relationship (<code>type:item → [relation] → type:item</code>) is a single Markdown page in GitHub.</div>
+        </div>
+        <button class="btn sm" onclick="loadOntologyGraph()">🔄 Refresh Map</button>
+      </div>
+
+      <svg viewBox="0 0 820 190" style="width:100%;max-height:195px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
+        <defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7c8aa5"/></marker></defs>
+        <!-- Relationship arcs -->
+        <line x1="175" y1="55" x2="325" y2="55" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+        <line x1="485" y1="55" x2="635" y2="55" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)" marker-start="url(#arr)"/>
+        <line x1="100" y1="88" x2="255" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="405" y1="88" x2="275" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="405" y1="88" x2="545" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
+        <line x1="710" y1="88" x2="565" y2="128" stroke="#7c8aa5" stroke-width="1.6" marker-end="url(#arr)"/>
+        <!-- Nodes -->
+        <g style="cursor:pointer" onclick="goView('characters')"><rect x="25" y="25" width="150" height="60" rx="10" fill="#1e293b" stroke="#60a5fa"/><text x="100" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">👤 Characters</text><text x="100" y="70" text-anchor="middle" fill="#93c5fd" font-size="11">${c.character || 0} pages</text></g>
+        <g style="cursor:pointer" onclick="goView('locations')"><rect x="330" y="25" width="155" height="60" rx="10" fill="#1e293b" stroke="#34d399"/><text x="407" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">📍 Locations</text><text x="407" y="70" text-anchor="middle" fill="#6ee7b7" font-size="11">${c.location || 0} nested pages</text></g>
+        <g style="cursor:pointer" onclick="goView('plotlines')"><rect x="640" y="25" width="155" height="60" rx="10" fill="#1e293b" stroke="#c084fc"/><text x="717" y="50" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="600">🧵 Plotlines</text><text x="717" y="70" text-anchor="middle" fill="#d8b4fe" font-size="11">${c.plotline || 0} pages</text></g>
+        <g><rect x="185" y="128" width="160" height="48" rx="10" fill="#1e293b" stroke="#f59e0b"/><text x="265" y="150" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔐 Secrets (${c.secret || 0})</text><text x="265" y="166" text-anchor="middle" fill="#fcd34d" font-size="10">kb/secrets/matrix.md</text></g>
+        <g style="cursor:pointer" onclick="goView('relationships')"><rect x="475" y="128" width="195" height="48" rx="10" fill="#1e293b" stroke="#f472b6"/><text x="572" y="150" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="600">🔗 Relationships (${c.relationship || 0})</text><text x="572" y="166" text-anchor="middle" fill="#f9a8d4" font-size="10">1 .md page per link in Git</text></g>
+      </svg>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px;background:rgba(255,255,255,0.03);border-radius:8px;">
+        <strong style="font-size:0.8rem;">+ New Typed Link:</strong>
+        <select id="ogFromType" onchange="populateOntologySelect('ogFromId', this.value)" style="width:auto;">
+          <option value="character">character</option><option value="location">location</option><option value="plotline">plotline</option><option value="secret">secret</option><option value="book">book</option>
+        </select>
+        <select id="ogFromId" style="max-width:190px;"></select>
+        <input id="ogRelation" placeholder="relation (e.g. lives_at, shops_at)" value="linked_to" style="width:155px;" />
+        <select id="ogToType" onchange="populateOntologySelect('ogToId', this.value)" style="width:auto;">
+          <option value="location">location</option><option value="character">character</option><option value="plotline">plotline</option><option value="secret">secret</option><option value="book">book</option>
+        </select>
+        <select id="ogToId" style="max-width:190px;"></select>
+        <select id="ogStatus" style="width:auto;"><option value="active">active</option><option value="potential">potential</option><option value="hidden">hidden</option></select>
+        <button class="btn primary sm" onclick="createTypedOntologyLink()">+ Create Link Page</button>
+      </div>
+
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${["all", "character", "location", "plotline", "secret", "book"].map(t =>
+          `<button class="btn sm ${filterType === t ? "primary" : ""}" onclick="renderOntologyGraphPanel('${t}')">${t === "all" ? "All Links (" + (ontologyGraphCache.edges?.length || 0) + ")" : _typeIcon(t) + " " + t}</button>`
+        ).join("")}
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:5px;max-height:320px;overflow-y:auto;">
+        ${edges.map(e => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:0.8rem;">
+            <span>
+              <a href="#" onclick="openOntologyNode('${escAttr(e.from_type)}','${escAttr(e.from_id)}');return false;">${_typeIcon(e.from_type)} <strong>${esc(e.from_type)}:${esc(e.from_id)}</strong></a>
+              <span class="pill" style="margin:0 6px;">— ${esc(e.relation)} →</span>
+              <a href="#" onclick="openOntologyNode('${escAttr(e.to_type)}','${escAttr(e.to_id)}');return false;">${_typeIcon(e.to_type)} <strong>${esc(e.to_type)}:${esc(e.to_id)}</strong></a>
+              <span class="pill" style="margin-left:6px;opacity:0.75;">${esc(e.status)}</span>
+            </span>
+            <button class="btn sm" onclick="openRelationshipById('${escAttr(e.id)}')">📄 Edit Page</button>
+          </div>
+        `).join("") || `<div style="color:var(--muted);font-size:0.82rem;padding:8px;">No links matching this filter.</div>`}
+      </div>
+    </div>
+  `;
+  populateOntologySelect("ogFromId", "character");
+  populateOntologySelect("ogToId", "location");
 }
 
 async function pullSeriesGit() {
