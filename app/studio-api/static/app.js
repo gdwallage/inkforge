@@ -584,11 +584,93 @@ const ENTITY_PAGES = {
 };
 
 const draftStates = {
-  characters: { id: "", meta: {}, body: "", activePage: "overview" },
-  locations: { id: "", meta: {}, body: "", activePage: "overview" },
-  relationships: { id: "", meta: {}, body: "", activePage: "overview" },
-  plotlines: { id: "", meta: {}, body: "", activePage: "overview" },
+  characters: { id: "", meta: {}, body: "", activePage: "overview", editMode: false },
+  locations: { id: "", meta: {}, body: "", activePage: "overview", editMode: false },
+  relationships: { id: "", meta: {}, body: "", activePage: "overview", editMode: false },
+  plotlines: { id: "", meta: {}, body: "", activePage: "overview", editMode: false },
 };
+
+function renderMarkdown(md) {
+  let src = String(md || "").replace(/\r\n/g, "\n");
+  // Hide HTML helper comments in Reading View (still preserved intact in Edit mode & Git!)
+  src = src.replace(/<!--[\s\S]*?-->/g, "").trim();
+  if (!src) return `<div style="color:var(--muted);font-style:italic;">Nothing written yet. Click <strong>✏️ Edit</strong> to add content.</div>`;
+
+  // Protect fenced code blocks (ASCII floor plans, etc.)
+  const blocks = [];
+  src = src.replace(/```[a-zA-Z0-9_-]*\n([\s\S]*?)```/g, (_, code) => {
+    blocks.push(`<pre><code>${esc(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\x00BLOCK${blocks.length - 1}\x00`;
+  });
+
+  const inline = (s) => esc(s)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+  const lines = src.split("\n");
+  const out = [];
+  let inUl = false, inOl = false, inTable = false;
+  const closeLists = () => {
+    if (inUl) { out.push("</ul>"); inUl = false; }
+    if (inOl) { out.push("</ol>"); inOl = false; }
+    if (inTable) { out.push("</tbody></table>"); inTable = false; }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) { closeLists(); continue; }
+    if (/^\x00BLOCK(\d+)\x00$/.test(trimmed)) {
+      closeLists();
+      out.push(blocks[Number(trimmed.match(/\d+/)[0])]);
+      continue;
+    }
+    if (/^---+$/.test(trimmed)) { closeLists(); out.push("<hr/>"); continue; }
+    const hm = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hm) { closeLists(); out.push(`<h${hm[1].length}>${inline(hm[2])}</h${hm[1].length}>`); continue; }
+    if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+      const cells = trimmed.slice(1, -1).split("|").map(c => c.trim());
+      if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+      if (!inTable) {
+        closeLists();
+        inTable = true;
+        out.push(`<table><thead><tr>${cells.map(c => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>`);
+      } else {
+        out.push(`<tr>${cells.map(c => `<td>${inline(c)}</td>`).join("")}</tr>`);
+      }
+      continue;
+    }
+    const ulm = trimmed.match(/^[-*]\s+(.+)$/);
+    if (ulm) {
+      if (inOl) { out.push("</ol>"); inOl = false; }
+      if (inTable) { out.push("</tbody></table>"); inTable = false; }
+      if (!inUl) { out.push("<ul>"); inUl = true; }
+      out.push(`<li>${inline(ulm[1])}</li>`);
+      continue;
+    }
+    const olm = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olm) {
+      if (inUl) { out.push("</ul>"); inUl = false; }
+      if (inTable) { out.push("</tbody></table>"); inTable = false; }
+      if (!inOl) { out.push("<ol>"); inOl = true; }
+      out.push(`<li>${inline(olm[1])}</li>`);
+      continue;
+    }
+    closeLists();
+    out.push(`<p>${inline(trimmed)}</p>`);
+  }
+  closeLists();
+  return out.join("\n");
+}
+
+function toggleEntityEditMode(kind, wantEdit) {
+  if (draftStates[kind].editMode && !wantEdit) {
+    captureCurrentPageInput(kind);
+  }
+  draftStates[kind].editMode = !!wantEdit;
+  paintEntityPage(kind, !draftStates[kind].id);
+}
 
 function renderEntityDetail(kind, item, isNew = false) {
   const container = document.getElementById("detail-" + kind);
@@ -601,6 +683,7 @@ function renderEntityDetail(kind, item, isNew = false) {
   st.meta = { ...(item.meta || {}) };
   st.body = item.body || "";
   st.activePage = "overview";
+  st.editMode = !!isNew;
   paintEntityPage(kind, isNew);
 }
 
@@ -743,11 +826,24 @@ function paintEntityPage(kind, isNew = false) {
       </div>`;
   } else {
     const val = curPage.type === "body" ? st.body : (m[curPage.field] || "");
+    const showEdit = st.editMode || !String(val || "").trim();
     const defaultElabPrompt = kind === "locations"
       ? `Describe the physical place itself for '${curPage.label}' in clean, natural British English (what it is, what it looks like outside/inside, materials, light, sound, smell). Do NOT force plot hooks or character drama here.`
       : `Deepen '${curPage.label}' with rich, natural British detail and concrete specifics.`;
+    const modeToggle = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <span style="font-size:0.78rem;color:var(--muted);">${showEdit ? "Editing raw Markdown (saved to GitHub)" : "Clean Reading View (HTML comments hidden)"}</span>
+        <div style="display:flex;gap:4px;">
+          <button class="btn sm ${!showEdit ? "primary" : ""}" onclick="toggleEntityEditMode('${kind}', false)">👁️ Read</button>
+          <button class="btn sm ${showEdit ? "primary" : ""}" onclick="toggleEntityEditMode('${kind}', true)">✏️ Edit Markdown</button>
+        </div>
+      </div>`;
+    const mainArea = showEdit
+      ? `<textarea class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>`
+      : `<div class="md-preview">${renderMarkdown(val)}</div>`;
     pageHtml = `
-      <textarea class="big-editor" placeholder="Write rich ${curPage.label} collateral here...">${esc(val)}</textarea>
+      ${modeToggle}
+      ${mainArea}
       <div class="ai-bar">
         <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ AI Elaborate: ${curPage.label}</div>
         <div class="ai-bar-row">
@@ -1055,8 +1151,15 @@ async function elaborateCurrentPage(kind) {
       }),
     });
     const ta = container?.querySelector(".big-editor");
-    if (ta) ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
-    captureCurrentPageInput(kind);
+    if (ta) {
+      ta.value = (ta.value.trimEnd() + "\n\n" + res.output).trimStart();
+      captureCurrentPageInput(kind);
+    } else {
+      const updated = ((currentSectionText || "").trimEnd() + "\n\n" + res.output).trimStart();
+      if (curPage.type === "body") st.body = updated;
+      else st.meta[curPage.field] = updated;
+      paintEntityPage(kind, !st.id);
+    }
     toast("AI elaboration added — tap Save");
   } catch (e) {
     toast("AI error: " + e.message);
