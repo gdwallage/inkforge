@@ -15,10 +15,10 @@ visual_dna_prompt: 100% photorealistic editorial portrait of a striking 50-year-
   texture, 85mm f/1.8 prime lens, never airbrushed CGI.
 voice_tts_id: bf_isabella
 substack_name: The Uncut Margin
-substack_url: https://helenadrake.substack.com
-substack_tagline: ''
+substack_url: https://substack.com/@byhelenadrake
+substack_tagline: Suburban noir, neurodivergent senses, and the architecture of desire.
 handles:
-  substack: https://helenadrake.substack.com
+  substack: https://substack.com/@byhelenadrake
   instagram: '@byhelenadrake'
   bluesky: '@helenadrake.bsky.social'
   tiktok: '@helenadrakewrites'
