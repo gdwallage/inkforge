@@ -8198,6 +8198,42 @@ async def _run_visual_pack_job(job_id: str, req: VisualPackReq):
         job.update(status="error", progress="Failed", error=str(e), summary=f"Visual pack error: {e}")
 
 
+@app.post("/api/images/generate-job")
+async def start_single_image_job(req: GenerateImageReq):
+    """Run single cover/chapter/custom image generation in the background (zero Cloudflare 100s timeout)."""
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "title": f"Image ({req.kind}): {req.book_id}",
+        "target": "image_generate",
+        "status": "running",
+        "progress": f"Generating {req.kind} image via Stable Horde...",
+        "summary": "",
+        "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    _save_persisted_jobs()
+
+    async def _runner():
+        job = AUGMENT_JOBS[job_id]
+        try:
+            res = await generate_studio_image(req)
+            job.update(
+                status="done",
+                progress=f"Generated {req.kind} image!",
+                summary=f"Saved {res['path']} ({res['bytes'] // 1024} KB)\nPrompt: {res['prompt_used']}",
+            )
+        except Exception as e:
+            job.update(status="error", progress="Failed", error=str(e), summary=f"Image error: {e}")
+        _save_persisted_jobs()
+
+    asyncio.create_task(_runner())
+    return {"job_id": job_id, "status": "running"}
+
+
 @app.post("/api/images/generate-book-pack")
 async def start_visual_pack(req: VisualPackReq):
     job_id = uuid.uuid4().hex[:12]

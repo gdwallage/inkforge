@@ -2051,8 +2051,8 @@ async function generateSingleStudioImage(kind) {
   if (!currentBookId) return toast("Select a book first");
   const chapterPath = kind === "chapter" ? (document.getElementById("imgChapterSelect")?.value || "") : "";
   if (kind === "chapter" && !chapterPath) return toast("Select a chapter first");
-  toast(`Generating photorealistic ${kind} image...`);
-  const res = await api("/api/images/generate", {
+  toast(`Queued photorealistic ${kind} image (no timeout)...`);
+  const res = await api("/api/images/generate-job", {
     method: "POST",
     body: JSON.stringify({
       series_id: currentSeriesId,
@@ -2063,8 +2063,8 @@ async function generateSingleStudioImage(kind) {
       model: document.getElementById("aiModel")?.value || "chat-large",
     }),
   });
-  toast(`Generated ${kind}: ${res.path}`);
-  loadBookVisuals();
+  if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
+  loadUnifiedJobs();
 }
 
 async function generateVisualPack() {
