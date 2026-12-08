@@ -3479,41 +3479,17 @@ function renderUnifiedJobs() {
   const data = lastUnifiedJobsData;
   if (!data) return;
   const ms = data.media_summary || {};
+  const worker = data.worker_jobs || [];
   const studio = data.studio_jobs || [];
   const media = data.media_jobs || [];
-
-  const runningStudio = studio.filter(j => j.status === "running").length;
-  const errCount = studio.filter(j => j.status === "error" || j.status === "interrupted").length + (ms.error || 0);
-  const embPct = ms.total_chunks ? Math.round((ms.embedded_chunks / ms.total_chunks) * 100) : 100;
 
   const toggleBtn = document.getElementById("jobsWorkerToggleBtn");
   if (toggleBtn) {
     toggleBtn.textContent = ms.worker_paused ? "▶️ Resume Media Worker" : "⏸️ Pause Media Worker";
   }
 
-  const sumBar = document.getElementById("jobsSummaryBar");
-  if (sumBar) {
-    sumBar.innerHTML = `
-      <div class="card" style="padding:12px;">
-        <div style="font-size:0.75rem;color:var(--muted);">Active AI / Audio Jobs</div>
-        <div style="font-size:1.35rem;font-weight:700;color:var(--accent);">${runningStudio}</div>
-      </div>
-      <div class="card" style="padding:12px;">
-        <div style="font-size:0.75rem;color:var(--muted);">Media Worker (${ms.worker_paused ? "PAUSED" : "RUNNING"})</div>
-        <div style="font-size:1.35rem;font-weight:700;">${(ms.processing || 0)} active · ${(ms.queued || 0)} queued</div>
-      </div>
-      <div class="card" style="padding:12px;">
-        <div style="font-size:0.75rem;color:var(--muted);">pgvector Embeddings</div>
-        <div style="font-size:1.15rem;font-weight:700;">${(ms.embedded_chunks || 0).toLocaleString()} / ${(ms.total_chunks || 0).toLocaleString()} (${embPct}%)</div>
-      </div>
-      <div class="card" style="padding:12px;">
-        <div style="font-size:0.75rem;color:var(--muted);">Errors / Interrupted · Unread</div>
-        <div style="font-size:1.35rem;font-weight:700;color:${errCount ? "#f87171" : "#4ade80"};">${errCount} · <span style="color:var(--text);">${data.unread_count || 0} unread</span></div>
-      </div>
-    `;
-  }
-
   const combined = [
+    ...worker.map(w => ({ ...w, _kind: "worker" })),
     ...studio.map(j => ({ ...j, _kind: "studio" })),
     ...media.map(m => ({ ...m, _kind: "media" })),
   ].filter(item => {
@@ -3521,7 +3497,7 @@ function renderUnifiedJobs() {
     if (currentJobsFilter === "active") return ["running", "processing", "queued"].includes(st);
     if (currentJobsFilter === "error") return ["error", "interrupted"].includes(st);
     if (currentJobsFilter === "unread") return !item.acknowledged && ["done", "ready", "error", "interrupted"].includes(st);
-    if (currentJobsFilter === "media") return item._kind === "media";
+    if (currentJobsFilter === "media") return item._kind === "media" || item._kind === "worker";
     return true;
   });
 
@@ -3535,20 +3511,25 @@ function renderUnifiedJobs() {
   const statusColor = st => {
     if (st === "running" || st === "processing") return "#f59e0b";
     if (st === "queued") return "#60a5fa";
+    if (st === "paused") return "#a855f7";
     if (st === "done" || st === "ready") return "#4ade80";
     if (st === "error" || st === "interrupted") return "#f87171";
     return "#9ca3af";
   };
 
   box.innerHTML = combined.map(item => {
+    const isWorker = item._kind === "worker";
     const isStudio = item._kind === "studio";
     const id = item.job_id;
     const st = item.status || "unknown";
     const acked = !!item.acknowledged;
-    const tag = isStudio ? "🤖 Studio" : `🎙️ ${escapeHtml(item.media_type || "media")}`;
-    const progressLine = isStudio
+    const tag = isWorker ? "⚙️ Worker" : (isStudio ? "🤖 Studio" : `🎙️ ${escapeHtml(item.media_type || "media")}`);
+    const progressLine = (isWorker || isStudio)
       ? (item.progress || "")
       : `Chunks: ${item.embedded_chunks || 0}/${item.total_chunks || item.chunk_count || 0} embedded` + (item.duration_seconds ? ` · ${Math.round(item.duration_seconds / 60)}m` : "");
+    const pctBar = (typeof item.pct === "number")
+      ? `<div style="height:6px;background:rgba(255,255,255,0.08);border-radius:4px;overflow:hidden;margin-top:4px;"><div style="height:100%;width:${Math.min(100, Math.max(0, item.pct))}%;background:${statusColor(st)};"></div></div>`
+      : "";
     const detailText = item.error ? `ERROR: ${item.error}\n${item.summary || ""}` : (item.summary || item.source_path || "");
 
     return `
@@ -3562,14 +3543,15 @@ function renderUnifiedJobs() {
             ${acked ? `<span style="font-size:0.72rem;color:var(--muted);">✓ Read</span>` : ""}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${isWorker ? `<button class="btn sm" onclick="toggleWorkerFromJobs()">${item.worker_paused ? "▶️ Resume" : "⏸️ Pause"}</button>` : ""}
             ${isStudio && st === "running" ? `<button class="btn danger sm" onclick="cancelAutopilot('${id}');setTimeout(loadUnifiedJobs,600)">⏹ Stop</button>` : ""}
             ${isStudio && item.can_resume ? `<button class="btn primary sm" onclick="resumeStudioJob('${id}')">▶️ Resume</button>` : ""}
-            ${!isStudio && st === "error" ? `<button class="btn primary sm" onclick="retryMediaJob('${id}')">🔄 Retry</button>` : ""}
-            ${!acked && ["done", "ready", "error", "interrupted"].includes(st) ? `<button class="btn sm" onclick="acknowledgeJob('${item._kind}', '${id}')">✓ Mark Read</button>` : ""}
+            ${!isWorker && !isStudio && st === "error" ? `<button class="btn primary sm" onclick="retryMediaJob('${id}')">🔄 Retry</button>` : ""}
+            ${!isWorker && !acked && ["done", "ready", "error", "interrupted"].includes(st) ? `<button class="btn sm" onclick="acknowledgeJob('${item._kind}', '${id}')">✓ Mark Read</button>` : ""}
             ${isStudio && st !== "running" ? `<button class="btn sm" onclick="dismissStudioJob('${id}')">✕</button>` : ""}
           </div>
         </div>
-        <div style="font-size:0.82rem;color:var(--muted);">${escapeHtml(progressLine)}</div>
+        <div style="font-size:0.82rem;color:var(--muted);">${escapeHtml(progressLine)}${pctBar}</div>
         ${detailText ? `<details ${item.error ? "open" : ""}><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">View output / details</summary><pre style="white-space:pre-wrap;font-size:0.76rem;margin:6px 0 0;max-height:220px;overflow:auto;background:rgba(0,0,0,0.22);padding:8px;border-radius:6px;">${escapeHtml(detailText)}</pre></details>` : ""}
       </div>
     `;

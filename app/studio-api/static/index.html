@@ -92,14 +92,12 @@
           </div>
         </div>
 
-        <div id="jobsSummaryBar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;"></div>
-
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-          <button class="btn sm primary" data-jfilter="all" onclick="setJobsFilter('all', this)">All</button>
-          <button class="btn sm" data-jfilter="active" onclick="setJobsFilter('active', this)">🟢 Active / Queued</button>
+          <button class="btn sm primary" data-jfilter="all" onclick="setJobsFilter('all', this)">All Jobs</button>
+          <button class="btn sm" data-jfilter="active" onclick="setJobsFilter('active', this)">🟢 Active / Running</button>
           <button class="btn sm" data-jfilter="error" onclick="setJobsFilter('error', this)">🔴 Errors / Interrupted</button>
           <button class="btn sm" data-jfilter="unread" onclick="setJobsFilter('unread', this)">🔔 Unread</button>
-          <button class="btn sm" data-jfilter="media" onclick="setJobsFilter('media', this)">🎙️ Media &amp; Embeddings</button>
+          <button class="btn sm" data-jfilter="media" onclick="setJobsFilter('media', this)">🎙️ Media Queue</button>
           <label style="margin-left:auto;font-size:0.8rem;color:var(--muted);display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="jobsScopeSeries" onchange="loadUnifiedJobs()" /> Active series only
           </label>

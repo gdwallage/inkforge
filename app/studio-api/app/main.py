@@ -5013,7 +5013,9 @@ def list_all_unified_jobs(series_id: str = ""):
                 ) c ON c.media_item_id = m.id
                 {where}
                 ORDER BY
-                    CASE m.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 WHEN 'error' THEN 2 ELSE 3 END,
+                    CASE m.status WHEN 'processing' THEN 0 WHEN 'error' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,
+                    CASE WHEN m.status = 'queued' THEN (CASE m.media_type WHEN 'book' THEN 0 ELSE 1 END) ELSE 0 END,
+                    CASE WHEN m.status = 'queued' THEN m.id ELSE 0 END ASC,
                     m.updated_at DESC
                 LIMIT 80
                 """,
@@ -5038,12 +5040,74 @@ def list_all_unified_jobs(series_id: str = ""):
                     "embedded_chunks": int(r_row[11] or 0),
                     "acknowledged": mid in ACKNOWLEDGED_MEDIA_IDS,
                 })
+
+            queued_by_type = dict(
+                conn.execute(
+                    f"SELECT media_type, COUNT(*) FROM media_items m {where} {'AND' if where else 'WHERE'} status = 'queued' GROUP BY media_type",
+                    params,
+                ).fetchall()
+            )
+            media_summary["queued_by_type"] = {str(k): int(v) for k, v in queued_by_type.items()}
     except Exception as e:
         media_summary["db_error"] = str(e)
+
+    active_media = [m for m in media_list if m["status"] == "processing"]
+    active_desc = (
+        f"{active_media[0]['title']} ({active_media[0]['media_type']})"
+        if active_media
+        else "Waiting for next item"
+    )
+    paused = bool(media_summary.get("worker_paused"))
+    q_by_t = media_summary.get("queued_by_type") or {}
+    q_breakdown = ", ".join(f"{v:,} {k}" for k, v in sorted(q_by_t.items())) or "0 queued"
+    transcriber_status = "paused" if paused else ("running" if (media_summary["processing"] or media_summary["queued"]) else "done")
+    total_c = media_summary["total_chunks"]
+    emb_c = media_summary["embedded_chunks"]
+    rem_c = max(0, total_c - emb_c)
+    emb_pct = round((emb_c / total_c) * 100, 1) if total_c else 100.0
+    embedder_status = "paused" if paused else ("running" if (rem_c > 0 or media_summary["processing"] > 0) else "done")
+
+    worker_jobs = [
+        {
+            "job_id": "media-transcriber",
+            "kind": "worker",
+            "title": "Audio / Video Whisper Transcriber & Media Extractor",
+            "status": transcriber_status,
+            "progress": f"Active: {active_desc} · Queue: {media_summary['queued']:,} ({q_breakdown}) · Ready: {media_summary['ready']:,} · Errors: {media_summary['error']:,}",
+            "summary": (
+                f"Worker State: {'PAUSED' if paused else 'RUNNING (auto-recovers interrupted jobs on Docker restart)'}\n"
+                f"Currently Processing: {active_desc}\n"
+                f"Queued Breakdown: {q_breakdown}\n"
+                f"Completed Ready: {media_summary['ready']:,} | Errors: {media_summary['error']:,}"
+                + (f"\nDB Error: {media_summary['db_error']}" if media_summary.get("db_error") else "")
+            ),
+            "error": media_summary.get("db_error", ""),
+            "acknowledged": False,
+            "worker_paused": paused,
+        },
+        {
+            "job_id": "research-embedder",
+            "kind": "worker",
+            "title": "Research pgvector Embedder (RAG Vectorizer)",
+            "status": embedder_status,
+            "progress": f"{emb_c:,} / {total_c:,} chunks embedded ({emb_pct}%) · {rem_c:,} remaining",
+            "pct": emb_pct,
+            "summary": (
+                f"Embedder State: {'PAUSED' if paused else 'RUNNING (auto-backfills NULL embeddings when idle)'}\n"
+                f"Embedded Chunks: {emb_c:,} / {total_c:,} ({emb_pct}%)\n"
+                f"Remaining Chunks: {rem_c:,}\n"
+                f"Active Item: {active_desc}"
+            ),
+            "error": media_summary.get("db_error", ""),
+            "acknowledged": False,
+            "worker_paused": paused,
+        },
+    ]
 
     unread_studio = sum(1 for j in studio_list if j.get("status") in {"done", "error", "interrupted"} and not j.get("acknowledged"))
     unread_media = sum(1 for m in media_list if m.get("status") in {"ready", "error"} and not m.get("acknowledged"))
     return {
+        "worker_jobs": worker_jobs,
         "studio_jobs": studio_list[:50],
         "media_jobs": media_list,
         "media_summary": media_summary,
