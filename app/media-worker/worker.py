@@ -62,15 +62,29 @@ def extract_book_text(path: Path) -> str:
     if ext in {".txt", ".md"}:
         return path.read_text(encoding="utf-8", errors="ignore")
     if ext == ".pdf":
-        reader = PdfReader(str(path))
-        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+        reader = PdfReader(str(path), strict=False)
+        pages_out = []
+        for page in (reader.pages or []):
+            try:
+                t = page.extract_text()
+                if t:
+                    pages_out.append(t)
+            except Exception:
+                continue
+        txt = "\n\n".join(pages_out).strip()
+        if not txt:
+            raise ValueError("PDF contains no extractable text (possibly scanned image-only PDF)")
+        return txt
     if ext == ".epub":
         book = epub.read_epub(str(path))
         parts = []
         for item in book.get_items():
-            if item.get_type() == 9:  # ITEM_DOCUMENT
-                soup = BeautifulSoup(item.get_content(), "html.parser")
-                parts.append(soup.get_text(separator="\n"))
+            try:
+                if item.get_type() == 9:  # ITEM_DOCUMENT
+                    soup = BeautifulSoup(item.get_content() or b"", "html.parser")
+                    parts.append(soup.get_text(separator="\n"))
+            except Exception:
+                continue
         return "\n\n".join(parts)
     raise ValueError(f"Unsupported book extension: {ext}")
 
