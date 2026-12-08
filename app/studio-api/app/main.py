@@ -756,14 +756,26 @@ def _archive_to_trash(s_dir: Path, target: Path, reason: str = "delete") -> str:
     return trash_root.relative_to(s_dir).as_posix()
 
 
+def _load_ground_rules(s_dir: Path, limit: int = 2500) -> str:
+    gr_dir = s_dir / "kb" / "ground-rules"
+    if gr_dir.exists() and gr_dir.is_dir():
+        parts = [
+            f.read_text(encoding="utf-8", errors="ignore").strip()
+            for f in sorted(gr_dir.glob("*.md"))
+            if f.name.upper() != "README.MD"
+        ]
+        return "\n\n".join(p for p in parts if p)[:limit]
+    gr = s_dir / "kb" / "ground-rules.md"
+    return gr.read_text(encoding="utf-8", errors="ignore")[:limit] if gr.exists() else ""
+
+
 def _append_structure_changelog(series_id: str, source: str, entries: List[str]):
     if not entries:
         return
     s_dir = safe_subpath(BOOKS_DIR, series_id)
-    cl = s_dir / "kb" / "structure-changelog.md"
-    cl.parent.mkdir(parents=True, exist_ok=True)
+    cl = s_dir / "CHANGELOG.md"
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    existing = cl.read_text(encoding="utf-8", errors="ignore") if cl.exists() else "# Dynamic Structure Changelog\n\n"
+    existing = cl.read_text(encoding="utf-8", errors="ignore") if cl.exists() else "# Series Changelog\n\n"
     block = f"\n## {ts} · {source}\n" + "\n".join(f"- {e}" for e in entries) + "\n"
     cl.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
 
@@ -2418,19 +2430,19 @@ class AIGenerateReq(BaseModel):
 def _load_series_context(series_id: str, compact: bool = False) -> str:
     s_dir = safe_subpath(BOOKS_DIR, series_id)
     chunks = []
-    gr = s_dir / "kb/ground-rules.md"
-    if gr.exists():
-        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[: (1400 if compact else 3000)])
+    gr_txt = _load_ground_rules(s_dir, limit=(1400 if compact else 3000))
+    if gr_txt:
+        chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr_txt)
     bible_specs = [
         ("README.md", 1200),
         ("series-bible.md", 1800),
-        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 1000),
+        ("kb/secrets/forensic-and-financial-anchors.md", 1000),
     ] if compact else [
         ("README.md", 1800),
         ("series-bible.md", 3200),
         ("kb/style/voice-guide.md", 1500),
         ("kb/style/sensory-visual-continuity-directives.md", 2200),
-        ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 2600),
+        ("kb/secrets/forensic-and-financial-anchors.md", 2600),
         ("kb/timeline/master-continuity-ledger.md", 2600),
         ("kb/secrets/matrix.md", 2400),
     ]
@@ -2494,7 +2506,7 @@ def _load_series_context(series_id: str, compact: bool = False) -> str:
         live_struct = _build_live_structure_manifest(series_id, max_chars=2600)
         if live_struct:
             chunks.append("### LIVE SERIES STRUCTURE (DYNAMIC BOOKS & CHAPTERS — ALWAYS OBEY THIS CURRENT STATE)\n" + live_struct)
-        cl_path = s_dir / "kb/structure-changelog.md"
+        cl_path = s_dir / "CHANGELOG.md"
         if cl_path.exists():
             cl_txt = cl_path.read_text(encoding="utf-8", errors="ignore").strip()
             if cl_txt:
@@ -4386,8 +4398,7 @@ async def _apply_dynamic_book_chapter_ops(
     """
     s_dir = safe_subpath(BOOKS_DIR, series_id)
     live_manifest = _build_live_structure_manifest(series_id, max_chars=5500)
-    gr_path = s_dir / "kb/ground-rules.md"
-    ground_rules = gr_path.read_text(encoding="utf-8", errors="ignore")[:1800] if gr_path.exists() else ""
+    ground_rules = _load_ground_rules(s_dir, limit=1800)
 
     sys_prompt = (
         "You are InkForge's Dynamic Series & Manuscript Architect. NOTHING in this series is fixed—every book and chapter is dynamic.\n"
@@ -5513,8 +5524,7 @@ async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_
     job = AUGMENT_JOBS[job_id]
     try:
         s_dir = safe_subpath(BOOKS_DIR, series_id)
-        gr_file = s_dir / "kb/ground-rules.md"
-        ground_rules = gr_file.read_text(encoding="utf-8", errors="ignore")[:2500] if gr_file.exists() else ""
+        ground_rules = _load_ground_rules(s_dir, limit=2500)
 
         targets: List[tuple[str, Path]] = []
         if scope in {"all", "bible"} and (s_dir / "series-bible.md").exists():
