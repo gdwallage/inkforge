@@ -7880,7 +7880,13 @@ async def _art_direct_image_prompt(
         cf = safe_subpath(BOOKS_DIR, chapter_path)
         if cf.exists():
             cm, cb = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
-            scene_ctx = f"Chapter {cm.get('chapter_number','')}: {cm.get('title', cf.stem)}\nExcerpt:\n{cb[:2500]}"
+            mid = len(cb) // 2
+            excerpt = (
+                cb[:1600]
+                + ("\n\n[...middle scene...]\n\n" + cb[mid : mid + 1600] if len(cb) > 3600 else "")
+                + ("\n\n[...climax/ending...]\n\n" + cb[-1600:] if len(cb) > 2200 else "")
+            )
+            scene_ctx = f"Chapter {cm.get('chapter_number','')}: {cm.get('title', cf.stem)} (POV: {cm.get('pov','')})\nKey Excerpts:\n{excerpt}"
     else:
         scene_ctx = f"Book Title: {btitle}\nSynopsis: {blurb}\nOutline:\n{bbody[:2000]}"
 
@@ -7890,9 +7896,11 @@ async def _art_direct_image_prompt(
     sys_prompt = (
         "You are a film & book-cover Art Director. Write ONE concise, ultra-vivid photorealistic image prompt "
         "(60–90 words) for a 35mm cinema / prestige British domestic noir thriller photograph. "
-        "Include concrete lighting, rain/fog/reflections, authentic UK West Midlands architecture or interiors, lens depth, and colour mood. "
+        "CRITICAL FOR CHAPTER ILLUSTRATIONS: Depict the specific, distinctive interior/location, key forensic props, and dramatic moment FROM THIS CHAPTER'S EXCERPTS "
+        "(such as a GP surgery dispensary safe & bound drug register, consultation desk, custody interview room, kitchen table, office search, library desk, canal lock, or vintage sewing room). "
+        "Do NOT default to generic rainy streets or wet tarmac unless the chapter's central action literally happens outdoors on a street. "
         "CRITICAL: 100% SFW and suitable for a mainstream UK bookshop display (NO nudity, NO lingerie, NO suggestive poses, NO bare skin). "
-        "For book covers, focus on atmospheric architecture, rain-slicked suburban cul-de-sacs, glowing clinic windows at dusk, or symbolic noir objects (brass safe key, bound medical ledger, wet tarmac reflections). "
+        "For book covers, focus on atmospheric architecture, glowing clinic/house windows at dusk, or symbolic noir objects. "
         "Never include any text, letters, book titles, watermarks, or cartoon/illustration styles—pure photorealistic photography only. "
         "Return ONLY the prompt text."
     )
@@ -8163,6 +8171,7 @@ class VisualPackReq(BaseModel):
     series_id: str = "suburban-secrets"
     book_id: str
     include_chapters: bool = True
+    overwrite_existing: bool = False
     model: Optional[str] = "chat-large"
 
 
@@ -8189,7 +8198,7 @@ async def _run_visual_pack_job(job_id: str, req: VisualPackReq):
             for idx, cf in enumerate(chs, start=1):
                 if job_id in CANCELLED_JOBS:
                     break
-                if (b_dir / "assets/chapters" / f"{cf.stem}.jpg").exists():
+                if not req.overwrite_existing and (b_dir / "assets/chapters" / f"{cf.stem}.jpg").exists():
                     continue
                 job["progress"] = f"Generating Chapter {idx}/{len(chs)} illustration ({cf.stem})..."
                 rel = cf.relative_to(BOOKS_DIR).as_posix()
