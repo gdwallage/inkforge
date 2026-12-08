@@ -130,6 +130,8 @@ services:
     environment:
       - VIBEVOICE_MODEL=microsoft/VibeVoice-Realtime-0.5B
       - VIBEVOICE_DDPM_STEPS=5
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
     healthcheck:
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8881/health')\" || exit 1"]
       interval: 60s
@@ -140,7 +142,8 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ubuntu-server
+          - node.labels.gpu == true
+          - node.hostname == media-server
       restart_policy:
         condition: any
         delay: 5s
