@@ -5023,21 +5023,92 @@ def list_all_unified_jobs(series_id: str = ""):
             ).fetchall()
             for r_row in rows:
                 mid = int(r_row[0])
+                m_series = r_row[1]
+                m_title = r_row[2]
+                m_path = r_row[3]
+                m_type = r_row[4]
+                m_status = r_row[5]
+                m_chunks = int(r_row[6] or 0)
+                m_dur = float(r_row[7] or 0.0)
+                m_err = r_row[8] or ""
+                m_upd = r_row[9].isoformat() if r_row[9] else ""
+                total_c = int(r_row[10] or 0)
+                emb_c = int(r_row[11] or 0)
+
+                is_av = m_type in {"audio", "audiobook", "video"}
+                s1_type = "transcribe" if is_av else "extract"
+                s1_label = "Transcribe Audio/Video" if is_av else "Extract Book Text"
+                s1_id = f"{s1_type}-{mid}"
+
+                if m_status == "error":
+                    s1_status = "error"
+                    s1_prog = f"Failed: {m_err[:120]}"
+                elif m_status == "ready" or total_c > 0:
+                    s1_status = "done"
+                    s1_prog = f"Transcript/text extracted ({total_c or m_chunks} chunks)" + (f" · {round(m_dur/60, 1)}m" if m_dur else "")
+                elif m_status == "processing":
+                    s1_status = "running"
+                    s1_prog = f"Extracting / transcribing {m_type}..."
+                else:
+                    s1_status = "queued"
+                    s1_prog = f"Queued for {s1_label.lower()}"
+
+                # Stage 1: Transcribe / Extract job
                 media_list.append({
-                    "job_id": str(mid),
+                    "job_id": s1_id,
                     "id": mid,
                     "kind": "media",
-                    "series_id": r_row[1],
-                    "title": r_row[2],
-                    "source_path": r_row[3],
-                    "media_type": r_row[4],
-                    "status": r_row[5],
-                    "chunk_count": int(r_row[6] or 0),
-                    "duration_seconds": float(r_row[7] or 0.0),
-                    "error": r_row[8] or "",
-                    "updated_at": r_row[9].isoformat() if r_row[9] else "",
-                    "total_chunks": int(r_row[10] or 0),
-                    "embedded_chunks": int(r_row[11] or 0),
+                    "job_type": s1_type,
+                    "series_id": m_series,
+                    "title": f"{s1_label}: {m_title}",
+                    "source_path": m_path,
+                    "media_type": m_type,
+                    "status": s1_status,
+                    "progress": s1_prog,
+                    "chunk_count": m_chunks,
+                    "duration_seconds": m_dur,
+                    "error": m_err if s1_status == "error" else "",
+                    "updated_at": m_upd,
+                    "total_chunks": total_c,
+                    "embedded_chunks": emb_c,
+                    "acknowledged": mid in ACKNOWLEDGED_MEDIA_IDS,
+                })
+
+                # Stage 2: Subsequent scheduled / dependent Embed Text -> pgvector job
+                if s1_status == "error":
+                    s2_status = "blocked"
+                    s2_prog = f"Blocked: waiting for {s1_label} retry"
+                elif s1_status in {"queued", "running"}:
+                    s2_status = "scheduled"
+                    s2_prog = f"Scheduled (depends on {s1_label} #{mid})"
+                elif total_c > 0 and emb_c < total_c:
+                    s2_status = "running" if m_status == "processing" else "queued"
+                    s2_pct = round((emb_c / total_c) * 100, 1)
+                    s2_prog = f"Embedding chunks: {emb_c:,} / {total_c:,} ({s2_pct}%)"
+                else:
+                    s2_status = "done"
+                    s2_prog = f"Embedded {emb_c:,} / {total_c:,} chunks into pgvector"
+
+                media_list.append({
+                    "job_id": f"embed-{mid}",
+                    "id": mid,
+                    "kind": "media",
+                    "job_type": "embed",
+                    "depends_on": s1_id,
+                    "depends_on_title": f"{s1_label} #{mid}",
+                    "series_id": m_series,
+                    "title": f"Embed {'Transcript' if is_av else 'Book Text'}: {m_title}",
+                    "source_path": m_path,
+                    "media_type": m_type,
+                    "status": s2_status,
+                    "progress": s2_prog,
+                    "pct": round((emb_c / total_c) * 100, 1) if total_c else (100.0 if s2_status == "done" else 0.0),
+                    "chunk_count": m_chunks,
+                    "duration_seconds": m_dur,
+                    "error": "",
+                    "updated_at": m_upd,
+                    "total_chunks": total_c,
+                    "embedded_chunks": emb_c,
                     "acknowledged": mid in ACKNOWLEDGED_MEDIA_IDS,
                 })
 

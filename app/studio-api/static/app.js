@@ -3495,9 +3495,11 @@ function renderUnifiedJobs() {
   ].filter(item => {
     const st = item.status;
     if (currentJobsFilter === "active") return ["running", "processing", "queued"].includes(st);
-    if (currentJobsFilter === "error") return ["error", "interrupted"].includes(st);
+    if (currentJobsFilter === "scheduled") return st === "scheduled" || !!item.depends_on;
+    if (currentJobsFilter === "transcribe") return item.job_type === "transcribe" || item.job_type === "extract" || item.job_id === "media-transcriber";
+    if (currentJobsFilter === "embed") return item.job_type === "embed" || item.job_id === "research-embedder";
+    if (currentJobsFilter === "error") return ["error", "interrupted", "blocked"].includes(st);
     if (currentJobsFilter === "unread") return !item.acknowledged && ["done", "ready", "error", "interrupted"].includes(st);
-    if (currentJobsFilter === "media") return item._kind === "media" || item._kind === "worker";
     return true;
   });
 
@@ -3511,9 +3513,10 @@ function renderUnifiedJobs() {
   const statusColor = st => {
     if (st === "running" || st === "processing") return "#f59e0b";
     if (st === "queued") return "#60a5fa";
+    if (st === "scheduled") return "#38bdf8";
     if (st === "paused") return "#a855f7";
     if (st === "done" || st === "ready") return "#4ade80";
-    if (st === "error" || st === "interrupted") return "#f87171";
+    if (st === "error" || st === "interrupted" || st === "blocked") return "#f87171";
     return "#9ca3af";
   };
 
@@ -3521,12 +3524,20 @@ function renderUnifiedJobs() {
     const isWorker = item._kind === "worker";
     const isStudio = item._kind === "studio";
     const id = item.job_id;
+    const mediaId = item.id || id;
     const st = item.status || "unknown";
     const acked = !!item.acknowledged;
-    const tag = isWorker ? "⚙️ Worker" : (isStudio ? "🤖 Studio" : `🎙️ ${escapeHtml(item.media_type || "media")}`);
-    const progressLine = (isWorker || isStudio)
-      ? (item.progress || "")
-      : `Chunks: ${item.embedded_chunks || 0}/${item.total_chunks || item.chunk_count || 0} embedded` + (item.duration_seconds ? ` · ${Math.round(item.duration_seconds / 60)}m` : "");
+    const tag = isWorker
+      ? "⚙️ Worker"
+      : (isStudio
+        ? "🤖 Studio"
+        : (item.job_type === "embed"
+          ? "🧠 Embed"
+          : (item.job_type === "transcribe" ? "🎙️ Transcribe" : "📄 Extract")));
+    const progressLine = item.progress || `Chunks: ${item.embedded_chunks || 0}/${item.total_chunks || item.chunk_count || 0} embedded`;
+    const depBadge = item.depends_on_title
+      ? `<span class="pill" style="font-size:0.7rem;color:#38bdf8;border-color:#38bdf8;">↳ Depends on: ${escapeHtml(item.depends_on_title)}</span>`
+      : "";
     const pctBar = (typeof item.pct === "number")
       ? `<div style="height:6px;background:rgba(255,255,255,0.08);border-radius:4px;overflow:hidden;margin-top:4px;"><div style="height:100%;width:${Math.min(100, Math.max(0, item.pct))}%;background:${statusColor(st)};"></div></div>`
       : "";
@@ -3539,6 +3550,7 @@ function renderUnifiedJobs() {
             <span class="pill" style="font-size:0.72rem;">${tag}</span>
             <strong>${escapeHtml(item.title || id)}</strong>
             <span class="pill" style="font-size:0.72rem;color:${statusColor(st)};border-color:${statusColor(st)};">${escapeHtml(st.toUpperCase())}</span>
+            ${depBadge}
             ${item.series_id ? `<span style="font-size:0.74rem;color:var(--muted);">${escapeHtml(item.series_id)}</span>` : ""}
             ${acked ? `<span style="font-size:0.72rem;color:var(--muted);">✓ Read</span>` : ""}
           </div>
@@ -3546,8 +3558,8 @@ function renderUnifiedJobs() {
             ${isWorker ? `<button class="btn sm" onclick="toggleWorkerFromJobs()">${item.worker_paused ? "▶️ Resume" : "⏸️ Pause"}</button>` : ""}
             ${isStudio && st === "running" ? `<button class="btn danger sm" onclick="cancelAutopilot('${id}');setTimeout(loadUnifiedJobs,600)">⏹ Stop</button>` : ""}
             ${isStudio && item.can_resume ? `<button class="btn primary sm" onclick="resumeStudioJob('${id}')">▶️ Resume</button>` : ""}
-            ${!isWorker && !isStudio && st === "error" ? `<button class="btn primary sm" onclick="retryMediaJob('${id}')">🔄 Retry</button>` : ""}
-            ${!isWorker && !acked && ["done", "ready", "error", "interrupted"].includes(st) ? `<button class="btn sm" onclick="acknowledgeJob('${item._kind}', '${id}')">✓ Mark Read</button>` : ""}
+            ${!isWorker && !isStudio && st === "error" ? `<button class="btn primary sm" onclick="retryMediaJob('${mediaId}')">🔄 Retry</button>` : ""}
+            ${!isWorker && !acked && ["done", "ready", "error", "interrupted"].includes(st) ? `<button class="btn sm" onclick="acknowledgeJob('${item._kind}', '${mediaId}')">✓ Mark Read</button>` : ""}
             ${isStudio && st !== "running" ? `<button class="btn sm" onclick="dismissStudioJob('${id}')">✕</button>` : ""}
           </div>
         </div>

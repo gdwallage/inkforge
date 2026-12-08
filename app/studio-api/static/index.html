@@ -94,10 +94,12 @@
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <button class="btn sm primary" data-jfilter="all" onclick="setJobsFilter('all', this)">All Jobs</button>
-          <button class="btn sm" data-jfilter="active" onclick="setJobsFilter('active', this)">🟢 Active / Running</button>
-          <button class="btn sm" data-jfilter="error" onclick="setJobsFilter('error', this)">🔴 Errors / Interrupted</button>
+          <button class="btn sm" data-jfilter="active" onclick="setJobsFilter('active', this)">🟢 Running / Queued</button>
+          <button class="btn sm" data-jfilter="scheduled" onclick="setJobsFilter('scheduled', this)">⏳ Scheduled / Dependent</button>
+          <button class="btn sm" data-jfilter="transcribe" onclick="setJobsFilter('transcribe', this)">🎙️ Transcribe</button>
+          <button class="btn sm" data-jfilter="embed" onclick="setJobsFilter('embed', this)">🧠 Embed</button>
+          <button class="btn sm" data-jfilter="error" onclick="setJobsFilter('error', this)">🔴 Errors / Blocked</button>
           <button class="btn sm" data-jfilter="unread" onclick="setJobsFilter('unread', this)">🔔 Unread</button>
-          <button class="btn sm" data-jfilter="media" onclick="setJobsFilter('media', this)">🎙️ Media Queue</button>
           <label style="margin-left:auto;font-size:0.8rem;color:var(--muted);display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="jobsScopeSeries" onchange="loadUnifiedJobs()" /> Active series only
           </label>
