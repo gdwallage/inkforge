@@ -5575,18 +5575,48 @@ async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_
             return
 
         harmonised = []
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        item_errors = []
+        async with httpx.AsyncClient(timeout=600.0) as client:
             for idx, (kind, fp) in enumerate(targets, start=1):
+                if job_id in CANCELLED_JOBS:
+                    break
                 raw = fp.read_text(encoding="utf-8", errors="ignore")
                 meta, body = parse_frontmatter(raw)
                 label = meta.get("name") or meta.get("title") or fp.stem
                 job["progress"] = f"Harmonising {idx}/{len(targets)}: {kind} · {label}..."
 
-                if kind == "bible":
+                try:
+                    if kind == "bible":
+                        sys_p = (
+                            "You are InkForge's senior developmental editor performing a Pre-Ghostwrite Harmonisation pass. "
+                            "Rewrite this Series Bible into one seamless, cohesive, human-readable Markdown document. "
+                            "Eliminate any '## Augmented (...)' seams, deduplicate repeated ideas, resolve contradictions, and strictly obey the Ground Rules.\n\n"
+                            + ground_rules
+                        )
+                        r = await client.post(
+                            f"{LITELLM_BASE_URL}/chat/completions",
+                            headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                            json={
+                                "model": effective_model,
+                                "messages": [
+                                    {"role": "system", "content": sys_p},
+                                    {"role": "user", "content": body[:14000]},
+                                ],
+                                "temperature": 0.35,
+                            },
+                        )
+                        r.raise_for_status()
+                        clean_body = r.json()["choices"][0]["message"]["content"].strip()
+                        fp.write_text(dump_frontmatter(meta, clean_body), encoding="utf-8")
+                        harmonised.append("series-bible.md")
+                        continue
+
+                    # Structured entity: harmonise BOTH metadata fields and body into seamless human-readable prose
                     sys_p = (
-                        "You are InkForge's senior developmental editor performing a Pre-Ghostwrite Harmonisation pass. "
-                        "Rewrite this Series Bible into one seamless, cohesive, human-readable Markdown document. "
-                        "Eliminate any '## Augmented (...)' seams, deduplicate repeated ideas, resolve contradictions, and strictly obey the Ground Rules.\n\n"
+                        f"You are InkForge's senior editor performing a Pre-Ghostwrite Harmonisation pass on a {kind[:-1]} dossier. "
+                        "Weave all stitched '## Augmented (...)' notes and duplicated fields into ONE seamless, cohesive, vivid, human-readable entry. "
+                        "Preserve every concrete fact, secret, and nuance while removing repetition, seams, and contradictions. Obey all Ground Rules.\n"
+                        'Return ONLY a valid JSON object: {"meta": { ...same keys with seamless polished text... }, "body": "Seamless human-readable Markdown biography/lore without any Augmented headers"}.\n\n'
                         + ground_rules
                     )
                     r = await client.post(
@@ -5596,62 +5626,40 @@ async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_
                             "model": effective_model,
                             "messages": [
                                 {"role": "system", "content": sys_p},
-                                {"role": "user", "content": body[:14000]},
+                                {"role": "user", "content": f"Current Metadata:\n{json.dumps(meta, indent=2)}\n\nCurrent Body:\n{body[:10000]}"},
                             ],
                             "temperature": 0.35,
                         },
                     )
                     r.raise_for_status()
-                    clean_body = r.json()["choices"][0]["message"]["content"].strip()
-                    fp.write_text(dump_frontmatter(meta, clean_body), encoding="utf-8")
-                    harmonised.append(f"series-bible.md")
-                    continue
+                    out_raw = r.json()["choices"][0]["message"]["content"].strip()
+                    s_i, e_i = out_raw.find("{"), out_raw.rfind("}")
+                    if s_i != -1 and e_i != -1:
+                        try:
+                            parsed = json.loads(out_raw[s_i : e_i + 1])
+                            new_meta = dict(meta)
+                            if isinstance(parsed.get("meta"), dict):
+                                for k_m, v_m in parsed["meta"].items():
+                                    if k_m != "id" and v_m is not None:
+                                        new_meta[k_m] = str(v_m).strip()
+                            new_meta["id"] = meta["id"]
+                            new_body = str(parsed.get("body") or body).strip()
+                            fp.write_text(dump_frontmatter(new_meta, new_body), encoding="utf-8")
+                            harmonised.append(f"{kind}/{fp.name}")
+                        except Exception:
+                            pass
+                except Exception as item_err:
+                    item_errors.append(f"{kind}/{fp.name}: {str(item_err) or repr(item_err)}")
 
-                # Structured entity: harmonise BOTH metadata fields and body into seamless human-readable prose
-                sys_p = (
-                    f"You are InkForge's senior editor performing a Pre-Ghostwrite Harmonisation pass on a {kind[:-1]} dossier. "
-                    "Weave all stitched '## Augmented (...)' notes and duplicated fields into ONE seamless, cohesive, vivid, human-readable entry. "
-                    "Preserve every concrete fact, secret, and nuance while removing repetition, seams, and contradictions. Obey all Ground Rules.\n"
-                    'Return ONLY a valid JSON object: {"meta": { ...same keys with seamless polished text... }, "body": "Seamless human-readable Markdown biography/lore without any Augmented headers"}.\n\n'
-                    + ground_rules
-                )
-                r = await client.post(
-                    f"{LITELLM_BASE_URL}/chat/completions",
-                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-                    json={
-                        "model": effective_model,
-                        "messages": [
-                            {"role": "system", "content": sys_p},
-                            {"role": "user", "content": f"Current Metadata:\n{json.dumps(meta, indent=2)}\n\nCurrent Body:\n{body[:10000]}"},
-                        ],
-                        "temperature": 0.35,
-                    },
-                )
-                r.raise_for_status()
-                out_raw = r.json()["choices"][0]["message"]["content"].strip()
-                s_i, e_i = out_raw.find("{"), out_raw.rfind("}")
-                if s_i != -1 and e_i != -1:
-                    try:
-                        parsed = json.loads(out_raw[s_i : e_i + 1])
-                        new_meta = dict(meta)
-                        if isinstance(parsed.get("meta"), dict):
-                            for k_m, v_m in parsed["meta"].items():
-                                if k_m != "id" and v_m is not None:
-                                    new_meta[k_m] = str(v_m).strip()
-                        new_meta["id"] = meta["id"]
-                        new_body = str(parsed.get("body") or body).strip()
-                        fp.write_text(dump_frontmatter(new_meta, new_body), encoding="utf-8")
-                        harmonised.append(f"{kind}/{fp.name}")
-                    except Exception:
-                        pass
-
+        err_note = f"\n\nSkipped ({len(item_errors)}):\n- " + "\n- ".join(item_errors[:10]) if item_errors else ""
         job.update(
             status="done",
             progress="Harmonisation Complete!",
-            summary=f"Seamlessly harmonised {len(harmonised)}/{len(targets)} ontology documents:\n- " + "\n- ".join(harmonised[:25]),
+            summary=f"Seamlessly harmonised {len(harmonised)}/{len(targets)} ontology documents:\n- " + "\n- ".join(harmonised[:25]) + err_note,
         )
     except Exception as e:
-        job.update(status="error", progress="Failed", error=str(e), summary=f"Harmonisation error: {e}")
+        err_msg = str(e) or repr(e)
+        job.update(status="error", progress="Failed", error=err_msg, summary=f"Harmonisation error: {err_msg}")
 
 
 # ---------------------------------------------------------------------------
