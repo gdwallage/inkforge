@@ -641,6 +641,8 @@ def create_book(req: CreateBookReq):
         dump_frontmatter(meta, f"# Book {req.book_number}: {req.title} — Outline\n\n"),
         encoding="utf-8",
     )
+    _scaffold_book_reviews(req.series_id, book_id)
+    _auto_commit_series_git(req.series_id, f"Create book {book_id} with standardized review reports")
     return {"created": True, "book_id": book_id}
 
 
@@ -1060,7 +1062,7 @@ async def run_reader_review(req: ReaderReviewReq):
     ]
     sys_parts = [
         f"You are simulating an attentive beta reader with persona: {req.persona}.",
-        "Give candid, actionable, structured feedback: (1) What hooked you, (2) Where tension dipped or felt artificial/AI-written, (3) Character & UK voice authenticity, (4) Specific line/scene suggestions, (5) Overall score /10.",
+        "Give candid, actionable, structured feedback: (1) What hooked you, (2) Where tension dipped or felt artificial/AI-written, (3) Character & UK voice authenticity, (4) Specific line/scene suggestions, (5) End with an explicit numeric rating on its own line: `**Score: X.X/10**` (0.0 to 10.0).",
     ]
     if skill_blocks:
         sys_parts.append("=== ACTIVE REVIEW SKILLS ===\n" + "\n\n".join(skill_blocks))
@@ -1085,33 +1087,25 @@ async def run_reader_review(req: ReaderReviewReq):
     except Exception as e:
         raise HTTPException(502, f"Reader review failed: {e}")
 
-    # Save review to kb/reviews/ with side-link frontmatter
-    rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/reviews")
-    rev_dir.mkdir(parents=True, exist_ok=True)
-    slug = "".join(c if c.isalnum() or c == "-" else "-" for c in f"{target.stem}-{req.persona}".lower()).strip("-")[:70]
-    out_file = rev_dir / f"{slug}.md"
     book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
-    rev_meta = {
-        "id": slug,
-        "title": f"Reader Review ({req.persona}): {meta.get('title', target.stem)}",
-        "type": "reader_review",
-        "style": req.persona,
-        "style_label": req.persona,
-        "target_type": "chapter",
-        "target_id": req.chapter_path,
-        "chapter_path": req.chapter_path,
-        "book_id": book_id_guess,
-        "persona": req.persona,
-        "status": "open",
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
-    out_file.write_text(
-        dump_frontmatter(rev_meta, f"# Reader Review: {meta.get('title', target.stem)}\n*Style / Persona: {req.persona}*\n\n{review_text}\n"),
-        encoding="utf-8",
+    if not book_id_guess and len(Path(req.chapter_path).parts) >= 2:
+        book_id_guess = Path(req.chapter_path).parts[1]
+    score_val = _extract_reader_score(review_text)
+    saved_rel = _upsert_reader_book_report(
+        series_id=req.series_id,
+        book_id=book_id_guess,
+        chapter_path=req.chapter_path,
+        chapter_title=str(meta.get("title") or target.stem),
+        chapter_stem=target.stem,
+        persona=req.persona,
+        review_text=review_text,
+        score=score_val,
     )
+    _auto_commit_series_git(req.series_id, f"Update reader review ({req.persona}) for {target.stem}")
     return {
         "review": review_text,
-        "saved_path": out_file.relative_to(BOOKS_DIR).as_posix(),
+        "score": score_val,
+        "saved_path": saved_rel,
         "lint": lint_prose(body),
     }
 
@@ -1207,32 +1201,77 @@ def resolve_review_item(req: ResolveReviewReq):
         body = "\n".join(new_lines) + ("\n" if raw.endswith("\n") else "")
     else:
         meta["status"] = "resolved"
+    open_actions = len(re.findall(r"^\s*[-*]\s+\[\s\]\s+", body, flags=re.MULTILINE))
+    completed_actions = len(re.findall(r"^\s*[-*]\s+\[[xX]\]\s+", body, flags=re.MULTILINE))
+    meta["open_actions"] = open_actions
+    meta["completed_actions"] = completed_actions
+    if open_actions == 0 and meta.get("type") == "editorial_report":
+        meta["status"] = "resolved"
     target.write_text(dump_frontmatter(meta, body), encoding="utf-8")
     series_id = Path(req.review_path).parts[0]
+    if meta.get("book_id"):
+        _rebuild_book_reviews_readme(series_id, str(meta["book_id"]))
     _auto_commit_series_git(series_id, f"Resolve review item in {target.name}")
-    return {"ok": True, "path": req.review_path, "status": meta.get("status", "open")}
+    return {"ok": True, "path": req.review_path, "status": meta.get("status", "open"), "open_actions": open_actions, "completed_actions": completed_actions}
 
 
 @app.get("/api/reviews/list")
-def list_all_reviews(series_id: str = "suburban-secrets"):
-    rev_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/reviews")
-    if not rev_dir.exists():
+def list_all_reviews(series_id: str = "suburban-secrets", book_id: str = ""):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
         return {"reviews": []}
+
+    # Ensure every book in this series has its standardized 10 blank/populated review artefacts
+    book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
+    for bd in book_dirs:
+        _scaffold_book_reviews(series_id, bd.name)
+
+    scan_files: List[Path] = []
+    for bd in book_dirs:
+        if book_id and bd.name != book_id:
+            continue
+        rdir = bd / "reviews"
+        if rdir.exists():
+            for f in sorted(rdir.glob("*.md")):
+                if f.name.upper() == "README.MD":
+                    continue
+                scan_files.append(f)
+
+    # Also include any legacy kb/reviews/*.md not yet migrated
+    legacy_dir = s_dir / "kb/reviews"
+    if legacy_dir.exists() and not book_id:
+        for f in sorted(legacy_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+            scan_files.append(f)
+
     items: List[Dict[str, Any]] = []
-    for f in sorted(rev_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for f in scan_files:
         raw = f.read_text(encoding="utf-8", errors="ignore")
         meta, body = parse_frontmatter(raw)
         diff_file = f.with_suffix(".diff.json")
+        # Also check per-chapter latest diff if book-level report
         has_markup = bool(meta.get("has_markup") or diff_file.exists())
         applied = bool(meta.get("applied", False))
-        if diff_file.exists():
+        latest_diff_path = str(meta.get("latest_diff_path") or "")
+        if not diff_file.exists() and latest_diff_path:
+            cand = safe_subpath(BOOKS_DIR, latest_diff_path)
+            if cand.exists():
+                has_markup = True
+                try:
+                    d_info = json.loads(cand.read_text(encoding="utf-8"))
+                    applied = bool(d_info.get("applied", applied))
+                except Exception:
+                    pass
+        elif diff_file.exists():
             try:
                 d_info = json.loads(diff_file.read_text(encoding="utf-8"))
                 applied = bool(d_info.get("applied", applied))
             except Exception:
                 pass
-        rtype = str(meta.get("type") or ("editorial_report" if ("editorial" in f.stem or f.stem.startswith("ed-")) else "reader_review"))
+
+        rtype = str(meta.get("type") or ("editorial_report" if (f.stem.startswith(("editor-", "ed-")) or "editorial" in f.stem) else "reader_review"))
         style_val = str(meta.get("style_label") or meta.get("style") or meta.get("persona") or ("Editorial Polish" if rtype == "editorial_report" else "Reader Review"))
+        open_actions = int(meta.get("open_actions") if meta.get("open_actions") is not None else len(re.findall(r"^\s*[-*]\s+\[\s\]\s+", body, flags=re.MULTILINE)))
+        completed_actions = int(meta.get("completed_actions") if meta.get("completed_actions") is not None else len(re.findall(r"^\s*[-*]\s+\[[xX]\]\s+", body, flags=re.MULTILINE)))
         items.append({
             "path": f.relative_to(BOOKS_DIR).as_posix(),
             "filename": f.name,
@@ -1244,12 +1283,16 @@ def list_all_reviews(series_id: str = "suburban-secrets"):
             "chapter_path": str(meta.get("chapter_path") or meta.get("target_id") or ""),
             "book_id": str(meta.get("book_id") or ""),
             "status": str(meta.get("status") or "open"),
+            "score": meta.get("score"),
+            "open_actions": open_actions,
+            "completed_actions": completed_actions,
+            "chapters_reviewed": meta.get("chapters_reviewed") or [],
             "has_markup": has_markup,
             "applied": applied,
             "added_words": int(meta.get("added_words") or 0),
             "removed_words": int(meta.get("removed_words") or 0),
             "quality_score": meta.get("quality_score"),
-            "created_at": str(meta.get("created_at") or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()),
+            "created_at": str(meta.get("updated_at") or meta.get("created_at") or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()),
             "preview": body.strip()[:220].replace("\n", " "),
             "content": body.strip(),
         })
@@ -1480,6 +1523,233 @@ async def _generate_narrative_markup_effect(
         return f"Narrative markup summary unavailable ({e}). {len(pairs)} passage(s) were modified."
 
 
+def _book_reviews_dir(series_id: str, book_id: str) -> Path:
+    return safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}/reviews")
+
+
+def _extract_reader_score(text: str) -> Optional[float]:
+    """Extracts a numeric /10 score from a reader review."""
+    patterns = [
+        r"(?:overall\s*)?score\s*[:\-–]\s*\*{0,2}(\d+(?:\.\d+)?)\s*/\s*10\*{0,2}",
+        r"\*{0,2}(\d+(?:\.\d+)?)\s*/\s*10\*{0,2}",
+    ]
+    for pat in patterns:
+        matches = re.findall(pat, text, flags=re.IGNORECASE)
+        if matches:
+            try:
+                val = float(matches[-1])
+                if 0.0 <= val <= 10.0:
+                    return round(val, 1)
+            except Exception:
+                pass
+    return None
+
+
+def _upsert_chapter_block(body: str, chapter_key: str, block_md: str) -> str:
+    """Replaces or appends a <!-- CHAPTER:<key> --> ... <!-- /CHAPTER:<key> --> block in a book report."""
+    start_tag = f"<!-- CHAPTER:{chapter_key} -->"
+    end_tag = f"<!-- /CHAPTER:{chapter_key} -->"
+    wrapped = f"{start_tag}\n{block_md.strip()}\n{end_tag}"
+    pat = re.compile(re.escape(start_tag) + r".*?" + re.escape(end_tag), flags=re.DOTALL)
+    if pat.search(body):
+        return pat.sub(wrapped, body, count=1)
+    placeholder = "_Run this "
+    lines = [ln for ln in body.splitlines() if not ln.strip().startswith(placeholder)]
+    cleaned = "\n".join(lines).rstrip()
+    return f"{cleaned}\n\n{wrapped}\n"
+
+
+def _rebuild_book_reviews_readme(series_id: str, book_id: str) -> None:
+    """Generates <book_id>/reviews/README.md summarizing Reader Scores & Open Editor Actions for GitHub."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists():
+        return
+    out_f = b_dir / "outline.md"
+    btitle = book_id
+    if out_f.exists():
+        bm, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+        btitle = str(bm.get("title") or book_id)
+
+    rdir = _book_reviews_dir(series_id, book_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+
+    ed_rows: List[str] = []
+    rv_rows: List[str] = []
+    scores: List[float] = []
+    total_open_actions = 0
+
+    for st in EDITOR_STYLES:
+        f = rdir / f"editor-{_slugify(st['id'], 40)}.md"
+        if not f.exists():
+            continue
+        m, body = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        op = len(re.findall(r"^\s*[-*]\s+\[\s\]\s+", body, flags=re.MULTILINE))
+        dn = len(re.findall(r"^\s*[-*]\s+\[[xX]\]\s+", body, flags=re.MULTILINE))
+        total_open_actions += op
+        chs = len(m.get("chapters_reviewed") or [])
+        status = str(m.get("status") or "pending")
+        ed_rows.append(f"| [{st['label']}](./{f.name}) | {status} | {chs} | **{op}** open / {dn} done |")
+
+    for p in READER_STYLES:
+        f = rdir / f"reader-{_slugify(p, 50)}.md"
+        if not f.exists():
+            continue
+        m, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        sc = m.get("score")
+        if sc is not None:
+            try:
+                scores.append(float(sc))
+            except Exception:
+                pass
+        sc_str = f"**{sc}/10**" if sc is not None else "_Pending_"
+        chs = len(m.get("chapters_reviewed") or [])
+        status = str(m.get("status") or "pending")
+        rv_rows.append(f"| [{p}](./{f.name}) | {status} | {chs} | {sc_str} |")
+
+    avg_score = f"**{round(sum(scores) / len(scores), 1)} / 10**" if scores else "_Pending_"
+    md = (
+        f"# Reviews & Editorial Scorecard — {btitle}\n\n"
+        f"- **Average Reader Score:** {avg_score}\n"
+        f"- **Total Open Editor Actions:** **{total_open_actions}**\n\n"
+        f"## Reader Reviews & Scores\n"
+        f"| Reader Style | Status | Chapters Reviewed | Score |\n"
+        f"| :--- | :--- | :---: | :---: |\n"
+        + "\n".join(rv_rows)
+        + "\n\n## Editor Reports & Action Items\n"
+        f"| Editor Style | Status | Chapters Reviewed | Actions |\n"
+        f"| :--- | :--- | :---: | :--- |\n"
+        + "\n".join(ed_rows)
+        + "\n"
+    )
+    (rdir / "README.md").write_text(md, encoding="utf-8")
+
+
+def _scaffold_book_reviews(series_id: str, book_id: str) -> None:
+    """Ensures every book has the exact same standardized blank Editor & Reader report artefacts."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists() or not (b_dir / "outline.md").exists():
+        return
+    bm, _ = parse_frontmatter((b_dir / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+    btitle = str(bm.get("title") or book_id)
+
+    rdir = _book_reviews_dir(series_id, book_id)
+    rdir.mkdir(parents=True, exist_ok=True)
+    created_any = False
+
+    for st in EDITOR_STYLES:
+        f = rdir / f"editor-{_slugify(st['id'], 40)}.md"
+        if not f.exists():
+            meta = {
+                "id": f"editor-{_slugify(st['id'], 40)}",
+                "type": "editorial_report",
+                "style": st["id"],
+                "style_label": st["label"],
+                "title": f"{st['label']} — {btitle}",
+                "book_id": book_id,
+                "status": "pending",
+                "open_actions": 0,
+                "completed_actions": 0,
+                "chapters_reviewed": [],
+                "has_markup": False,
+                "updated_at": None,
+            }
+            body = (
+                f"# Editor Report: {st['label']}\n"
+                f"**Book:** {btitle} (`{book_id}`)\n"
+                f"**Status:** Pending · **Open Actions:** 0\n\n"
+                f"## Chapter Critiques, Editor Actions & Markup Effects\n"
+                f"_Run this Editor Style on any chapter to populate actions and narrative markup effects._\n"
+            )
+            f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+            created_any = True
+
+    for p in READER_STYLES:
+        f = rdir / f"reader-{_slugify(p, 50)}.md"
+        if not f.exists():
+            meta = {
+                "id": f"reader-{_slugify(p, 50)}",
+                "type": "reader_review",
+                "style": p,
+                "style_label": p,
+                "persona": p,
+                "title": f"{p} — {btitle}",
+                "book_id": book_id,
+                "status": "pending",
+                "score": None,
+                "chapter_scores": {},
+                "chapters_reviewed": [],
+                "updated_at": None,
+            }
+            body = (
+                f"# Reader Review: {p}\n"
+                f"**Book:** {btitle} (`{book_id}`)\n"
+                f"**Overall Book Score:** _Pending_ / 10\n\n"
+                f"## Chapter Scores & Narrative Critiques\n"
+                f"_Run this Reader Style on any chapter to populate scores and feedback._\n"
+            )
+            f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+            created_any = True
+
+    if created_any or not (rdir / "README.md").exists():
+        _rebuild_book_reviews_readme(series_id, book_id)
+
+
+def _upsert_reader_book_report(
+    series_id: str,
+    book_id: str,
+    chapter_path: str,
+    chapter_title: str,
+    chapter_stem: str,
+    persona: str,
+    review_text: str,
+    score: Optional[float],
+) -> str:
+    if not book_id:
+        all_b = _sorted_book_dirs(safe_subpath(BOOKS_DIR, series_id))
+        book_id = all_b[0][1].name if all_b else "book-1"
+    _scaffold_book_reviews(series_id, book_id)
+    rdir = _book_reviews_dir(series_id, book_id)
+    md_file = rdir / f"reader-{_slugify(persona, 50)}.md"
+    raw = md_file.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    ch_scores = dict(meta.get("chapter_scores") or {})
+    if score is not None:
+        ch_scores[chapter_stem] = score
+    numeric_scores = [float(v) for v in ch_scores.values() if v is not None]
+    avg_score = round(sum(numeric_scores) / len(numeric_scores), 1) if numeric_scores else None
+
+    chs = list(meta.get("chapters_reviewed") or [])
+    if chapter_stem not in chs:
+        chs.append(chapter_stem)
+
+    meta["status"] = "open"
+    meta["score"] = avg_score
+    meta["chapter_scores"] = ch_scores
+    meta["chapters_reviewed"] = chs
+    meta["chapter_path"] = chapter_path
+    meta["updated_at"] = now_iso
+
+    score_badge = f"**{score}/10**" if score is not None else "_Unscored_"
+    ch_block = (
+        f"### {chapter_title} (`{chapter_stem}`)\n"
+        f"*Score:* {score_badge} · *Updated:* {now_iso[:16].replace('T', ' ')} UTC\n\n"
+        f"{review_text.strip()}"
+    )
+    body = _upsert_chapter_block(body, chapter_stem, ch_block)
+    avg_str = f"**{avg_score} / 10**" if avg_score is not None else "_Pending_"
+    body = re.sub(
+        r"\*\*Overall Book Score:\*\*.*?\n",
+        f"**Overall Book Score:** {avg_str} ({len(chs)} chapter(s) reviewed)\n",
+        body,
+        count=1,
+    )
+    md_file.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _rebuild_book_reviews_readme(series_id, book_id)
+    return md_file.relative_to(BOOKS_DIR).as_posix()
+
+
 def _save_editorial_bundle(
     series_id: str,
     book_id: str,
@@ -1494,46 +1764,73 @@ def _save_editorial_bundle(
     after_text: str,
     applied: bool,
 ) -> Dict[str, Any]:
-    """Saves both the persistent Narrative Editorial Report (.md) and the Redline Markup Diff (.diff.json)."""
-    rev_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/reviews")
-    rev_dir.mkdir(parents=True, exist_ok=True)
-    slug = f"ed-{_slugify(book_id or 'book', 25)}-{_slugify(chapter_stem, 28)}-{_slugify(style_id, 24)}"
-    md_file = rev_dir / f"{slug}.md"
-    diff_file = rev_dir / f"{slug}.diff.json"
+    """Updates the Book's standardized Editor Report (.md) in place AND saves the chapter's Markup Diff (.diff.json)."""
+    if not book_id:
+        all_b = _sorted_book_dirs(safe_subpath(BOOKS_DIR, series_id))
+        book_id = all_b[0][1].name if all_b else "book-1"
+    _scaffold_book_reviews(series_id, book_id)
+    rdir = _book_reviews_dir(series_id, book_id)
+    md_file = rdir / f"editor-{_slugify(style_id, 40)}.md"
+    diffs_dir = rdir / ".diffs"
+    diffs_dir.mkdir(parents=True, exist_ok=True)
+    diff_file = diffs_dir / f"{_slugify(chapter_stem, 32)}-{_slugify(style_id, 28)}.diff.json"
 
     diff_info = _compute_word_markup_diff(before_text, after_text)
     lint_before = lint_prose(before_text)
     lint_after = lint_prose(after_text)
     now_iso = datetime.now(timezone.utc).isoformat()
+    diff_rel = diff_file.relative_to(BOOKS_DIR).as_posix()
 
-    ed_meta = {
-        "id": slug,
-        "type": "editorial_report",
-        "style": style_id,
-        "style_label": style_label,
-        "title": f"{style_label}: {chapter_title}",
-        "target_type": "chapter",
-        "target_id": chapter_path,
+    raw = md_file.read_text(encoding="utf-8", errors="ignore")
+    ed_meta, body = parse_frontmatter(raw)
+
+    status_label = "Applied" if applied else "Preview (Not Yet Applied)"
+    ch_block = (
+        f"### {chapter_title} (`{chapter_stem}`)\n"
+        f"*Score:* {lint_before['quality_score']} -> {lint_after['quality_score']}/100 · "
+        f"*Markup:* +{diff_info['added_words']} / -{diff_info['removed_words']} words ({diff_info['changed_paragraphs']} passages) · "
+        f"*Status:* {status_label} · *Updated:* {now_iso[:16].replace('T', ' ')} UTC\n\n"
+        f"{narrative_md.strip()}\n\n"
+        f"#### Narrative Effect of Markup\n"
+        f"{narrative_markup_md.strip()}"
+    )
+    body = _upsert_chapter_block(body, chapter_stem, ch_block)
+
+    open_actions = len(re.findall(r"^\s*[-*]\s+\[\s\]\s+", body, flags=re.MULTILINE))
+    completed_actions = len(re.findall(r"^\s*[-*]\s+\[[xX]\]\s+", body, flags=re.MULTILINE))
+    chs = list(ed_meta.get("chapters_reviewed") or [])
+    if chapter_stem not in chs:
+        chs.append(chapter_stem)
+
+    body = re.sub(
+        r"\*\*Status:\*\*.*?\n",
+        f"**Status:** {'Open Actions' if open_actions > 0 else 'Reviewed'} · **Open Actions:** {open_actions} ({completed_actions} done) · **Chapters Reviewed:** {len(chs)}\n",
+        body,
+        count=1,
+    )
+
+    ed_meta.update({
+        "status": "open" if open_actions > 0 or not applied else "resolved",
+        "open_actions": open_actions,
+        "completed_actions": completed_actions,
+        "chapters_reviewed": chs,
         "chapter_path": chapter_path,
-        "book_id": book_id,
-        "status": "resolved" if applied else "open",
         "has_markup": True,
+        "latest_diff_path": diff_rel,
         "applied": applied,
         "quality_score": lint_after["quality_score"],
         "quality_score_before": lint_before["quality_score"],
         "added_words": diff_info["added_words"],
         "removed_words": diff_info["removed_words"],
-        "created_at": now_iso,
-    }
-    header = (
-        f"# {style_label} — {chapter_title}\n"
-        f"*Chapter:* `{chapter_path}` | *Score:* {lint_before['quality_score']} -> {lint_after['quality_score']}/100 | "
-        f"*Markup Delta:* +{diff_info['added_words']} / -{diff_info['removed_words']} words ({diff_info['changed_paragraphs']} paragraphs)\n\n"
-    )
-    md_file.write_text(dump_frontmatter(ed_meta, header + narrative_md.strip() + "\n"), encoding="utf-8")
+        "updated_at": now_iso,
+    })
+    md_file.write_text(dump_frontmatter(ed_meta, body), encoding="utf-8")
 
     diff_payload = {
+        "report_path": md_file.relative_to(BOOKS_DIR).as_posix(),
         "chapter_path": chapter_path,
+        "chapter_title": chapter_title,
+        "chapter_stem": chapter_stem,
         "style": style_id,
         "style_label": style_label,
         "applied": applied,
@@ -1553,9 +1850,11 @@ def _save_editorial_bundle(
         },
     }
     diff_file.write_text(json.dumps(diff_payload, indent=2), encoding="utf-8")
+    _rebuild_book_reviews_readme(series_id, book_id)
+    _auto_commit_series_git(series_id, f"Update {book_id} {style_label} for {chapter_stem}")
     return {
         "report_path": md_file.relative_to(BOOKS_DIR).as_posix(),
-        "diff_path": diff_file.relative_to(BOOKS_DIR).as_posix(),
+        "diff_path": diff_rel,
         "diff_stats": diff_payload["stats"],
     }
 
@@ -1567,8 +1866,12 @@ def get_review_detail(path: str):
         raise HTTPException(404, "Review not found")
     raw = target.read_text(encoding="utf-8", errors="ignore")
     meta, body = parse_frontmatter(raw)
-    diff_file = target.with_suffix(".diff.json")
     diff_data = None
+    diff_file = target.with_suffix(".diff.json")
+    if not diff_file.exists() and meta.get("latest_diff_path"):
+        cand = safe_subpath(BOOKS_DIR, str(meta["latest_diff_path"]))
+        if cand.exists():
+            diff_file = cand
     if diff_file.exists():
         try:
             diff_data = json.loads(diff_file.read_text(encoding="utf-8"))
@@ -1584,12 +1887,19 @@ def get_review_detail(path: str):
 
 class ApplyReviewDiffReq(BaseModel):
     review_path: str
+    diff_path: Optional[str] = None
 
 
 @app.post("/api/reviews/apply-diff")
 def apply_review_diff(req: ApplyReviewDiffReq):
     rev_file = safe_subpath(BOOKS_DIR, req.review_path)
     diff_file = rev_file.with_suffix(".diff.json")
+    if req.diff_path:
+        diff_file = safe_subpath(BOOKS_DIR, req.diff_path)
+    elif not diff_file.exists() and rev_file.exists():
+        rmeta, _ = parse_frontmatter(rev_file.read_text(encoding="utf-8", errors="ignore"))
+        if rmeta.get("latest_diff_path"):
+            diff_file = safe_subpath(BOOKS_DIR, str(rmeta["latest_diff_path"]))
     if not diff_file.exists():
         raise HTTPException(404, "No markup diff saved for this report")
     diff_data = json.loads(diff_file.read_text(encoding="utf-8"))
@@ -1608,8 +1918,11 @@ def apply_review_diff(req: ApplyReviewDiffReq):
     if rev_file.exists():
         rmeta, rbody = parse_frontmatter(rev_file.read_text(encoding="utf-8", errors="ignore"))
         rmeta["applied"] = True
-        rmeta["status"] = "resolved"
+        if int(rmeta.get("open_actions") or 0) == 0:
+            rmeta["status"] = "resolved"
         rev_file.write_text(dump_frontmatter(rmeta, rbody), encoding="utf-8")
+        if rmeta.get("book_id"):
+            _rebuild_book_reviews_readme(Path(req.review_path).parts[0], str(rmeta["book_id"]))
     series_id = Path(req.review_path).parts[0]
     _auto_commit_series_git(series_id, f"Apply editorial markup from {rev_file.name}")
     return {"applied": True, "chapter_path": ch_path, "lint": lint_prose(after_text)}
@@ -3855,6 +4168,7 @@ async def _apply_dynamic_book_chapter_ops(
             outline_body = str(op.get("outline") or f"# Book {bnum}: {btitle}\n").strip()
             out_f = b_dir / "outline.md"
             out_f.write_text(dump_frontmatter(meta, outline_body), encoding="utf-8")
+            _scaffold_book_reviews(series_id, bid)
             created_files.append(out_f.relative_to(s_dir).as_posix())
             b_counts["added"] += 1
             changelog_entries.append(f"Added Book {bnum} `{bid}` (\"{btitle}\") via upload '{title}'")

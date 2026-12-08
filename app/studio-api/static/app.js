@@ -2195,7 +2195,7 @@ let _activeReviewPath = "";
 
 async function loadSavedReviews() {
   try {
-    const res = await api(`/api/reviews/list?series_id=${encodeURIComponent(currentSeriesId)}`);
+    const res = await api(`/api/reviews/list?series_id=${encodeURIComponent(currentSeriesId)}&book_id=${encodeURIComponent(currentBookId || "")}`);
     _cachedReviews = res.reviews || [];
     renderSavedReviewLists();
   } catch (e) {
@@ -2206,11 +2206,26 @@ async function loadSavedReviews() {
 function renderSavedReviewLists() {
   const edBox = document.getElementById("savedEditorialList");
   const rvBox = document.getElementById("savedReviewsList");
+  const edCard = document.getElementById("editBookScorecard");
+  const rvCard = document.getElementById("reviewBookScorecard");
   const edFilter = document.getElementById("editFilterStyle")?.value || "";
   const rvFilter = document.getElementById("reviewFilterStyle")?.value || "";
 
-  const allEd = _cachedReviews.filter(r => r.type === "editorial_report" || r.filename.startsWith("ed-") || r.filename.includes("editorial") || r.filename.includes("report") || r.filename.includes("assessment"));
+  const allEd = _cachedReviews.filter(r => r.type === "editorial_report" || r.filename.startsWith("editor-") || r.filename.startsWith("ed-") || r.filename.includes("editorial"));
   const allRv = _cachedReviews.filter(r => !allEd.includes(r));
+
+  const totalOpenActions = allEd.reduce((acc, r) => acc + (r.open_actions || 0), 0);
+  const totalDoneActions = allEd.reduce((acc, r) => acc + (r.completed_actions || 0), 0);
+  const scores = allRv.map(r => r.score).filter(s => s !== null && s !== undefined && !isNaN(Number(s))).map(Number);
+  const avgScore = scores.length ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1) : "Pending";
+
+  const ghPath = `${currentBookId || "book"}/reviews/`;
+  if (edCard) {
+    edCard.innerHTML = `<strong>📘 Book Editorial Scorecard</strong> · Open Editor Actions: <strong style="color:var(--accent);">${totalOpenActions}</strong> (${totalDoneActions} completed) · Avg Reader Score: <strong>${avgScore}${scores.length ? "/10" : ""}</strong> · GitHub: <code>${esc(ghPath)}</code>`;
+  }
+  if (rvCard) {
+    rvCard.innerHTML = `<strong>⭐ Book Reader Scorecard</strong> · Average Score: <strong style="color:var(--accent);">${avgScore}${scores.length ? " / 10" : ""}</strong> (${scores.length}/${allRv.length} styles scored) · Open Editor Actions: <strong>${totalOpenActions}</strong> · GitHub: <code>${esc(ghPath)}</code>`;
+  }
 
   const edItems = edFilter ? allEd.filter(r => r.style === edFilter || (r.style_label || "").toLowerCase().includes(edFilter.toLowerCase())) : allEd;
   const rvItems = rvFilter ? allRv.filter(r => r.style === rvFilter || r.persona === rvFilter) : allRv;
@@ -2219,15 +2234,17 @@ function renderSavedReviewLists() {
     edBox.innerHTML = edItems.length
       ? edItems.map(r => {
           const activeCls = _activeEditorialDetail?.path === r.path ? "active" : "";
-          const badge = r.has_markup ? (r.applied ? "✅ Applied" : `✨ +${r.added_words}/-${r.removed_words}w`) : "📝 Report";
+          const stBadge = r.status === "pending"
+            ? "⏳ Pending"
+            : `📋 ${r.open_actions || 0} open${r.completed_actions ? ` / ${r.completed_actions} done` : ""}`;
           return `<button class="review-chip ${activeCls}" onclick="viewSavedEditorial('${escAttr(r.path)}')" title="${escAttr(r.path)}">
             <strong style="font-size:0.78rem;color:var(--accent);">${esc(r.style_label || r.style || "Editor")}</strong>
-            <span style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;">${esc(r.title || r.filename)}</span>
-            <span style="font-size:0.7rem;color:var(--muted);">${badge} · ${(r.created_at || "").slice(0, 16).replace("T", " ")}</span>
+            <span style="font-size:0.74rem;color:var(--muted);">${stBadge} · ${(r.chapters_reviewed || []).length} ch(s)</span>
+            <span style="font-size:0.68rem;color:var(--muted);opacity:0.8;">${esc(r.filename)}</span>
           </button>`;
         }).join("")
-      : `<span style="font-size:0.8rem;color:var(--muted);">No saved editor reports for this filter yet. Run an Editor Style above!</span>`;
-    if (edItems.length && !_activeEditorialDetail) {
+      : `<span style="font-size:0.8rem;color:var(--muted);">No saved editor reports for this filter yet.</span>`;
+    if (edItems.length && (!_activeEditorialDetail || !edItems.some(x => x.path === _activeEditorialDetail.path))) {
       viewSavedEditorial(edItems[0].path);
     }
   }
@@ -2236,14 +2253,15 @@ function renderSavedReviewLists() {
     rvBox.innerHTML = rvItems.length
       ? rvItems.map(r => {
           const activeCls = _activeReviewPath === r.path ? "active" : "";
+          const scBadge = (r.score !== null && r.score !== undefined) ? `⭐ ${r.score}/10` : "⏳ Pending";
           return `<button class="review-chip ${activeCls}" onclick="viewSavedReview('${escAttr(r.path)}', 'reviewOutput')" title="${escAttr(r.path)}">
             <strong style="font-size:0.78rem;color:var(--accent);">👁️ ${esc(r.style_label || r.persona || "Reader")}</strong>
-            <span style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;">${esc(r.title || r.filename)}</span>
-            <span style="font-size:0.7rem;color:var(--muted);">${(r.created_at || "").slice(0, 16).replace("T", " ")}</span>
+            <span style="font-size:0.74rem;color:var(--muted);">${scBadge} · ${(r.chapters_reviewed || []).length} ch(s)</span>
+            <span style="font-size:0.68rem;color:var(--muted);opacity:0.8;">${esc(r.filename)}</span>
           </button>`;
         }).join("")
-      : `<span style="font-size:0.8rem;color:var(--muted);">No saved reader reviews for this filter yet. Run a Reader Style above!</span>`;
-    if (rvItems.length && !_activeReviewPath) {
+      : `<span style="font-size:0.8rem;color:var(--muted);">No saved reader reviews for this filter yet.</span>`;
+    if (rvItems.length && (!_activeReviewPath || !rvItems.some(x => x.path === _activeReviewPath))) {
       viewSavedReview(rvItems[0].path, "reviewOutput");
     }
   }
@@ -2280,7 +2298,15 @@ function renderEditorialDetailView() {
   }
 
   if (_activeEditorialTab === "narrative") {
-    el.innerHTML = renderMarkdown(d.content || "(Empty report)");
+    let html = renderMarkdown(d.content || "(Empty report)");
+    html = html.replace(/<li>\s*\[\s\]\s*(.*?)<\/li>/gi, (_, txt) => {
+      const clean = txt.replace(/<[^>]+>/g, "").trim().slice(0, 65);
+      return `<li style="list-style:none;margin-left:-14px;"><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;"><input type="checkbox" onclick="resolveEditorialAction('${escAttr(d.path)}','${escAttr(clean)}')" /><span>${txt}</span></label></li>`;
+    });
+    html = html.replace(/<li>\s*\[[xX]\]\s*(.*?)<\/li>/gi, (_, txt) =>
+      `<li style="list-style:none;margin-left:-14px;opacity:0.65;text-decoration:line-through;">✅ ${txt}</li>`
+    );
+    el.innerHTML = html;
   } else if (_activeEditorialTab === "markup") {
     if (!diff) {
       el.innerHTML = `<div style="color:var(--muted);">No markup breakdown was saved for this older report. Re-run an Editor Style above to generate a Narrative Markup Effect view.</div>`;
@@ -2300,6 +2326,16 @@ function renderEditorialDetailView() {
       el.innerHTML = `<div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;">Red strikethrough = removed · Green underline = added</div>` + diff.markup_html;
     }
   }
+}
+
+async function resolveEditorialAction(reviewPath, itemMatch) {
+  await api("/api/reviews/resolve", {
+    method: "POST",
+    body: JSON.stringify({ review_path: reviewPath, item_match: itemMatch }),
+  });
+  toast("Editor action completed & synced to GitHub!");
+  await viewSavedEditorial(reviewPath);
+  await loadSavedReviews();
 }
 
 async function applySavedEditorialDiff() {
