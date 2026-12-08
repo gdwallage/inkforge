@@ -1139,7 +1139,7 @@ function _typeToView(t) {
 
 async function openOntologyNode(type, id) {
   const view = _typeToView(type);
-  if (!view) return toast(`${type}:${id} lives in kb/secrets/matrix.md or books/`);
+  if (!view) return toast(`${type}:${id} lives in kb/relationships/ or books/`);
   activeEntityId[view] = id;
   goView(view);
 }
@@ -2335,7 +2335,7 @@ async function loadIdeaDoc(docType) {
   const rel = docType === "bible"
     ? `${currentSeriesId}/series-bible.md`
     : docType === "rules"
-      ? `${currentSeriesId}/kb/ground-rules.md`
+      ? `${currentSeriesId}/kb/ground-rules/01-private-citizens-and-law.md`
       : `${currentSeriesId}/kb/style/voice-guide.md`;
   try {
     const d = await api("/api/files?path=" + encodeURIComponent(rel));
@@ -2363,7 +2363,7 @@ async function saveIdeaDoc() {
     if (!bid) return toast("Select or create a book first");
     rel = `${currentSeriesId}/${bid}/outline.md`;
   } else if (currentIdeaDocType === "rules") {
-    rel = `${currentSeriesId}/kb/ground-rules.md`;
+    rel = `${currentSeriesId}/kb/ground-rules/01-private-citizens-and-law.md`;
   } else {
     rel = currentIdeaDocType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
   }

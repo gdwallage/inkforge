@@ -292,11 +292,17 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
     struct_pct = min(100, int((min(outline_wc, 300) / 300) * 45 + (min(chapters_total, recommended_chapters) / recommended_chapters) * 55))
     manuscript_pct = min(100, int((manuscript_words / max(target_words, 1)) * 100))
 
-    # 3. Reviews & Editorial
-    reviews_dir = s_dir / "kb/reviews"
-    review_count = len(list(reviews_dir.glob("*.md"))) if reviews_dir.exists() else 0
+    # 3. Reviews & Editorial (per-book reviews/*.md + any legacy kb/reviews/*.md)
+    review_count = 0
+    for _, bd, _ in book_dirs:
+        rdir = bd / "reviews"
+        if rdir.exists():
+            review_count += sum(1 for f in rdir.glob("*.md") if f.name.upper() != "README.MD")
+    legacy_reviews_dir = s_dir / "kb/reviews"
+    if legacy_reviews_dir.exists():
+        review_count += sum(1 for f in legacy_reviews_dir.glob("*.md") if f.name.upper() != "README.MD")
     uploads_dir = s_dir / "kb/uploads"
-    uploads_count = len(list(uploads_dir.glob("*.md"))) if uploads_dir.exists() else 0
+    uploads_count = sum(1 for f in uploads_dir.glob("*.md") if f.name.upper() != "README.MD") if uploads_dir.exists() else 0
 
     # 4. External Research & pgvector RAG
     media_ready, media_queued, media_error, embedded_chunks, total_chunks = 0, 0, 0, 0, 0
@@ -605,15 +611,26 @@ async def create_series(req: CreateSeriesReq):
         "setting": req.setting,
         "status": "active",
     }
+    (s_dir / ".gitignore").write_text("**/.diffs/\n**/.trash/\n*.diff.json\n", encoding="utf-8")
+    (s_dir / "README.md").write_text(
+        f"# {req.title}\n\n> *{req.genre}* · {req.setting}\n\n## Series Drivers\n- [Series Bible](series-bible.md)\n- [Ground Rules](kb/ground-rules/README.md)\n- [Story World & KB](kb/README.md)\n",
+        encoding="utf-8",
+    )
     (s_dir / "series-bible.md").write_text(
         dump_frontmatter(meta, f"# Series Bible: {req.title}\n\n"),
         encoding="utf-8",
     )
-    (s_dir / "kb/ground-rules.md").write_text(
-        f"# Mandatory Ground Rules — {req.title}\n\n"
+    gr_dir = s_dir / "kb/ground-rules"
+    gr_dir.mkdir(parents=True, exist_ok=True)
+    (gr_dir / "01-jurisdiction-and-boundaries.md").write_text(
+        f"# 1. Jurisdiction & Character Boundaries — {req.title}\n\n"
         "- **Jurisdiction & Law:** Specify legal system (e.g. English & Welsh law).\n"
         "- **Character Boundaries:** Private citizens are NOT police and have no official investigative powers.\n"
         "- **Language & Realism:** Strict British English; authentic institutions, geography, and consequences.\n",
+        encoding="utf-8",
+    )
+    (gr_dir / "README.md").write_text(
+        f"# kb/ground-rules\n\n- [1. Jurisdiction & Character Boundaries](01-jurisdiction-and-boundaries.md)\n",
         encoding="utf-8",
     )
     git_info = {}
@@ -2444,7 +2461,6 @@ def _load_series_context(series_id: str, compact: bool = False) -> str:
         ("kb/style/sensory-visual-continuity-directives.md", 2200),
         ("kb/secrets/forensic-and-financial-anchors.md", 2600),
         ("kb/timeline/master-continuity-ledger.md", 2600),
-        ("kb/secrets/matrix.md", 2400),
     ]
     for _, b_dir, _ in _sorted_book_dirs(s_dir):
         b_readme = b_dir / "README.md"
@@ -2627,27 +2643,13 @@ def get_ontology_graph(series_id: str = "suburban-secrets"):
         })
         counts["book"] += 1
 
-    # Secrets from kb/secrets/matrix.md (SEC-01 .. SEC-10)
-    sec_file = s_dir / "kb/secrets/matrix.md"
-    if sec_file.exists():
-        for line in sec_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-            m = re.match(r"^\|\s*(SEC-\d+)\s*\|\s*([^|]+)\|", line.strip())
-            if m:
-                sid = m.group(1).lower()
-                nodes.append({
-                    "type": "secret",
-                    "id": sid,
-                    "label": f"{m.group(1)}: {m.group(2).strip()[:65]}",
-                    "parent_id": "",
-                    "file": "kb/secrets/matrix.md",
-                })
-                counts["secret"] += 1
-
-    # Edges from kb/relationships/*.md (every relationship is a single page in Git)
+    # Edges & de-normalised Secrets from kb/relationships/*.md (every relationship is a single page in Git)
     edges: List[Dict[str, Any]] = []
     r_dir = s_dir / "kb/relationships"
     if r_dir.exists():
         for f in sorted(r_dir.rglob("*.md")):
+            if f.name.upper() == "README.MD":
+                continue
             meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
             rid = str(meta.get("id") or f.stem).strip()
             from_type = str(meta.get("from_type") or "character").strip().lower()
@@ -2656,6 +2658,16 @@ def get_ontology_graph(series_id: str = "suburban-secrets"):
             to_id = str(meta.get("to_id") or meta.get("character_b") or "").strip()
             relation = str(meta.get("relation") or "linked_to").strip()
             status = str(meta.get("status") or "active").strip()
+            if meta.get("secret_id"):
+                sec_id = str(meta["secret_id"]).strip()
+                nodes.append({
+                    "type": "secret",
+                    "id": sec_id.lower(),
+                    "label": f"{sec_id}: {str(meta.get('secret_dynamic') or relation)[:65]}",
+                    "parent_id": "",
+                    "file": f.relative_to(s_dir).as_posix(),
+                })
+                counts["secret"] += 1
             edges.append({
                 "id": rid,
                 "from_type": from_type,
