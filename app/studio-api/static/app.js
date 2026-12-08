@@ -3209,6 +3209,7 @@ async function pollAugmentJob(jobId) {
 }
 
 function esc(s) { return String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
+const escapeHtml = esc;
 function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 
 // ---------------------------------------------------------------------------
@@ -3485,7 +3486,13 @@ async function loadUnifiedJobs(badgeOnly = false) {
       renderUnifiedJobs();
     }
   } catch (e) {
-    if (!badgeOnly) console.warn("loadUnifiedJobs:", e);
+    if (!badgeOnly) {
+      console.warn("loadUnifiedJobs:", e);
+      const box = document.getElementById("unifiedJobsContainer");
+      if (box && currentActiveView === "jobs") {
+        box.innerHTML = `<div class="card" style="padding:16px;color:#f87171;">Error loading jobs: ${esc(e.message || e)}</div>`;
+      }
+    }
   }
 }
 
