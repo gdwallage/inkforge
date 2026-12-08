@@ -97,6 +97,13 @@ async def _git_auto_pull_loop():
                             print(f"[inkforge-git] Auto-pulled {d.name}: {out.splitlines()[0]}")
                     except Exception as e:
                         print(f"[inkforge-git] Auto-pull warning ({d.name}): {e}")
+            if AUTHORS_DIR.exists() and (AUTHORS_DIR / ".git").exists():
+                try:
+                    out = await asyncio.to_thread(_pull_authors_repo_sync)
+                    if out and "Already up to date" not in out:
+                        print(f"[inkforge-git] Auto-pulled authors: {out.splitlines()[0]}")
+                except Exception as e:
+                    print(f"[inkforge-git] Auto-pull warning (authors): {e}")
         except Exception as e:
             print(f"[inkforge-git] Auto-pull loop warning: {e}")
 
@@ -2736,6 +2743,46 @@ def _auto_commit_series_git(series_id: str, message: str) -> None:
                         print(f"[inkforge-git] Auto-push warning ({series_id}): {e}")
         except Exception as e:
             print(f"[inkforge-git] Auto-commit warning ({series_id}): {e}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _authors_repo_name() -> str:
+    owner = GITHUB_REPO.split("/")[0] if "/" in GITHUB_REPO else "gdwallage"
+    return os.getenv("AUTHORS_GITHUB_REPO", f"{owner}/inkforge-authors")
+
+
+def _pull_authors_repo_sync() -> str:
+    if not (AUTHORS_DIR / ".git").exists():
+        return ""
+    with _git_lock("_authors_"):
+        repo_full = _authors_repo_name()
+        url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{repo_full}.git" if GITHUB_TOKEN else "origin"
+        return _run_git_in(AUTHORS_DIR, ["pull", "--rebase", "--autostash", url, "main"])
+
+
+def _auto_commit_authors_git(message: str) -> None:
+    def _worker():
+        try:
+            if not (AUTHORS_DIR / ".git").exists():
+                return
+            with _git_lock("_authors_"):
+                _run_git_in(AUTHORS_DIR, ["add", "-A"])
+                st = _run_git_in(AUTHORS_DIR, ["status", "--porcelain"])
+                if st.strip():
+                    _run_git_in(AUTHORS_DIR, ["commit", "-m", message[:120]])
+                if GITHUB_TOKEN:
+                    auth_url = f"https://x-access-token:{GITHUB_TOKEN}@github.com/{_authors_repo_name()}.git"
+                    try:
+                        _run_git_in(AUTHORS_DIR, ["pull", "--rebase", "--autostash", auth_url, "main"])
+                    except Exception:
+                        pass
+                    try:
+                        _run_git_in(AUTHORS_DIR, ["push", auth_url, "HEAD:main"])
+                    except Exception as e:
+                        print(f"[inkforge-git] Auto-push warning (authors): {e}")
+        except Exception as e:
+            print(f"[inkforge-git] Auto-commit warning (authors): {e}")
 
     threading.Thread(target=_worker, daemon=True).start()
 
@@ -7394,6 +7441,7 @@ def create_author(req: AuthorSaveReq):
         _write_author_secrets(a_dir, substack_sid=req.substack_sid)
     body = req.body.strip() or f"# Author Persona Dossier: {req.pen_name}\n\n## 1. Identity & Brand Foundations\n\n## 2. Back of the Book Bios\n\n## 3. Voice & Boundaries\n"
     (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _auto_commit_authors_git(f"Create author persona {aid}")
     return _read_author_persona(a_dir)
 
 
@@ -7421,6 +7469,7 @@ def update_author(author_id: str, req: AuthorSaveReq):
     if req.substack_sid:
         _write_author_secrets(a_dir, substack_sid=req.substack_sid)
     (a_dir / "persona.md").write_text(dump_frontmatter(meta, req.body), encoding="utf-8")
+    _auto_commit_authors_git(f"Update author persona {author_id}")
     return _read_author_persona(a_dir)
 
 
@@ -7445,6 +7494,7 @@ async def upload_author_media(
         meta, body = parse_frontmatter(raw)
         meta["avatar_image"] = fname
         (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    _auto_commit_authors_git(f"Upload author media {author_id}/{fname}")
     return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}"}
 
 
@@ -7485,6 +7535,7 @@ async def generate_author_avatar(author_id: str):
             meta, body = parse_frontmatter((a_dir / "persona.md").read_text(encoding="utf-8", errors="ignore"))
             meta["avatar_image"] = fname
             (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+            _auto_commit_authors_git(f"Generate avatar for {author_id}")
             return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}"}
     except Exception as e:
         raise HTTPException(502, f"Avatar generation failed: {e}")
@@ -7509,6 +7560,7 @@ async def narrate_author_bio(author_id: str):
             out_file = a_dir / "media" / f"{author_id}_voice_intro.mp3"
             out_file.parent.mkdir(parents=True, exist_ok=True)
             out_file.write_bytes(r.content)
+            _auto_commit_authors_git(f"Narrate bio audio for {author_id}")
             return {"ok": True, "url": f"/api/authors/{author_id}/media/{out_file.name}", "voice": voice, "bytes": len(r.content)}
     except Exception as e:
         raise HTTPException(502, f"Author bio TTS failed: {e}")

@@ -28,6 +28,9 @@ transcripts/
 # Each book series is its own independent private GitHub repository
 books/*/
 
-# Keep published directory structure tracked, ignore generated binaries if large
-published/exports/
-authors/*/.secrets.json
+# All authors live in their own dedicated private GitHub repository (inkforge-authors)
+authors/
+
+# Runtime published snapshots & job state (generated, never in code repo)
+published/
+.inkforge_jobs.json
