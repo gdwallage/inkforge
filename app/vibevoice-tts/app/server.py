@@ -27,7 +27,7 @@ DDPM_STEPS = int(os.getenv("VIBEVOICE_DDPM_STEPS", "5"))
 app = FastAPI(title="InkForge VibeVoice TTS", docs_url=None, redoc_url=None, openapi_url=None)
 
 _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-_DTYPE = torch.bfloat16 if _DEVICE == "cuda" else torch.float32
+_DTYPE = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if _DEVICE == "cuda" else torch.float32
 _model_lock = threading.Lock()
 _processor: Optional[VibeVoiceStreamingProcessor] = None
 _model: Optional[VibeVoiceStreamingForConditionalGenerationInference] = None
