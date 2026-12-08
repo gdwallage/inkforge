@@ -374,6 +374,42 @@ textarea.prose {
   min-height: 160px;
 }
 
+/* Browser-level scroll & full-width Persona panel */
+body.browser-scroll {
+  height: auto;
+  min-height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-items: stretch;
+}
+body.browser-scroll .rail {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+}
+body.browser-scroll .stage,
+body.browser-scroll #view-authors,
+body.browser-scroll #view-authors .detail-pane,
+body.browser-scroll #authorDetailPane {
+  overflow: visible;
+  height: auto;
+}
+body.browser-scroll #authorDetailPane {
+  max-width: none;
+}
+body.browser-scroll #view-authors .list-pane {
+  position: sticky;
+  top: 0;
+  max-height: 100dvh;
+}
+#authBody {
+  height: 360px;
+  min-height: 240px;
+  overflow-y: auto;
+  resize: vertical;
+}
+
 /* Research & Publish layouts */
 .two-col {
   flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 18px;

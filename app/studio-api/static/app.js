@@ -157,6 +157,7 @@ const WORKFLOW_STAGES = [
 function goView(v, pushUrl = true) {
   if (v === "autopilot") v = "pipeline";
   currentActiveView = v;
+  document.body.classList.toggle("browser-scroll", v === "authors");
   if (pushUrl) {
     const targetUrl = v === "dashboard" ? "/" : `/${v}`;
     if (window.location.pathname !== targetUrl) {
@@ -3275,6 +3276,16 @@ async function onAuthorChange(aid) {
   }
 }
 
+function switchAuthorTab(tab) {
+  const isGallery = tab === "gallery";
+  document.getElementById("authorTabProfile")?.classList.toggle("active", !isGallery);
+  document.getElementById("authorTabGallery")?.classList.toggle("active", isGallery);
+  const p = document.getElementById("authorPaneProfile");
+  const g = document.getElementById("authorPaneGallery");
+  if (p) p.style.display = isGallery ? "none" : "flex";
+  if (g) g.style.display = isGallery ? "flex" : "none";
+}
+
 async function selectAuthor(aid) {
   currentAuthorId = aid;
   const sel = document.getElementById("authorSelect");
@@ -3311,18 +3322,20 @@ async function selectAuthor(aid) {
     avPh.style.display = "flex";
   }
 
+  const mediaItems = data.media || [];
+  const cntEl = document.getElementById("authorMediaCount");
+  if (cntEl) cntEl.textContent = String(mediaItems.length);
   const gal = document.getElementById("authorMediaGallery");
   if (gal) {
-    const extraMedia = (data.media || []).filter(item => item.filename !== m.avatar_image);
-    gal.innerHTML = extraMedia.map(item => {
+    gal.innerHTML = mediaItems.length ? mediaItems.map(item => {
       if (item.kind === "video") {
-        return `<div class="card" style="padding:6px;width:210px;"><video controls src="${escAttr(item.url)}" style="width:100%;border-radius:6px;"></video><small>${esc(item.filename)}</small></div>`;
+        return `<div class="card" style="padding:8px;width:240px;"><video controls src="${escAttr(item.url)}" style="width:100%;border-radius:6px;"></video><small>${esc(item.filename)}</small></div>`;
       }
       if (item.kind === "audio") {
-        return `<div class="card" style="padding:6px;width:210px;"><audio controls src="${escAttr(item.url)}" style="width:100%;"></audio><small>${esc(item.filename)}</small></div>`;
+        return `<div class="card" style="padding:8px;width:240px;"><audio controls src="${escAttr(item.url)}" style="width:100%;"></audio><small>${esc(item.filename)}</small></div>`;
       }
-      return `<div class="card" style="padding:6px;width:120px;"><img src="${escAttr(item.url)}" style="width:100%;height:96px;object-fit:cover;border-radius:6px;"><small>${esc(item.filename)}</small></div>`;
-    }).join("");
+      return `<div class="card" style="padding:8px;width:180px;"><img src="${escAttr(item.url)}" style="width:100%;height:160px;object-fit:cover;border-radius:6px;"><small>${esc(item.filename)}</small></div>`;
+    }).join("") : `<div style="color:var(--muted);padding:12px;">No media uploaded yet.</div>`;
   }
 }
 

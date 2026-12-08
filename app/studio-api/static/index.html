@@ -732,7 +732,12 @@
         <div id="authorList" class="list-items"></div>
       </div>
       <div class="detail-pane">
-        <div class="detail-inner" id="authorDetailPane" style="overflow-y:auto;padding-right:4px;">
+        <div class="detail-inner" id="authorDetailPane">
+          <div class="page-tabs">
+            <button id="authorTabProfile" class="page-tab active" onclick="switchAuthorTab('profile')">👤 Persona &amp; Dossier</button>
+            <button id="authorTabGallery" class="page-tab" onclick="switchAuthorTab('gallery')">🖼️ Media Gallery (<span id="authorMediaCount">0</span>)</button>
+          </div>
+          <div id="authorPaneProfile" style="display:flex;flex-direction:column;gap:12px;">
           <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start;">
             <div style="width:148px;flex-shrink:0;display:flex;flex-direction:column;gap:8px;align-items:center;">
               <img id="authorAvatarImg" src="" alt="Master Avatar" style="width:148px;height:148px;object-fit:cover;border-radius:12px;border:1px solid var(--border);background:#181b24;display:none;" />
@@ -805,7 +810,6 @@
             </div>
             <textarea id="authVisualDna" rows="3" style="width:100%;box-sizing:border-box;margin-top:6px;font-size:0.82rem;"></textarea>
           </div>
-          <div id="authorMediaGallery" style="display:flex;gap:10px;flex-wrap:wrap;"></div>
           <div class="card" style="padding:12px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
               <strong style="font-size:0.84rem;">📰 Substack Personalisation Kit (1-Click Copy &amp; Push)</strong>
@@ -819,7 +823,18 @@
             <pre id="authorSubstackKitPreview" style="margin:8px 0 0;white-space:pre-wrap;font-size:0.78rem;color:var(--muted);">Click a copy button above or Push "Start Here" Draft to send Post #1 straight to your Substack Drafts.</pre>
           </div>
           <label style="font-size:0.82rem;color:var(--muted);">Full Author Dossier, Bios, Substack Kit & Voice Boundaries (Markdown)</label>
-          <textarea id="authBody" class="prose" style="min-height:280px;width:100%;box-sizing:border-box;"></textarea>
+          <textarea id="authBody" class="prose" style="width:100%;box-sizing:border-box;"></textarea>
+          </div>
+          <div id="authorPaneGallery" style="display:none;flex-direction:column;gap:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              <strong style="font-size:0.9rem;">Images, Videos &amp; Voice Media</strong>
+              <label class="btn primary sm" style="cursor:pointer;">
+                📷 Upload Image / Video / Audio
+                <input type="file" accept="image/*,video/*,audio/*" style="display:none;" onchange="uploadAuthorMedia(this)" />
+              </label>
+            </div>
+            <div id="authorMediaGallery" style="display:flex;gap:12px;flex-wrap:wrap;"></div>
+          </div>
         </div>
       </div>
     </section>
