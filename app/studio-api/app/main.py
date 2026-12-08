@@ -7307,15 +7307,12 @@ async def preview_narrator_voice(req: VoicePreviewReq):
             "cached": True,
             "bytes": cache_file.stat().st_size,
         }
-    sample_text = custom_text or (
-        "Rain tapped against the study window as she turned the final page, "
-        "knowing the quiet street outside hid everything."
-    )
+    sample_text = custom_text or "Rain tapped the glass as she turned the final page."
     use_vv = voice_id.startswith("vv_")
     base_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL
     model_name = "vibevoice" if use_vv else "kokoro"
     try:
-        async with httpx.AsyncClient(timeout=(120.0 if use_vv else 60.0)) as client:
+        async with httpx.AsyncClient(timeout=(180.0 if use_vv else 60.0)) as client:
             r = await client.post(
                 f"{base_url}/audio/speech",
                 json={
