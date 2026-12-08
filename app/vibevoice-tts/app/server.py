@@ -1,8 +1,10 @@
 import copy
+import gc
 import io
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Dict, Optional
 
@@ -23,6 +25,7 @@ MODEL_PATH = os.getenv("VIBEVOICE_MODEL", "microsoft/VibeVoice-Realtime-0.5B")
 VOICES_DIR = Path(os.getenv("VIBEVOICE_VOICES_DIR", "/opt/vibevoice/demo/voices/streaming_model"))
 CFG_SCALE = float(os.getenv("VIBEVOICE_CFG_SCALE", "1.5"))
 DDPM_STEPS = int(os.getenv("VIBEVOICE_DDPM_STEPS", "5"))
+IDLE_UNLOAD_SECONDS = int(os.getenv("VIBEVOICE_IDLE_UNLOAD_SECONDS", "300"))
 
 app = FastAPI(title="InkForge VibeVoice TTS", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -35,6 +38,7 @@ _model: Optional[VibeVoiceStreamingForConditionalGenerationInference] = None
 _voice_cache: Dict[str, object] = {}
 _load_error: str = ""
 _loading: bool = False
+_last_used_at: float = 0.0
 
 
 def _discover_voices() -> Dict[str, Path]:
@@ -89,9 +93,39 @@ def _ensure_loaded():
             _loading = False
 
 
+def _unload_model():
+    global _processor, _model
+    with _model_lock:
+        if _model is None and _processor is None:
+            return False
+        _model = None
+        _processor = None
+        _voice_cache.clear()
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        print("Unloaded idle VibeVoice model from memory", flush=True)
+        return True
+
+
+def _idle_reaper_loop():
+    while True:
+        time.sleep(30)
+        if IDLE_UNLOAD_SECONDS > 0 and _model is not None and _last_used_at > 0:
+            if (time.monotonic() - _last_used_at) >= IDLE_UNLOAD_SECONDS:
+                _unload_model()
+
+
 @app.on_event("startup")
-def _warmup_bg():
-    threading.Thread(target=lambda: _ensure_loaded(), daemon=True).start()
+def _start_idle_reaper():
+    # Lazy-load on first /v1/audio/speech request; only run the idle reaper on startup.
+    threading.Thread(target=_idle_reaper_loop, daemon=True).start()
+
+
+@app.post("/unload")
+def unload_now():
+    unloaded = _unload_model()
+    return {"ok": True, "unloaded": unloaded, "loaded": _model is not None}
 
 
 @app.get("/health")
@@ -104,6 +138,7 @@ def health():
         "model": MODEL_PATH,
         "loaded": _model is not None,
         "loading": _loading,
+        "idle_unload_seconds": IDLE_UNLOAD_SECONDS,
         "error": _load_error,
         "voices": voices,
     }
@@ -128,7 +163,10 @@ def synthesize(req: SpeechReq):
     text = (req.input or "").strip()
     if not text:
         raise HTTPException(400, "Empty input text")
+    global _last_used_at
+    _last_used_at = time.monotonic()
     _ensure_loaded()
+    _last_used_at = time.monotonic()
 
     voices = _discover_voices()
     v_key = (req.voice or "emma").lower().replace("vv_", "").strip()

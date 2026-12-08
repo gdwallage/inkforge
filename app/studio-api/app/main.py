@@ -5949,7 +5949,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             else:
                                 async with httpx.AsyncClient(timeout=3.0) as _vc:
                                     _vr = await _vc.get(f"{_vv_url.rsplit('/v1', 1)[0]}/health")
-                                    vv_ready = _vr.status_code == 200 and bool(_vr.json().get("loaded"))
+                                    vv_ready = _vr.status_code == 200
                         except Exception:
                             pass
                         author_voice = _resolve_series_author_voice(s_id)
@@ -7323,6 +7323,7 @@ async def list_audio_voices():
         "kokoro_online": kokoro_online,
         "vibevoice_online": vv_online,
         "vibevoice_loaded": vv_loaded,
+        "vibevoice_on_demand": True,
         "vibevoice_backend": vv_backend,
         "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES,
         "tts_url": TTS_BASE_URL,

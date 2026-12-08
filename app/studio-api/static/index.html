@@ -79,7 +79,7 @@
 
     <!-- SINGLE UNIFIED BACKGROUND JOBS SCREEN -->
     <section id="view-jobs" class="view" style="flex-direction:column;overflow-y:auto;">
-      <div style="padding:18px 22px;max-width:1120px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
+      <div style="padding:18px 24px;width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
             <h2 style="margin:0;font-size:1.25rem;">⚡ Background Jobs &amp; Worker Queue</h2>
@@ -113,14 +113,14 @@
 
     <!-- READINESS & BUILD DASHBOARD (% + RAG) -->
     <section id="view-dashboard" class="view active" style="flex-direction:column;overflow-y:auto;">
-      <div id="dashboardContent" class="stage-list" style="max-width:860px;">
+      <div id="dashboardContent" class="stage-list">
         <div style="color:var(--muted);padding:20px;">Loading book readiness dashboard...</div>
       </div>
     </section>
 
     <!-- DEDICATED 1-CLICK AUTONOMOUS BOOK FACTORY PAGE -->
     <section id="view-autopilot" class="view" style="flex-direction:column;overflow-y:auto;">
-      <div class="stage-list" style="max-width:860px;">
+      <div class="stage-list">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
           <h2 style="margin:0;font-size:1.15rem;">🚀 1-Click Autonomous Book Factory</h2>
           <button class="btn sm" onclick="loadAutopilotJobsPanel();renderAutopilotChecklist()">↻ Refresh Status</button>
@@ -231,7 +231,7 @@
         <button class="btn sm" style="margin-left:auto;" onclick="openSkillsModal('stage_1_idea')">🧩 Skills</button>
         <button class="btn primary sm" onclick="saveIdeaDoc()">Save</button>
       </div>
-      <div class="research-pane" style="max-width:860px;">
+      <div class="research-pane">
         <div id="ideaBookPickerRow" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;">
           <select id="ideaBookSelect" style="flex:1;" onchange="loadSelectedBookOutline()"></select>
           <button class="btn sm" onclick="promptNewBook()">+ New Book</button>
@@ -640,7 +640,7 @@
         </select>
         <button class="btn sm" onclick="openSkillsModal('stage_5_edit')">🧩 Stage 5 Skills</button>
       </div>
-      <div class="research-pane" style="max-width:920px;">
+      <div class="research-pane">
         <div id="editLintBanner" class="card" style="padding:12px 14px;gap:4px;">
           <strong id="editLintScore" style="font-size:0.9rem;">Select a chapter to inspect...</strong>
           <div id="editLintNotes" style="font-size:0.8rem;color:var(--muted);"></div>
@@ -682,7 +682,7 @@
         <select id="reviewChapterSelect" style="flex:1;max-width:320px;"></select>
         <button class="btn sm" onclick="openSkillsModal('stage_6_review')">🧩 Stage 6 Skills</button>
       </div>
-      <div class="research-pane" style="max-width:920px;">
+      <div class="research-pane">
         <div class="form-grid">
           <div class="field">
             <label>Simulated Reader Persona / Style</label>
