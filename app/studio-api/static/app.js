@@ -154,9 +154,15 @@ const WORKFLOW_STAGES = [
   },
 ];
 
-function goView(v) {
+function goView(v, pushUrl = true) {
   if (v === "autopilot") v = "pipeline";
   currentActiveView = v;
+  if (pushUrl) {
+    const targetUrl = v === "dashboard" ? "/" : `/${v}`;
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState({ view: v }, "", targetUrl);
+    }
+  }
   document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v || (["characters","locations","relationships"].includes(v) && b.dataset.view === "world")));
   document.querySelectorAll(".bnav-btn").forEach(b => b.classList.toggle("active", b.dataset.bnav === v || (["characters","locations","relationships"].includes(v) && b.dataset.bnav === "world") || (v === "review" && b.dataset.bnav === "editorial")));
   document.querySelectorAll(".view").forEach(vw => vw.classList.remove("active"));
@@ -215,6 +221,14 @@ async function init() {
   await loadWorkflowPlan();
   await loadDashboard();
   renderPipelineView();
+  const initialPathView = window.location.pathname.replace(/^\/+|\/+$/g, "");
+  if (initialPathView && VIEW_TITLES[initialPathView]) {
+    goView(initialPathView, false);
+  }
+  window.addEventListener("popstate", () => {
+    const pv = window.location.pathname.replace(/^\/+|\/+$/g, "") || "dashboard";
+    goView(VIEW_TITLES[pv] ? pv : "dashboard", false);
+  });
   loadUnifiedJobs(true);
   setInterval(() => {
     loadUnifiedJobs(currentActiveView !== "jobs");

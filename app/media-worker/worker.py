@@ -163,6 +163,30 @@ def embed_chunk(text: str) -> Optional[List[float]]:
         return None
 
 
+def embed_chunks_batch(texts: List[str], batch_size: int = 24) -> List[Optional[List[float]]]:
+    """Batch-embed chunks via LiteLLM for ~10x throughput, falling back per-chunk on error."""
+    out: List[Optional[List[float]]] = []
+    for i in range(0, len(texts), batch_size):
+        batch = texts[i : i + batch_size]
+        try:
+            r = httpx.post(
+                f"{LITELLM_BASE_URL}/embeddings",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={"model": "embed", "input": batch},
+                timeout=60.0,
+            )
+            r.raise_for_status()
+            data = sorted(r.json().get("data", []), key=lambda d: d.get("index", 0))
+            if len(data) == len(batch):
+                out.extend(d.get("embedding") for d in data)
+                continue
+        except Exception:
+            pass
+        for t in batch:
+            out.append(embed_chunk(t))
+    return out
+
+
 def recover_interrupted_jobs():
     """On worker boot, return any interrupted 'processing' rows back to 'queued'."""
     try:
@@ -201,18 +225,20 @@ def claim_next_job() -> Optional[int]:
         return item_id
 
 
-def backfill_missing_embeddings(batch_size: int = 20) -> int:
-    """Fills any NULL embeddings in research_chunks when idle."""
+def backfill_missing_embeddings(batch_size: int = 48) -> int:
+    """Fills any NULL embeddings in research_chunks when idle using batched requests."""
     filled = 0
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, content FROM research_chunks WHERE embedding IS NULL ORDER BY id ASC LIMIT %s",
             (batch_size,),
         ).fetchall()
-        for chunk_id, content in rows:
-            emb = embed_chunk(content)
+        if not rows:
+            return 0
+        embs = embed_chunks_batch([c for _, c in rows], batch_size=24)
+        for (chunk_id, _), emb in zip(rows, embs):
             if emb is None:
-                break
+                continue
             conn.execute("UPDATE research_chunks SET embedding = %s WHERE id = %s", (emb, chunk_id))
             filled += 1
     if filled:
@@ -251,8 +277,8 @@ def process_job(item_id: int):
 
         with get_conn() as conn:
             conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
-            for idx, ch in enumerate(chunks):
-                emb = embed_chunk(ch)
+            embs = embed_chunks_batch(chunks, batch_size=24)
+            for idx, (ch, emb) in enumerate(zip(chunks, embs)):
                 conn.execute(
                     """
                     INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)

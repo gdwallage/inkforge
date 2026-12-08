@@ -8080,3 +8080,17 @@ async def start_visual_pack(req: VisualPackReq):
 def export_book_pdf(series_id: str, book_id: str):
     pdf_path = build_illustrated_book_pdf(series_id, book_id)
     return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+SPA_VIEWS = {
+    "dashboard", "jobs", "pipeline", "autopilot", "research", "idea",
+    "world", "characters", "locations", "relationships", "plotlines",
+    "authoring", "editorial", "review", "publish", "authors",
+}
+
+
+@app.get("/{spa_view}", response_class=HTMLResponse)
+def spa_view_route(spa_view: str):
+    if spa_view in SPA_VIEWS:
+        return index()
+    raise HTTPException(404, "Not found")
