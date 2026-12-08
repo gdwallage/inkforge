@@ -26,7 +26,8 @@ DDPM_STEPS = int(os.getenv("VIBEVOICE_DDPM_STEPS", "5"))
 
 app = FastAPI(title="InkForge VibeVoice TTS", docs_url=None, redoc_url=None, openapi_url=None)
 
-_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+_ENV_DEVICE = os.getenv("VIBEVOICE_DEVICE", "auto").strip().lower()
+_DEVICE = "cuda" if (_ENV_DEVICE in {"auto", "cuda"} and torch.cuda.is_available()) else "cpu"
 _DTYPE = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if _DEVICE == "cuda" else torch.float32
 _model_lock = threading.Lock()
 _processor: Optional[VibeVoiceStreamingProcessor] = None
@@ -49,7 +50,7 @@ def _discover_voices() -> Dict[str, Path]:
 
 
 def _ensure_loaded():
-    global _processor, _model, _load_error, _loading
+    global _processor, _model, _load_error, _loading, _DEVICE, _DTYPE
     if _model is not None and _processor is not None:
         return
     with _model_lock:
@@ -58,12 +59,26 @@ def _ensure_loaded():
         _loading = True
         try:
             _processor = VibeVoiceStreamingProcessor.from_pretrained(MODEL_PATH)
-            _model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
-                MODEL_PATH,
-                torch_dtype=_DTYPE,
-                device_map=_DEVICE,
-                attn_implementation="sdpa",
-            )
+            try:
+                _model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
+                    MODEL_PATH,
+                    torch_dtype=_DTYPE,
+                    device_map=_DEVICE,
+                    attn_implementation="sdpa",
+                )
+            except Exception as gpu_err:
+                if _DEVICE == "cuda" and "out of memory" in str(gpu_err).lower():
+                    torch.cuda.empty_cache()
+                    _DEVICE = "cpu"
+                    _DTYPE = torch.float32
+                    _model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
+                        MODEL_PATH,
+                        torch_dtype=_DTYPE,
+                        device_map=_DEVICE,
+                        attn_implementation="sdpa",
+                    )
+                else:
+                    raise
             _model.eval()
             _model.set_ddpm_inference_steps(num_steps=DDPM_STEPS)
             _load_error = ""
