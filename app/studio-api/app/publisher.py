@@ -83,6 +83,8 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
 
                 if chapters_dir.exists():
                     for ch_file in sorted(chapters_dir.glob("*.md")):
+                        if ch_file.name.upper() == "README.MD":
+                            continue
                         c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
                         if not c_meta.get("published", False):
                             continue
@@ -121,6 +123,8 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                 jacket_tease = str(b_meta.get("jacket_tease") or "").strip()
                 blurb = str(b_meta.get("blurb") or "").strip()
 
+                author = _resolve_series_author(series_id, b_meta)
+
                 # Build downloadable EPUB with Cover, Jacket/Synopsis Page, and Chapter Illustrations
                 epub_filename = f"{book_id}.epub"
                 epub_path = exports_dir / epub_filename
@@ -130,7 +134,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     book_epub.set_identifier(f"inkforge-{series_id}-{book_id}")
                     book_epub.set_title(b_meta.get("title", book_id))
                     book_epub.set_language("en")
-                    book_epub.add_author(b_meta.get("author", "Gary Wallage"))
+                    book_epub.add_author(author)
 
                     if cover_src:
                         book_epub.set_cover("cover.jpg", cover_src.read_bytes())
@@ -190,7 +194,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "series_title": series_title,
                     "book_number": b_meta.get("book_number", 1),
                     "title": b_meta.get("title", book_id),
-                    "author": b_meta.get("author", "Gary Wallage"),
+                    "author": author,
                     "jacket_tease": jacket_tease,
                     "blurb": blurb,
                     "cover_url": cover_url,
@@ -250,6 +254,46 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
     return catalog
 
 
+def _resolve_series_author(series_id: str, b_meta: Optional[Dict[str, Any]] = None) -> str:
+    """Resolve the pen_name from /workspace/authors/*/persona.md linked to this series."""
+    explicit = str((b_meta or {}).get("author") or "").strip()
+    if explicit and explicit.lower() != "gary wallage":
+        return explicit
+    authors_dir = Path(os.getenv("AUTHORS_DIR", str(Path(os.getenv("WORKSPACE_DIR", "/workspace")) / "authors")))
+    first_pen = ""
+    if authors_dir.exists():
+        for pf in sorted(authors_dir.glob("*/persona.md")):
+            am, _ = parse_frontmatter(pf.read_text(encoding="utf-8", errors="ignore"))
+            pen = str(am.get("pen_name") or "").strip()
+            if not pen:
+                continue
+            if not first_pen:
+                first_pen = pen
+            linked = am.get("linked_series") or []
+            if isinstance(linked, str):
+                linked = [x.strip() for x in linked.split(",") if x.strip()]
+            if series_id in linked:
+                return pen
+    return first_pen or explicit or "InkForge Author"
+
+
+class _InkForgeBookPDF(FPDF):
+    def __init__(self, *args, has_cover: bool = False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._has_cover = has_cover
+
+    def footer(self):
+        # Skip page number on cover page (page 1 when has_cover) and title page
+        skip_pages = 2 if self._has_cover else 1
+        if self.page_no() <= skip_pages:
+            return
+        self.set_y(-12)
+        self.set_font("Times", "", 9)
+        self.set_text_color(110, 110, 110)
+        self.cell(0, 8, str(self.page_no() - skip_pages), align="C")
+        self.set_text_color(0, 0, 0)
+
+
 def _clean_pdf_text(txt: str) -> str:
     rep = {
         "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
@@ -266,15 +310,15 @@ def build_illustrated_book_pdf(series_id: str, book_id: str) -> Path:
     out_f = b_dir / "outline.md"
     b_meta, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore")) if out_f.exists() else ({}, "")
     title = str(b_meta.get("title") or book_id)
-    author = str(b_meta.get("author") or "Gary Wallage")
+    author = _resolve_series_author(series_id, b_meta)
     tease = str(b_meta.get("jacket_tease") or "").strip()
     blurb = str(b_meta.get("blurb") or "").strip()
 
-    pdf = FPDF(format="A5")
-    pdf.set_auto_page_break(auto=True, margin=16)
+    cover_src = _find_book_cover(b_dir)
+    pdf = _InkForgeBookPDF(format="A5", has_cover=bool(cover_src))
+    pdf.set_auto_page_break(auto=True, margin=18)
 
     # Cover Page
-    cover_src = _find_book_cover(b_dir)
     if cover_src:
         pdf.add_page()
         pdf.image(str(cover_src), x=12, y=14, w=124)
@@ -298,6 +342,8 @@ def build_illustrated_book_pdf(series_id: str, book_id: str) -> Path:
     ch_dir = b_dir / "chapters"
     if ch_dir.exists():
         for ch_file in sorted(ch_dir.glob("*.md")):
+            if ch_file.name.upper() == "README.MD":
+                continue
             c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
             clean_md = re.sub(r"<!--.*?-->", "", c_body, flags=re.DOTALL).strip()
             if word_count(clean_md) < 40:
