@@ -7897,32 +7897,22 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
         except Exception:
             raw_bytes = b""
 
-    # 2. Flux photorealistic generator via Pollinations
-    if not raw_bytes:
-        full_prompt = f"{prompt}, photorealistic 35mm film still, natural skin texture, moody cinematic lighting, no text, no watermark"
-        url = (
-            f"https://image.pollinations.ai/prompt/{quote(full_prompt)}"
-            f"?width={width}&height={height}&seed={seed}&nologo=true&model=flux"
-        )
-        try:
-            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
-                r = await client.get(url, headers={"User-Agent": "InkForge/1.0"})
-                if r.status_code == 200 and len(r.content) > 2000:
-                    raw_bytes = r.content
-        except Exception:
-            raw_bytes = b""
-
-    # 3. Free community GPU fallback via Stable Horde (SDXL / Photorealistic)
+    # 2. Free community GPU generator via Stable Horde (SDXL / Photorealistic — zero watermark)
     if not raw_bytes:
         # Clamp to multiples of 64 within anonymous Stable Horde limits (max 1024)
         sh_w = max(512, min(1024, (int(width * (768 / max(width, height))) // 64) * 64 or 512))
         sh_h = max(512, min(1024, (int(height * (768 / max(width, height))) // 64) * 64 or 512))
+        orient_hint = ""
+        neg_extra = ""
         if width > height:
             sh_w, sh_h = 896, 512
+            orient_hint = "wide horizontal 16:9 cinematic landscape framing, wide-angle shot, "
+            neg_extra = ", portrait, vertical, tall"
         elif height > width:
             sh_w, sh_h = 576, 896
+            orient_hint = "vertical 2:3 book cover framing, "
         horde_payload = {
-            "prompt": f"{prompt}, photorealistic 35mm film photography, natural skin texture, dramatic cinematic lighting ### cartoon, anime, text, watermark, signature, blurry, deformed",
+            "prompt": f"{orient_hint}{prompt}, photorealistic 35mm film photography, natural skin texture, dramatic cinematic lighting ### cartoon, anime, text, watermark, logo, signature, blurry, deformed{neg_extra}",
             "params": {
                 "sampler_name": "k_dpmpp_2m",
                 "cfg_scale": 7.0,
