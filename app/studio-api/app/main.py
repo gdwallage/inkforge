@@ -1251,6 +1251,8 @@ def list_all_reviews(series_id: str = "suburban-secrets", book_id: str = ""):
     legacy_dir = s_dir / "kb/reviews"
     if legacy_dir.exists() and not book_id:
         for f in sorted(legacy_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
+            if f.name.upper() == "README.MD":
+                continue
             scan_files.append(f)
 
     items: List[Dict[str, Any]] = []
@@ -2405,9 +2407,11 @@ def _load_series_context(series_id: str, compact: bool = False) -> str:
     if gr.exists():
         chunks.append("### MANDATORY GROUND RULES (NEVER VIOLATE)\n" + gr.read_text(encoding="utf-8", errors="ignore")[: (1400 if compact else 3000)])
     bible_specs = [
+        ("README.md", 1200),
         ("series-bible.md", 1800),
         ("kb/worldbuilding/uk-procedural-forensic-statutory-rules.md", 1000),
     ] if compact else [
+        ("README.md", 1800),
         ("series-bible.md", 3200),
         ("kb/style/voice-guide.md", 1500),
         ("kb/style/sensory-visual-continuity-directives.md", 2200),
@@ -2415,6 +2419,10 @@ def _load_series_context(series_id: str, compact: bool = False) -> str:
         ("kb/timeline/master-continuity-ledger.md", 2600),
         ("kb/secrets/matrix.md", 2400),
     ]
+    for _, b_dir, _ in _sorted_book_dirs(s_dir):
+        b_readme = b_dir / "README.md"
+        if b_readme.exists():
+            chunks.append(f"### {b_dir.name}/README.md\n" + b_readme.read_text(encoding="utf-8", errors="ignore")[: (700 if compact else 1400)])
     for rel, limit in bible_specs:
         p = s_dir / rel
         if p.exists():
@@ -3964,7 +3972,8 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
 
     compare_path = ""
     if req.save_compare_report:
-        rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/kb/reviews")
+        b_id_match = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
+        rev_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{b_id_match}/reviews" if b_id_match else f"{req.series_id}/kb/reviews")
         rev_dir.mkdir(parents=True, exist_ok=True)
         cfile = rev_dir / f"{target.stem}-ensemble-compare.md"
         cmeta = {
