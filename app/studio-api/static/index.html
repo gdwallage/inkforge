@@ -552,14 +552,24 @@
             <button id="gwRewriteBtn" class="btn sm" onclick="ghostwriteChapter('rewrite_chapter')" title="Rewrite full chapter in place applying open editor/reader reviews & RAG">🔄 Rewrite Chapter</button>
             <button id="gwEnsembleBtn" class="btn sm" onclick="ensembleMergeChapter()" title="Run chat-large, prose-12b & author-deep in parallel, then compare/contrast & merge via planner-24b">⚖️ Multi-Model Merge</button>
             <button id="gwAudioBtn" class="btn sm" onclick="generateChapterAudio()" title="Generate natural British audiobook MP3 via Kokoro TTS">🎧 Narrate</button>
-            <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:190px;" title="British Narrator Voice">
-              <option value="bf_emma">Emma (UK F · Gemma)</option>
-              <option value="bf_isabella">Isabella (UK F · Croft)</option>
-              <option value="bf_alice">Alice (UK F · Literary)</option>
-              <option value="bf_lily">Lily (UK F · Intimate)</option>
-              <option value="bm_george">George (UK M · Vance)</option>
-              <option value="bm_lewis">Lewis (UK M · Midlands)</option>
-              <option value="bm_daniel">Daniel (UK M · Thriller)</option>
+            <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:210px;" title="Narrator Voice (VibeVoice & Kokoro)">
+              <optgroup label="VibeVoice (High-Quality Studio)">
+                <option value="vv_emma">VibeVoice Emma (Expressive F)</option>
+                <option value="vv_grace">VibeVoice Grace (Warm F)</option>
+                <option value="vv_carter">VibeVoice Carter (Thriller M)</option>
+                <option value="vv_davis">VibeVoice Davis (Noir M)</option>
+                <option value="vv_frank">VibeVoice Frank (Grounded M)</option>
+                <option value="vv_mike">VibeVoice Mike (Natural M)</option>
+              </optgroup>
+              <optgroup label="Kokoro (Fast British CPU)">
+                <option value="bf_emma">Emma (UK F · Gemma)</option>
+                <option value="bf_isabella">Isabella (UK F · Croft)</option>
+                <option value="bf_alice">Alice (UK F · Literary)</option>
+                <option value="bf_lily">Lily (UK F · Intimate)</option>
+                <option value="bm_george">George (UK M · Vance)</option>
+                <option value="bm_lewis">Lewis (UK M · Midlands)</option>
+                <option value="bm_daniel">Daniel (UK M · Thriller)</option>
+              </optgroup>
             </select>
             <select id="ttsSoundtrackSelect" style="padding:5px 8px;font-size:0.78rem;max-width:190px;" title="Background Audiobook Soundtrack">
               <option value="noir_ambient">🌧️ Noir Ambient Underscore</option>

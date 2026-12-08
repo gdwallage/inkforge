@@ -1,0 +1,167 @@
+import copy
+import io
+import os
+import subprocess
+import threading
+from pathlib import Path
+from typing import Dict, Optional
+
+import numpy as np
+import torch
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
+from pydantic import BaseModel
+from scipy.io import wavfile
+from transformers.cache_utils import DynamicCache
+from transformers.modeling_outputs import BaseModelOutputWithPast
+from vibevoice.modular.modeling_vibevoice_streaming_inference import (
+    VibeVoiceStreamingForConditionalGenerationInference,
+)
+from vibevoice.processor.vibevoice_streaming_processor import VibeVoiceStreamingProcessor
+
+MODEL_PATH = os.getenv("VIBEVOICE_MODEL", "microsoft/VibeVoice-Realtime-0.5B")
+VOICES_DIR = Path(os.getenv("VIBEVOICE_VOICES_DIR", "/opt/vibevoice/demo/voices/streaming_model"))
+CFG_SCALE = float(os.getenv("VIBEVOICE_CFG_SCALE", "1.5"))
+DDPM_STEPS = int(os.getenv("VIBEVOICE_DDPM_STEPS", "5"))
+
+app = FastAPI(title="InkForge VibeVoice TTS", docs_url=None, redoc_url=None, openapi_url=None)
+
+_model_lock = threading.Lock()
+_processor: Optional[VibeVoiceStreamingProcessor] = None
+_model: Optional[VibeVoiceStreamingForConditionalGenerationInference] = None
+_voice_cache: Dict[str, object] = {}
+_load_error: str = ""
+_loading: bool = False
+
+
+def _discover_voices() -> Dict[str, Path]:
+    out: Dict[str, Path] = {}
+    if not VOICES_DIR.exists():
+        return out
+    for p in sorted(VOICES_DIR.glob("*.pt")):
+        stem = p.stem
+        short = stem.split("_")[0].split("-")[-1].lower()
+        out[short] = p
+        out[stem.lower()] = p
+    return out
+
+
+def _ensure_loaded():
+    global _processor, _model, _load_error, _loading
+    if _model is not None and _processor is not None:
+        return
+    with _model_lock:
+        if _model is not None and _processor is not None:
+            return
+        _loading = True
+        try:
+            _processor = VibeVoiceStreamingProcessor.from_pretrained(MODEL_PATH)
+            _model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
+                MODEL_PATH,
+                torch_dtype=torch.float32,
+                device_map="cpu",
+                attn_implementation="sdpa",
+            )
+            _model.eval()
+            _model.set_ddpm_inference_steps(num_steps=DDPM_STEPS)
+            _load_error = ""
+        except Exception as e:
+            _load_error = str(e)
+            raise
+        finally:
+            _loading = False
+
+
+@app.on_event("startup")
+def _warmup_bg():
+    threading.Thread(target=lambda: _ensure_loaded(), daemon=True).start()
+
+
+@app.get("/health")
+def health():
+    voices = sorted({k for k in _discover_voices().keys() if "-" not in k})
+    return {
+        "status": "ok",
+        "engine": "vibevoice",
+        "model": MODEL_PATH,
+        "loaded": _model is not None,
+        "loading": _loading,
+        "error": _load_error,
+        "voices": voices,
+    }
+
+
+@app.get("/v1/voices")
+def list_voices():
+    voices = sorted({k for k in _discover_voices().keys() if "-" not in k})
+    return {"voices": voices}
+
+
+class SpeechReq(BaseModel):
+    model: str = "vibevoice"
+    input: str
+    voice: str = "emma"
+    response_format: str = "mp3"
+    speed: float = 1.0
+
+
+@app.post("/v1/audio/speech")
+def synthesize(req: SpeechReq):
+    text = (req.input or "").strip()
+    if not text:
+        raise HTTPException(400, "Empty input text")
+    _ensure_loaded()
+
+    voices = _discover_voices()
+    v_key = (req.voice or "emma").lower().replace("vv_", "").strip()
+    v_path = voices.get(v_key) or voices.get("emma") or next(iter(voices.values()), None)
+    if not v_path or not v_path.exists():
+        raise HTTPException(404, f"Voice preset not found: {req.voice}")
+
+    with _model_lock:
+        if v_key not in _voice_cache:
+            with torch.serialization.safe_globals([BaseModelOutputWithPast, DynamicCache]):
+                _voice_cache[v_key] = torch.load(v_path, map_location="cpu", weights_only=True)
+        cached_prompt = _voice_cache[v_key]
+
+        clean_script = text.replace("’", "'").replace("“", '"').replace("”", '"')
+        inputs = _processor.process_input_with_cached_prompt(
+            text=clean_script,
+            cached_prompt=cached_prompt,
+            padding=True,
+            return_tensors="pt",
+            return_attention_mask=True,
+        )
+        outputs = _model.generate(
+            **inputs,
+            max_new_tokens=None,
+            cfg_scale=CFG_SCALE,
+            tokenizer=_processor.tokenizer,
+            generation_config={"do_sample": False},
+            verbose=False,
+            all_prefilled_outputs=copy.deepcopy(cached_prompt),
+        )
+
+    if not outputs.speech_outputs or outputs.speech_outputs[0] is None:
+        raise HTTPException(500, "VibeVoice produced no audio output")
+
+    wav_tensor = outputs.speech_outputs[0].detach().cpu().float().squeeze()
+    wav_np = np.clip(wav_tensor.numpy(), -1.0, 1.0)
+    pcm16 = (wav_np * 32767.0).astype(np.int16)
+
+    wav_buf = io.BytesIO()
+    wavfile.write(wav_buf, 24000, pcm16)
+    wav_bytes = wav_buf.getvalue()
+
+    if req.response_format.lower() == "wav":
+        return Response(content=wav_bytes, media_type="audio/wav")
+
+    proc = subprocess.run(
+        ["ffmpeg", "-y", "-f", "wav", "-i", "pipe:0", "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"],
+        input=wav_bytes,
+        capture_output=True,
+        timeout=60,
+    )
+    if proc.returncode != 0:
+        raise HTTPException(500, f"ffmpeg MP3 encode failed: {proc.stderr.decode('utf-8', 'ignore')[-300:]}")
+    return Response(content=proc.stdout, media_type="audio/mpeg")

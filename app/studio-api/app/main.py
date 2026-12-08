@@ -56,6 +56,7 @@ GIT_AUTHOR_EMAIL = os.getenv("GIT_AUTHOR_EMAIL", "gary@garywallage.uk")
 GIT_AUTO_PULL_SECONDS = int(os.getenv("GIT_AUTO_PULL_SECONDS", "60"))
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://books.wallage.org.uk")
 TTS_BASE_URL = os.getenv("TTS_BASE_URL", "http://tts:8880/v1").rstrip("/")
+VIBEVOICE_BASE_URL = os.getenv("VIBEVOICE_BASE_URL", "http://vibevoice:8881/v1").rstrip("/")
 AUDIOBOOKS_DIR = Path(os.getenv("AUDIOBOOKS_DIR", "/srv/audiobooks"))
 PUBLISHED_AUDIO_DIR = PUBLISHED_DIR / "audio"
 PUBLISHED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -5937,8 +5938,15 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                         if wc < 150:
                             continue
                         job["progress"] = f"Narrating Audiobook {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        vv_ready = False
+                        try:
+                            async with httpx.AsyncClient(timeout=3.0) as _vc:
+                                _vr = await _vc.get(f"{VIBEVOICE_BASE_URL.rsplit('/v1', 1)[0]}/health")
+                                vv_ready = _vr.status_code == 200 and bool(_vr.json().get("loaded"))
+                        except Exception:
+                            pass
                         ares = await generate_chapter_audio(
-                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice="bf_emma", speed=1.0, soundtrack="noir_ambient")
+                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice=("vv_emma" if vv_ready else "bf_emma"), speed=1.0, soundtrack="noir_ambient")
                         )
                         completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
 
@@ -7215,16 +7223,44 @@ def _mix_soundtrack_ffmpeg(voice_mp3: bytes, soundtrack: str) -> bytes:
     return voice_mp3
 
 
+VIBEVOICE_VOICES = [
+    {"id": "vv_emma", "label": "VibeVoice Emma — Expressive Literary F"},
+    {"id": "vv_grace", "label": "VibeVoice Grace — Warm Dramatic F"},
+    {"id": "vv_carter", "label": "VibeVoice Carter — Crisp Thriller M"},
+    {"id": "vv_davis", "label": "VibeVoice Davis — Deep Noir M"},
+    {"id": "vv_frank", "label": "VibeVoice Frank — Grounded M"},
+    {"id": "vv_mike", "label": "VibeVoice Mike — Conversational M"},
+]
+
+
 @app.get("/api/audio/voices")
 async def list_audio_voices():
-    online = False
+    kokoro_online = False
+    vv_online = False
+    vv_loaded = False
     try:
         async with httpx.AsyncClient(timeout=4.0) as client:
             r = await client.get(f"{TTS_BASE_URL.rsplit('/v1', 1)[0]}/health")
-            online = r.status_code == 200
+            kokoro_online = r.status_code == 200
     except Exception:
         pass
-    return {"online": online, "voices": UK_NARRATOR_VOICES, "tts_url": TTS_BASE_URL}
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as client:
+            vr = await client.get(f"{VIBEVOICE_BASE_URL.rsplit('/v1', 1)[0]}/health")
+            if vr.status_code == 200:
+                vv_online = True
+                vv_loaded = bool(vr.json().get("loaded"))
+    except Exception:
+        pass
+    return {
+        "online": kokoro_online or vv_online,
+        "kokoro_online": kokoro_online,
+        "vibevoice_online": vv_online,
+        "vibevoice_loaded": vv_loaded,
+        "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES,
+        "tts_url": TTS_BASE_URL,
+        "vibevoice_url": VIBEVOICE_BASE_URL,
+    }
 
 
 @app.post("/api/audio/chapter")
@@ -7238,17 +7274,21 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     if len(spoken) < 40:
         raise HTTPException(400, "Chapter has too little text to narrate")
 
-    chunks = _chunk_spoken_text(spoken, max_chars=1500)
+    voice_id = (req.voice or "bf_emma").strip()
+    use_vibevoice = voice_id.startswith("vv_")
+    base_url = VIBEVOICE_BASE_URL if use_vibevoice else TTS_BASE_URL
+    model_name = "vibevoice" if use_vibevoice else "kokoro"
+    chunks = _chunk_spoken_text(spoken, max_chars=(900 if use_vibevoice else 1500))
     mp3_parts: List[bytes] = []
     try:
-        async with httpx.AsyncClient(timeout=180.0) as client:
+        async with httpx.AsyncClient(timeout=(300.0 if use_vibevoice else 180.0)) as client:
             for ch in chunks:
                 r = await client.post(
-                    f"{TTS_BASE_URL}/audio/speech",
+                    f"{base_url}/audio/speech",
                     json={
-                        "model": "kokoro",
+                        "model": model_name,
                         "input": ch,
-                        "voice": req.voice or "bf_emma",
+                        "voice": voice_id,
                         "response_format": "mp3",
                         "speed": max(0.75, min(float(req.speed or 1.0), 1.35)),
                     },
@@ -7256,7 +7296,7 @@ async def generate_chapter_audio(req: ChapterAudioReq):
                 r.raise_for_status()
                 mp3_parts.append(r.content)
     except Exception as e:
-        raise HTTPException(502, f"Kokoro TTS synthesis failed ({TTS_BASE_URL}): {e}")
+        raise HTTPException(502, f"{'VibeVoice' if use_vibevoice else 'Kokoro'} TTS synthesis failed ({base_url}): {e}")
 
     book_id = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "book-1")
     rel_audio = Path(req.series_id) / book_id / f"{target.stem}.mp3"
@@ -7596,11 +7636,13 @@ async def narrate_author_bio(author_id: str):
     item = _read_author_persona(a_dir)
     voice = str(item["meta"].get("voice_tts_id") or "bf_isabella")
     spoken = _markdown_to_spoken_prose(item["body"])[:1500]
+    use_vv = voice.startswith("vv_")
+    tts_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=(240.0 if use_vv else 120.0)) as client:
             r = await client.post(
-                f"{TTS_BASE_URL}/audio/speech",
-                json={"model": "kokoro", "input": spoken, "voice": voice, "response_format": "mp3", "speed": 1.0},
+                f"{tts_url}/audio/speech",
+                json={"model": ("vibevoice" if use_vv else "kokoro"), "input": spoken, "voice": voice, "response_format": "mp3", "speed": 1.0},
             )
             r.raise_for_status()
             out_file = a_dir / "media" / f"{author_id}_voice_intro.mp3"
