@@ -7891,7 +7891,9 @@ async def _art_direct_image_prompt(
         "You are a film & book-cover Art Director. Write ONE concise, ultra-vivid photorealistic image prompt "
         "(60–90 words) for a 35mm cinema / prestige British domestic noir thriller photograph. "
         "Include concrete lighting, rain/fog/reflections, authentic UK West Midlands architecture or interiors, lens depth, and colour mood. "
-        "CRITICAL: Never include any text, letters, book titles, watermarks, or cartoon/illustration styles—pure photorealistic photography only. "
+        "CRITICAL: 100% SFW and suitable for a mainstream UK bookshop display (NO nudity, NO lingerie, NO suggestive poses, NO bare skin). "
+        "For book covers, focus on atmospheric architecture, rain-slicked suburban cul-de-sacs, glowing clinic windows at dusk, or symbolic noir objects (brass safe key, bound medical ledger, wet tarmac reflections). "
+        "Never include any text, letters, book titles, watermarks, or cartoon/illustration styles—pure photorealistic photography only. "
         "Return ONLY the prompt text."
     )
     try:
@@ -7954,7 +7956,9 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
             sh_w, sh_h = 576, 896
             orient_hint = "vertical 2:3 book cover framing, "
         horde_payload = {
-            "prompt": f"{orient_hint}{prompt}, photorealistic 35mm film photography, natural skin texture, dramatic cinematic lighting ### cartoon, anime, text, watermark, logo, signature, blurry, deformed{neg_extra}",
+            "prompt": f"{orient_hint}{prompt}, photorealistic 35mm film photography, dramatic cinematic lighting, fully clothed ### nsfw, nude, naked, erotic, lingerie, cleavage, topless, bare skin, sensual, cartoon, anime, text, watermark, logo, signature, blurry, deformed{neg_extra}",
+            "nsfw": False,
+            "censor_nsfw": True,
             "params": {
                 "sampler_name": "k_dpmpp_2m",
                 "cfg_scale": 7.0,
@@ -7963,7 +7967,7 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
                 "height": sh_h,
                 "n": 1,
             },
-            "models": ["AlbedoBase XL (SDXL)", "ICBINP - I Can't Believe It's Not Photography", "AbsoluteReality", "Deliberate"],
+            "models": ["AlbedoBase XL (SDXL)", "AbsoluteReality", "Deliberate"],
             "r2": True,
         }
         headers_sh = {"apikey": os.getenv("STABLE_HORDE_API_KEY", "0000000000"), "Client-Agent": "InkForge:1.0:studio"}
