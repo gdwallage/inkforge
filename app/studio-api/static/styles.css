@@ -362,6 +362,17 @@ textarea.prose {
   padding: 12px; font-size: 0.88rem; line-height: 1.65;
   white-space: pre-wrap; overflow-y: auto;
 }
+.author-ai-drawer .output-box,
+.two-col .output-box,
+.research-pane .output-box,
+.research-pane .md-preview,
+.research-pane .transcript-box {
+  overflow-y: visible;
+  flex: 0 0 auto;
+}
+.author-ai-drawer .output-box {
+  min-height: 160px;
+}
 
 /* Research & Publish layouts */
 .two-col {

@@ -3313,7 +3313,8 @@ async function selectAuthor(aid) {
 
   const gal = document.getElementById("authorMediaGallery");
   if (gal) {
-    gal.innerHTML = (data.media || []).map(item => {
+    const extraMedia = (data.media || []).filter(item => item.filename !== m.avatar_image);
+    gal.innerHTML = extraMedia.map(item => {
       if (item.kind === "video") {
         return `<div class="card" style="padding:6px;width:210px;"><video controls src="${escAttr(item.url)}" style="width:100%;border-radius:6px;"></video><small>${esc(item.filename)}</small></div>`;
       }

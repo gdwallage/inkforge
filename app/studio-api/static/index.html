@@ -623,7 +623,7 @@
           <span>Output</span>
           <span id="aiMeta"></span>
         </div>
-        <div id="aiOutput" class="output-box" style="flex:1;">Ready.</div>
+        <div id="aiOutput" class="output-box">Ready.</div>
       </aside>
     </section>
 
@@ -663,7 +663,7 @@
 
         <div id="editBookScorecard" class="card" style="padding:10px 14px;font-size:0.82rem;color:var(--muted);"></div>
 
-        <div id="savedEditorialList" style="display:flex;gap:8px;flex-wrap:wrap;max-height:190px;overflow:auto;"></div>
+        <div id="savedEditorialList" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
 
         <div class="sub-nav-bar" style="padding:6px 0;border-bottom:1px solid var(--border);gap:6px;flex-wrap:wrap;">
           <button id="edTab-narrative" class="page-tab active" onclick="switchEditorialTab('narrative')">📝 Narrative Report</button>
@@ -717,7 +717,7 @@
 
         <div id="reviewBookScorecard" class="card" style="padding:10px 14px;font-size:0.82rem;color:var(--muted);"></div>
 
-        <div id="savedReviewsList" style="display:flex;gap:8px;flex-wrap:wrap;max-height:190px;overflow:auto;"></div>
+        <div id="savedReviewsList" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
         <div id="reviewOutput" class="transcript-box md-preview" style="min-height:42vh;">Select a saved reader review above or run a Reader Style to view the full narrative critique.</div>
       </div>
     </section>
@@ -816,7 +816,7 @@
                 <button class="btn primary sm" onclick="pushSubstackWelcome()">🚀 Push "Start Here" Draft</button>
               </div>
             </div>
-            <pre id="authorSubstackKitPreview" style="margin:8px 0 0;white-space:pre-wrap;font-size:0.78rem;color:var(--muted);max-height:140px;overflow-y:auto;">Click a copy button above or Push "Start Here" Draft to send Post #1 straight to your Substack Drafts.</pre>
+            <pre id="authorSubstackKitPreview" style="margin:8px 0 0;white-space:pre-wrap;font-size:0.78rem;color:var(--muted);">Click a copy button above or Push "Start Here" Draft to send Post #1 straight to your Substack Drafts.</pre>
           </div>
           <label style="font-size:0.82rem;color:var(--muted);">Full Author Dossier, Bios, Substack Kit & Voice Boundaries (Markdown)</label>
           <textarea id="authBody" class="prose" style="min-height:280px;width:100%;box-sizing:border-box;"></textarea>
@@ -841,7 +841,7 @@
             <button class="btn proc" onclick="downloadIllustratedPdf()">📕 Export Illustrated PDF</button>
             <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;">Open Public Site ↗</a>
           </div>
-          <div id="publishSummary" class="output-box" style="max-height:22vh;">Click Publish to update the public reader snapshot.</div>
+          <div id="publishSummary" class="output-box">Click Publish to update the public reader snapshot.</div>
         </div>
 
         <div class="card" style="grid-column: 1 / -1;">
@@ -860,7 +860,7 @@
               <label style="font-size:0.78rem;color:var(--muted);">Book Jacket Tease (1–2 punchy hook sentences shown on Reader &amp; Jacket)</label>
               <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." onkeydown="if(event.key==='Enter'){event.preventDefault();saveBookJacket();}" />
               <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Read-Only — driven by Book Outline / README)</label>
-              <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;max-height:90px;overflow-y:auto;"></div>
+              <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;"></div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button class="btn primary sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
                 <button class="btn proc sm" onclick="saveBookJacket()">💾 Save Tease</button>
@@ -895,7 +895,7 @@
             <button class="btn" onclick="autoPublishSubstack(true)" title="Publish live to Substack using Author Persona credentials">🌐 Publish Live</button>
             <a href="https://substack.com/publish/post" target="_blank" class="btn" style="text-decoration:none;">Open Substack Editor ↗</a>
           </div>
-          <div id="substackPreview" class="output-box" style="max-height:22vh;">Select a chapter and click Format.</div>
+          <div id="substackPreview" class="output-box">Select a chapter and click Format.</div>
         </div>
 
         <div class="card" style="grid-column: 1 / -1;">
@@ -913,7 +913,7 @@
             <button class="btn" onclick="initSeriesGitRepo()">Init Repo</button>
             <button class="btn" onclick="loadGitStatus()">Refresh</button>
           </div>
-          <div id="gitStatusBox" class="output-box" style="max-height:24vh;">Loading series git status...</div>
+          <div id="gitStatusBox" class="output-box">Loading series git status...</div>
         </div>
       </div>
     </section>
