@@ -110,6 +110,16 @@ app = FastAPI(title="InkForge Studio API", version="1.0.0")
 app.mount("/static", StaticFiles(directory="/app/static"), name="static")
 
 
+@app.middleware("http")
+async def _no_cache_ui_middleware(request: Request, call_next):
+    resp = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+    return resp
+
+
 def get_redis():
     return redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
