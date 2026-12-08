@@ -3745,7 +3745,7 @@ async def _prepare_ghostwrite_context(
         ]
         q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
         raw_hits = await _search_research_chunks(series_id, q, limit=5)
-        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.70]
+        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.50]
         if hits:
             rag_sources = [
                 {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
@@ -3821,7 +3821,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
         "rewrite_chapter": (
             "Re-write and expand the FULL chapter below in place. Preserve its `# Chapter` heading, any `<!-- Scene Beat Sheet: ... -->` HTML comment, "
             "POV, core plot events, and existing prose strengths, while expanding scene transitions, sensory grounding, and pacing toward "
-            "novel-length depth (approx. 3,200–3,800 words) and seamlessly weaving in ALL open Editor/Reader Review comments, "
+            "novel-length depth (at least 3,200+ words with no upper cap—never shorten or summarise existing depth) and seamlessly weaving in ALL open Editor/Reader Review comments, "
             "character-grounded research nuances, reconciled plotlines, and strict British English / England & Wales procedural realism. "
             "Output ONLY the complete revised chapter Markdown—no preamble, no meta-commentary."
         ),
@@ -3845,7 +3845,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                 for s_idx, scene_txt in enumerate(raw_scenes, start=1):
                     scene_prompt = (
                         f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
-                        "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to ~950-1,200 words for this scene, "
+                        "Expand sensory grounding, dialogue subtext, and West Midlands procedural texture to at least 950–1,400+ words for this scene (never shorten or compress an already-detailed scene), "
                         "weaving in any relevant open Editor/Reader Review comments and character-grounded research nuances. "
                         "Use STRICT British English spelling and idiom. Never invent characters appearing in scenes before their canon entrance.\n"
                         "Output ONLY the rewritten scene prose—no `# Chapter` heading, no scene label, no preamble.\n"
@@ -3863,7 +3863,6 @@ async def ai_ghostwrite(req: GhostwriteReq):
                                 {"role": "user", "content": scene_prompt},
                             ],
                             "temperature": 0.75,
-                            "max_tokens": 4096,
                         },
                     )
                     resp.raise_for_status()
@@ -5754,13 +5753,13 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             open_revs = _collect_linked_reviews(s_id, target_id=rel_path, target_type="chapter", book_id=b_id)
                             if not open_revs and not req.rewrite_existing:
                                 continue
-                            job["progress"] = f"Re-writing {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) (~3,800w target)..."
+                            job["progress"] = f"Re-writing {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) (deepening prose)..."
                             res = await ai_ghostwrite(
                                 GhostwriteReq(
                                     series_id=s_id,
                                     chapter_path=rel_path,
                                     action="rewrite_chapter",
-                                    direction="Double the scene depth (~950-1,150 words per scene) with rich West Midlands sensory texture, pacing breathing room, and apply every open editor/reader review comment cleanly.",
+                                    direction="Deepen every scene (at least 950+ words per scene, never shortening existing depth) with rich West Midlands sensory texture, pacing breathing room, and apply every open editor/reader review comment cleanly.",
                                     heat_level=int(cmeta.get("heat_level") or 1),
                                     model=req.model or "chat-large",
                                     skill_ids=wf_plan.get("stage_4_author", []),
