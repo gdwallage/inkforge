@@ -7385,6 +7385,9 @@ async def preview_narrator_voice(req: VoicePreviewReq):
     }
 
 
+_VIBEVOICE_CLIENT_LOCK = asyncio.Lock()
+
+
 @app.post("/api/audio/chapter")
 async def generate_chapter_audio(req: ChapterAudioReq):
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
@@ -7406,26 +7409,28 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     else:
         base_url = TTS_BASE_URL
     model_name = "vibevoice" if use_vibevoice else "kokoro"
-    chunks = _chunk_spoken_text(spoken, max_chars=(900 if use_vibevoice else 1500))
+    chunks = _chunk_spoken_text(spoken, max_chars=(450 if use_vibevoice else 1500))
     mp3_parts: List[bytes] = []
     try:
-        async with httpx.AsyncClient(timeout=(300.0 if use_vibevoice else 180.0)) as client:
+        async with httpx.AsyncClient(timeout=(900.0 if use_vibevoice else 180.0)) as client:
             for ch in chunks:
-                r = await client.post(
-                    f"{base_url}/audio/speech",
-                    headers=vv_headers,
-                    json={
-                        "model": model_name,
-                        "input": ch,
-                        "voice": voice_id,
-                        "response_format": "mp3",
-                        "speed": max(0.75, min(float(req.speed or 1.0), 1.35)),
-                    },
-                )
+                payload = {
+                    "model": model_name,
+                    "input": ch,
+                    "voice": voice_id,
+                    "response_format": "mp3",
+                    "speed": max(0.75, min(float(req.speed or 1.0), 1.35)),
+                }
+                if use_vibevoice:
+                    async with _VIBEVOICE_CLIENT_LOCK:
+                        r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
+                else:
+                    r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
                 r.raise_for_status()
                 mp3_parts.append(r.content)
     except Exception as e:
-        raise HTTPException(502, f"{'VibeVoice' if use_vibevoice else 'Kokoro'} TTS synthesis failed ({base_url}): {e}")
+        err_txt = str(e) or repr(e)
+        raise HTTPException(502, f"{'VibeVoice' if use_vibevoice else 'Kokoro'} TTS synthesis failed ({base_url}): {err_txt}")
 
     book_id = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "book-1")
     rel_audio = Path(req.series_id) / book_id / f"{target.stem}.mp3"
