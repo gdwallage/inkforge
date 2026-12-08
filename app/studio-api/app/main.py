@@ -8062,6 +8062,16 @@ def get_studio_image_file(path: str):
     return FileResponse(target, media_type="image/jpeg")
 
 
+@app.delete("/api/images/file")
+def delete_studio_image_file(path: str):
+    target = safe_subpath(BOOKS_DIR, path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "Image not found")
+    target.unlink()
+    rebuild_published_snapshot()
+    return {"deleted": True, "path": path}
+
+
 class GenerateImageReq(BaseModel):
     series_id: str = "suburban-secrets"
     book_id: str
@@ -8090,10 +8100,23 @@ async def generate_studio_image(req: GenerateImageReq):
             raise HTTPException(400, "chapter_path required for chapter illustration")
         cf = safe_subpath(BOOKS_DIR, req.chapter_path)
         w, h = 1280, 720
-        dest = b_dir / "assets" / "chapters" / f"{cf.stem}.jpg"
+        ch_assets_dir = b_dir / "assets" / "chapters"
+        dest = ch_assets_dir / f"{cf.stem}.jpg"
+        if dest.exists():
+            n = 2
+            while (ch_assets_dir / f"{cf.stem}-{n}.jpg").exists():
+                n += 1
+            dest = ch_assets_dir / f"{cf.stem}-{n}.jpg"
     else:
         w, h = 1280, 720
-        dest = b_dir / "assets" / "custom" / f"{_slugify(req.custom_name or 'art', 40)}.jpg"
+        slug_c = _slugify(req.custom_name or "art", 40)
+        cu_dir = b_dir / "assets" / "custom"
+        dest = cu_dir / f"{slug_c}.jpg"
+        if dest.exists():
+            n = 2
+            while (cu_dir / f"{slug_c}-{n}.jpg").exists():
+                n += 1
+            dest = cu_dir / f"{slug_c}-{n}.jpg"
 
     img_bytes = await _generate_photorealistic_bytes(prompt, width=w, height=h)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -8170,7 +8193,7 @@ async def save_or_generate_book_jacket(req: BookJacketReq):
 class VisualPackReq(BaseModel):
     series_id: str = "suburban-secrets"
     book_id: str
-    include_chapters: bool = True
+    include_chapters: bool = False
     overwrite_existing: bool = False
     model: Optional[str] = "chat-large"
 

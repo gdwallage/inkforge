@@ -2005,13 +2005,23 @@ async function loadBookVisuals() {
         ? items.map(im => `
           <div style="width:180px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px;">
             <img src="/api/images/file?path=${encodeURIComponent(im.path)}&t=${Date.now()}" style="width:100%;height:100px;object-fit:cover;border-radius:6px;" />
-            <div style="font-size:0.72rem;color:var(--muted);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escAttr(im.name)}">${esc(im.name)}</div>
+            <div style="display:flex;align-items:center;gap:4px;margin-top:4px;">
+              <div style="flex:1;font-size:0.72rem;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escAttr(im.name)}">${esc(im.name)}</div>
+              <button class="btn danger sm" style="padding:1px 6px;font-size:0.68rem;" onclick="deleteStudioImage('${escAttr(im.path)}')" title="Delete image">🗑️</button>
+            </div>
           </div>`).join("")
-        : `<div style="font-size:0.8rem;color:var(--muted);">No chapter illustrations yet — generate one above or click 'Generate Full Book Visual Pack'.</div>`;
+        : `<div style="font-size:0.8rem;color:var(--muted);">Blank by default — select any chapter above and click '➕ Add Chapter Image (AI)' when you want to add one.</div>`;
     }
   } catch (e) {
     console.warn("loadBookVisuals:", e);
   }
+}
+
+async function deleteStudioImage(path) {
+  if (!confirm("Delete this image?")) return;
+  await api(`/api/images/file?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+  toast("Image deleted");
+  loadBookVisuals();
 }
 
 async function saveBookJacket() {
@@ -2069,19 +2079,19 @@ async function generateSingleStudioImage(kind) {
 
 async function generateVisualPack() {
   if (!currentBookId) return toast("Select a book first");
-  if (!confirm("Generate Photorealistic Cover, Jacket Tease, Synopsis & Chapter Illustrations for all missing chapters in this book?")) return;
+  if (!confirm("Generate Photorealistic Cover, Jacket Tease & Synopsis for this book? (Chapter illustrations stay blank until you add them one-by-one.)")) return;
   const res = await api("/api/images/generate-book-pack", {
     method: "POST",
     body: JSON.stringify({
       series_id: currentSeriesId,
       book_id: currentBookId,
-      include_chapters: true,
+      include_chapters: false,
       model: document.getElementById("aiModel")?.value || "chat-large",
     }),
   });
-  toast("Visual Pack job started!");
-  goView("autopilot");
-  pollAugmentJob(res.job_id);
+  toast("Cover & Jacket job started!");
+  if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
+  loadUnifiedJobs();
 }
 
 function downloadIllustratedPdf() {

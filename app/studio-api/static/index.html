@@ -836,7 +836,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <h3>🎨 Photorealistic Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn primary sm" onclick="generateVisualPack()">🚀 Generate Full Book Visual Pack (Cover + All Chapters)</button>
+              <button class="btn primary sm" onclick="generateVisualPack()">🎨 Generate Cover, Tease &amp; Synopsis</button>
               <button class="btn sm" onclick="loadBookVisuals()">↻ Refresh Gallery</button>
             </div>
           </div>
@@ -856,8 +856,8 @@
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
                 <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
-                <input id="imgPromptOverride" style="flex:1;min-width:190px;" placeholder="Optional visual direction override..." />
-                <button class="btn primary sm" onclick="generateSingleStudioImage('chapter')">🖼️ Generate Chapter Illustration (AI)</button>
+                <input id="imgPromptOverride" style="flex:1;min-width:190px;" placeholder="Optional visual direction override..." onkeydown="if(event.key==='Enter'){event.preventDefault();generateSingleStudioImage('chapter');}" />
+                <button class="btn primary sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image (AI)</button>
               </div>
             </div>
           </div>
