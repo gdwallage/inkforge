@@ -37,7 +37,7 @@ BASE_STYLE = """
   header { max-width:900px; margin:0 auto; padding:24px 20px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); font-family:-apple-system,sans-serif; }
   a { color:var(--accent); text-decoration:none; }
   main { max-width:900px; margin:0 auto; padding:32px 20px 80px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:20px; }
+  .grid { display:flex; flex-direction:column; gap:18px; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:20px; }
   .badge { font-family:-apple-system,sans-serif; font-size:0.72rem; padding:2px 8px; border-radius:999px; background:#3b1616; color:#fca5a5; }
   .btn { display:inline-block; font-family:-apple-system,sans-serif; font-size:0.85rem; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; border:none; }
