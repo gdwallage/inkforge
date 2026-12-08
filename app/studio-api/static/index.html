@@ -551,7 +551,7 @@
             <button id="gwSceneBtn" class="btn sm" onclick="ghostwriteChapter('full_scene')">🎬 Full Scene</button>
             <button id="gwRewriteBtn" class="btn sm" onclick="ghostwriteChapter('rewrite_chapter')" title="Rewrite full chapter in place applying open editor/reader reviews & RAG">🔄 Rewrite Chapter</button>
             <button id="gwEnsembleBtn" class="btn sm" onclick="ensembleMergeChapter()" title="Run chat-large, prose-12b & author-deep in parallel, then compare/contrast & merge via planner-24b">⚖️ Multi-Model Merge</button>
-            <button id="gwAudioBtn" class="btn sm" onclick="generateChapterAudio()" title="Generate natural British audiobook MP3 via Kokoro TTS">🎧 Narrate</button>
+            <button id="gwAudioBtn" class="btn sm" onclick="generateChapterAudio()" title="Generate studio audiobook MP3 via VibeVoice / Kokoro TTS">🎧 Narrate</button>
             <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:210px;" title="Narrator Voice (VibeVoice & Kokoro)">
               <optgroup label="VibeVoice (High-Quality Studio)">
                 <option value="vv_emma">VibeVoice Emma (Expressive F)</option>
@@ -769,13 +769,23 @@
                 <input id="authWebsite" style="flex:1;min-width:110px;" placeholder="Website" />
               </div>
               <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-                <select id="authVoiceTts" style="flex:1;min-width:150px;">
-                  <option value="bf_isabella">Isabella (UK F · Author Voice)</option>
-                  <option value="bf_emma">Emma (UK F · Warm)</option>
-                  <option value="bf_alice">Alice (UK F · Literary)</option>
-                  <option value="bf_lily">Lily (UK F · Intimate)</option>
-                  <option value="bm_george">George (UK M · Refined)</option>
-                  <option value="bm_lewis">Lewis (UK M · Midlands)</option>
+                <select id="authVoiceTts" style="flex:1;min-width:150px;" title="Author Persona Narrator Voice (VibeVoice & Kokoro)">
+                  <optgroup label="VibeVoice (High-Quality Studio)">
+                    <option value="vv_emma">VibeVoice Emma (Expressive F)</option>
+                    <option value="vv_grace">VibeVoice Grace (Warm F)</option>
+                    <option value="vv_carter">VibeVoice Carter (Thriller M)</option>
+                    <option value="vv_davis">VibeVoice Davis (Noir M)</option>
+                    <option value="vv_frank">VibeVoice Frank (Grounded M)</option>
+                    <option value="vv_mike">VibeVoice Mike (Natural M)</option>
+                  </optgroup>
+                  <optgroup label="Kokoro (Fast British CPU)">
+                    <option value="bf_isabella">Isabella (UK F · Author Voice)</option>
+                    <option value="bf_emma">Emma (UK F · Warm)</option>
+                    <option value="bf_alice">Alice (UK F · Literary)</option>
+                    <option value="bf_lily">Lily (UK F · Intimate)</option>
+                    <option value="bm_george">George (UK M · Refined)</option>
+                    <option value="bm_lewis">Lewis (UK M · Midlands)</option>
+                  </optgroup>
                 </select>
                 <button class="btn sm" onclick="narrateAuthorBio()">🎧 Narrate Bio Sample</button>
                 <button class="btn primary sm" onclick="saveAuthor()">💾 Save Persona</button>

@@ -7146,7 +7146,7 @@ def _chunk_spoken_text(text: str, max_chars: int = 1500) -> List[str]:
 class ChapterAudioReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
-    voice: str = "bf_emma"
+    voice: str = "vv_emma"
     speed: float = 1.0
     soundtrack: str = "noir_ambient"
 
@@ -7276,7 +7276,7 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     if len(spoken) < 40:
         raise HTTPException(400, "Chapter has too little text to narrate")
 
-    voice_id = (req.voice or "bf_emma").strip()
+    voice_id = (req.voice or "vv_emma").strip()
     use_vibevoice = voice_id.startswith("vv_")
     base_url = VIBEVOICE_BASE_URL if use_vibevoice else TTS_BASE_URL
     model_name = "vibevoice" if use_vibevoice else "kokoro"
@@ -7465,7 +7465,7 @@ def list_authors(series_id: str = ""):
             "avatar_url": item["avatar_url"],
             "avatar_image": item["meta"].get("avatar_image", ""),
             "avatar_seed": item["meta"].get("avatar_seed", ""),
-            "voice_tts_id": item["meta"].get("voice_tts_id", "bf_isabella"),
+            "voice_tts_id": item["meta"].get("voice_tts_id", "vv_emma"),
             "substack_name": item["meta"].get("substack_name", ""),
             "substack_url": item["meta"].get("substack_url", ""),
             "substack_post_email": item["meta"].get("substack_post_email", ""),
@@ -7493,7 +7493,7 @@ class AuthorSaveReq(BaseModel):
     avatar_image: str = ""
     avatar_seed: int = 48291037
     visual_dna_prompt: str = ""
-    voice_tts_id: str = "bf_isabella"
+    voice_tts_id: str = "vv_emma"
     substack_name: str = ""
     substack_url: str = ""
     substack_tagline: str = ""
@@ -7631,12 +7631,12 @@ async def generate_author_avatar(author_id: str):
 
 @app.post("/api/authors/{author_id}/narrate-bio")
 async def narrate_author_bio(author_id: str):
-    """Synthesise a natural British voice intro for this author persona using Kokoro TTS."""
+    """Synthesise a natural voice intro for this author persona using VibeVoice (or Kokoro fallback)."""
     a_dir = safe_subpath(AUTHORS_DIR, author_id)
     if not (a_dir / "persona.md").exists():
         raise HTTPException(404, "Author persona not found")
     item = _read_author_persona(a_dir)
-    voice = str(item["meta"].get("voice_tts_id") or "bf_isabella")
+    voice = str(item["meta"].get("voice_tts_id") or "vv_emma")
     spoken = _markdown_to_spoken_prose(item["body"])[:1500]
     use_vv = voice.startswith("vv_")
     tts_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL

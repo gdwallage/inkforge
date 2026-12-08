@@ -1717,7 +1717,7 @@ async function generateChapterAudio() {
   if (!currentFilePath) return toast("Select a chapter first");
   const btn = document.getElementById("gwAudioBtn");
   const origLabel = btn ? btn.textContent : "";
-  const voice = document.getElementById("ttsVoiceSelect")?.value || "bf_emma";
+  const voice = document.getElementById("ttsVoiceSelect")?.value || "vv_emma";
   const soundtrack = document.getElementById("ttsSoundtrackSelect")?.value || "noir_ambient";
   if (btn) { btn.disabled = true; btn.textContent = "🎧 Queuing..."; }
   try {
@@ -1726,7 +1726,8 @@ async function generateChapterAudio() {
       method: "POST",
       body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0, soundtrack }),
     });
-    toast(`Kokoro narration (${voice}) queued (no timeout)! Watch Background Jobs.`);
+    const engine = voice.startsWith("vv_") ? "VibeVoice" : "Kokoro";
+    toast(`${engine} narration (${voice}) queued (no timeout)! Watch Background Jobs.`);
     if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
   } catch (e) {
     toast("Audiobook TTS error: " + e.message);
@@ -3291,7 +3292,7 @@ async function selectAuthor(aid) {
   document.getElementById("authBluesky").value = h.bluesky || "";
   document.getElementById("authTiktok").value = h.tiktok || "";
   document.getElementById("authWebsite").value = h.website || "";
-  document.getElementById("authVoiceTts").value = m.voice_tts_id || "bf_isabella";
+  document.getElementById("authVoiceTts").value = m.voice_tts_id || "vv_emma";
   document.getElementById("authAvatarSeed").value = m.avatar_seed || 48291037;
   document.getElementById("authVisualDna").value = m.visual_dna_prompt || "";
   document.getElementById("authBody").value = data.body || "";
@@ -3380,7 +3381,9 @@ async function uploadAuthorMedia(input) {
 
 async function narrateAuthorBio() {
   if (!currentAuthorId) return;
-  toast("Synthesising Author Bio voice sample via Kokoro...");
+  await saveAuthor();
+  const v = document.getElementById("authVoiceTts")?.value || "vv_emma";
+  toast(`Synthesising Author Bio voice sample via ${v.startsWith("vv_") ? "VibeVoice" : "Kokoro"}...`);
   const res = await api(`/api/authors/${encodeURIComponent(currentAuthorId)}/narrate-bio`, { method: "POST" });
   const p = document.getElementById("authorAudioPlayer");
   if (p) { p.src = res.url + "?t=" + Date.now(); p.style.display = "block"; p.play().catch(() => {}); }
