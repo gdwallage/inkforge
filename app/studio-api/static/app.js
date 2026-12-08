@@ -2289,6 +2289,7 @@ function switchEditorialTab(tab) {
 function renderEditorialDetailView() {
   const el = document.getElementById("editOutput");
   const applyBtn = document.getElementById("edApplySavedBtn");
+  const gwAllBtn = document.getElementById("edGhostwriteAllBtn");
   if (!el || !_activeEditorialDetail) return;
 
   const d = _activeEditorialDetail;
@@ -2296,15 +2297,29 @@ function renderEditorialDetailView() {
   if (applyBtn) {
     applyBtn.style.display = (diff && diff.after_text && !diff.applied) ? "inline-flex" : "none";
   }
+  const openMatches = (d.content || "").match(/^\s*[-*]\s+\[\s\]\s+/gm) || [];
+  if (gwAllBtn) {
+    gwAllBtn.style.display = openMatches.length ? "inline-flex" : "none";
+    gwAllBtn.textContent = `🤖 Ghostwrite ALL ${openMatches.length} Open Actions (1-by-1)`;
+  }
 
   if (_activeEditorialTab === "narrative") {
     let html = renderMarkdown(d.content || "(Empty report)");
     html = html.replace(/<li>\s*\[\s\]\s*(.*?)<\/li>/gi, (_, txt) => {
-      const clean = txt.replace(/<[^>]+>/g, "").trim().slice(0, 65);
-      return `<li style="list-style:none;margin-left:-14px;"><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;"><input type="checkbox" onclick="resolveEditorialAction('${escAttr(d.path)}','${escAttr(clean)}')" /><span>${txt}</span></label></li>`;
+      const clean = txt.replace(/<[^>]+>/g, "").trim();
+      const shortMatch = clean.slice(0, 65);
+      return `<li style="list-style:none;margin-left:-14px;margin-bottom:8px;">
+        <div style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;background:rgba(255,255,255,0.02);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+          <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1;">
+            <input type="checkbox" onclick="resolveEditorialAction('${escAttr(d.path)}','${escAttr(shortMatch)}')" />
+            <span>${txt}</span>
+          </label>
+          <button class="btn sm" style="flex-shrink:0;" onclick="ghostwriteEditorActions(['${escAttr(shortMatch)}'])" title="Ask the Ghostwriter to fix this single action">✍️ Fix with Ghostwriter</button>
+        </div>
+      </li>`;
     });
     html = html.replace(/<li>\s*\[[xX]\]\s*(.*?)<\/li>/gi, (_, txt) =>
-      `<li style="list-style:none;margin-left:-14px;opacity:0.65;text-decoration:line-through;">✅ ${txt}</li>`
+      `<li style="list-style:none;margin-left:-14px;opacity:0.65;text-decoration:line-through;margin-bottom:4px;">✅ ${txt}</li>`
     );
     el.innerHTML = html;
   } else if (_activeEditorialTab === "markup") {
@@ -2326,6 +2341,28 @@ function renderEditorialDetailView() {
       el.innerHTML = `<div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;">Red strikethrough = removed · Green underline = added</div>` + diff.markup_html;
     }
   }
+}
+
+async function ghostwriteEditorActions(actionItems = ["ALL"]) {
+  if (!_activeEditorialDetail?.path) return toast("Select an editor report first");
+  const isAll = actionItems.length === 1 && actionItems[0] === "ALL";
+  if (isAll && !confirm("Ask the Ghostwriter to process ALL open editor actions in this report sequentially, one at a time?\n\nEach fix updates the chapter, records a Narrative Markup Effect, ticks off the action, and pushes to GitHub.")) return;
+  const res = await api("/api/ai/apply-editor-actions", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      review_path: _activeEditorialDetail.path,
+      action_items: actionItems,
+      model: document.getElementById("aiModel")?.value || "smart",
+      skill_ids: workflowStageSkills.stage_4_author || Array.from(selectedSkillIds),
+    }),
+  });
+  toast(isAll ? "Ghostwriter batch (1-by-1) started!" : "Ghostwriter fix started!");
+  _pollReviewJob(res.job_id, "editLiveBox", async () => {
+    await viewSavedEditorial(_activeEditorialDetail.path);
+    await loadSavedReviews();
+    await loadEditorialChapter();
+  });
 }
 
 async function resolveEditorialAction(reviewPath, itemMatch) {
@@ -2375,7 +2412,10 @@ async function _pollReviewJob(jobId, liveBoxId, onDone) {
         box.innerHTML = `
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <strong style="color:var(--accent);">${esc(j.progress || j.status)}</strong>
-            <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              ${j.status === "running" ? `<button class="btn danger sm" onclick="cancelAutopilotJob('${escAttr(jobId)}')">⏹ Stop</button>` : ""}
+              <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+            </div>
           </div>
           ${thoughtsHtml}
         `;

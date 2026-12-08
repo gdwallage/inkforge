@@ -574,7 +574,8 @@
           <button id="edTab-narrative" class="page-tab active" onclick="switchEditorialTab('narrative')">📝 Narrative Report</button>
           <button id="edTab-markup" class="page-tab" onclick="switchEditorialTab('markup')">✨ Markup Effect (Narrative)</button>
           <button id="edTab-redline" class="page-tab" onclick="switchEditorialTab('redline')">🖍️ Inline Redline</button>
-          <button id="edApplySavedBtn" class="btn primary sm" style="margin-left:auto;display:none;" onclick="applySavedEditorialDiff()">✅ Apply Edits to Chapter</button>
+          <button id="edGhostwriteAllBtn" class="btn primary sm" style="margin-left:auto;display:none;" onclick="ghostwriteEditorActions(['ALL'])" title="Have the Ghostwriter process every open action in this report sequentially, one at a time">🤖 Ghostwrite ALL Open Actions (1-by-1)</button>
+          <button id="edApplySavedBtn" class="btn primary sm" style="display:none;" onclick="applySavedEditorialDiff()">✅ Apply Edits to Chapter</button>
         </div>
         <div id="editOutput" class="transcript-box md-preview" style="min-height:42vh;">Select a saved editorial report above or run an Editor Style to view the narrative critique &amp; markup effect.</div>
       </div>

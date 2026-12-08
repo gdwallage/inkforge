@@ -2159,6 +2159,219 @@ async def start_reader_review_job(req: ReaderReviewJobReq):
     return {"job_id": job_id, "status": "running"}
 
 
+class ApplyEditorActionsReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    review_path: str
+    action_items: List[str] = []  # Empty or ["ALL"] -> process every open `- [ ]` item one at a time
+    model: Optional[str] = "smart"
+    skill_ids: List[str] = []
+
+
+def _resolve_action_target_chapters(series_id: str, book_id: str, action_line: str, fallback_ch_path: str = "") -> List[Path]:
+    """Finds which chapter file(s) a `- [ ]` editor action refers to."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    b_dir = (s_dir / book_id) if book_id else None
+    if not b_dir or not b_dir.exists():
+        all_b = _sorted_book_dirs(s_dir)
+        b_dir = all_b[0][1] if all_b else None
+    if not b_dir:
+        return []
+
+    chs = _sorted_chapter_files(b_dir)
+    matched: List[Path] = []
+    seen: set[str] = set()
+
+    # 1. Exact stem match (e.g. 01-the-running-balance, 23-the-laptop-breakthrough)
+    for _, fp, _ in chs:
+        if fp.stem in action_line:
+            if str(fp) not in seen:
+                matched.append(fp)
+                seen.add(str(fp))
+
+    # 2. Explicit chapter numbers (e.g. "Chapters 2, 3, 4..." or "Chapter 19")
+    if not matched:
+        nums_found = set(int(n) for n in re.findall(r"\b(?:Chapters?|Ch\.?)\s*#?(\d+)\b", action_line, flags=re.IGNORECASE))
+        # Also catch comma-separated lists after "Chapters "
+        m_list = re.search(r"\bChapters?\s+([\d,\s]+(?:and\s+\d+)?)", action_line, flags=re.IGNORECASE)
+        if m_list:
+            for n in re.findall(r"\d+", m_list.group(1)):
+                nums_found.add(int(n))
+        for cnum, fp, _ in chs:
+            if cnum in nums_found and str(fp) not in seen:
+                matched.append(fp)
+                seen.add(str(fp))
+
+    # 3. Fallback to report's chapter_path
+    if not matched and fallback_ch_path:
+        cand = safe_subpath(BOOKS_DIR, fallback_ch_path)
+        if cand.exists() and cand.is_file():
+            matched.append(cand)
+    return matched
+
+
+async def _run_apply_editor_actions_job(job_id: str, req: ApplyEditorActionsReq):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        rev_file = safe_subpath(BOOKS_DIR, req.review_path)
+        if not rev_file.exists():
+            raise RuntimeError("Editor report not found")
+        raw_rev = rev_file.read_text(encoding="utf-8", errors="ignore")
+        rmeta, rbody = parse_frontmatter(raw_rev)
+        book_id = str(rmeta.get("book_id") or "")
+        fallback_ch = str(rmeta.get("chapter_path") or "")
+        selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+
+        all_open = [
+            re.sub(r"^\s*[-*]\s+\[\s\]\s+", "", ln).strip()
+            for ln in rbody.splitlines()
+            if re.match(r"^\s*[-*]\s+\[\s\]\s+", ln)
+        ]
+        if not req.action_items or req.action_items == ["ALL"]:
+            targets = all_open
+        else:
+            targets = []
+            for req_item in req.action_items:
+                hit = next((a for a in all_open if req_item.lower() in a.lower() or a.lower() in req_item.lower()), None)
+                targets.append(hit or req_item)
+
+        if not targets:
+            job.update(status="done", progress="No open editor actions to process.", summary="All actions are already complete!")
+            return
+
+        done_count = 0
+        for idx, action_text in enumerate(targets, start=1):
+            if job_id in CANCELLED_JOBS:
+                break
+            job["progress"] = f"Action {idx}/{len(targets)}: Locating target chapter(s)..."
+            job["thoughts"].append(f"✍️ **Action {idx}/{len(targets)}:** {action_text[:220]}")
+
+            ch_files = _resolve_action_target_chapters(req.series_id, book_id, action_text, fallback_ch)
+            if not ch_files:
+                job["thoughts"].append(f"⚠️ Skipped action {idx} (no matching chapter file found).")
+                continue
+
+            for cf in ch_files:
+                if job_id in CANCELLED_JOBS:
+                    break
+                cmeta, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+                wc = word_count(cbody)
+                ch_title = str(cmeta.get("title") or cf.stem)
+                job["progress"] = f"Action {idx}/{len(targets)}: Ghostwriter editing {cf.name}..."
+                cont_win = _build_chapter_continuity_window(cf)
+
+                # Chunk large chapters safely so nothing is ever truncated
+                paras = [p for p in cbody.split("\n\n") if p.strip()]
+                chunks: List[str] = []
+                cur_c: List[str] = []
+                cur_w = 0
+                for p in paras:
+                    pw = len(p.split())
+                    if cur_c and cur_w + pw > 1600:
+                        chunks.append("\n\n".join(cur_c))
+                        cur_c = [p]
+                        cur_w = pw
+                    else:
+                        cur_c.append(p)
+                        cur_w += pw
+                if cur_c:
+                    chunks.append("\n\n".join(cur_c))
+
+                updated_chunks: List[str] = []
+                for ch_i, chunk in enumerate(chunks, 1):
+                    if len(chunk.split()) < 25:
+                        updated_chunks.append(chunk)
+                        continue
+                    try:
+                        res = await run_ai(
+                            AIGenerateReq(
+                                series_id=req.series_id,
+                                mode="polish",
+                                model=selected_model,
+                                heat_level=int(cmeta.get("heat_level") or 1),
+                                instruction=(
+                                    f"You are InkForge's Ghostwriter executing ONE specific Editor Action on segment {ch_i}/{len(chunks)} of '{ch_title}'.\n"
+                                    f"EDITOR ACTION TO APPLY:\n{action_text}\n\n"
+                                    "Rules:\n"
+                                    "- Apply this fix surgically wherever relevant in this segment.\n"
+                                    "- Keep all unaffected scenes, dialogue, British English voice, and length intact.\n"
+                                    "- Return ONLY the complete revised segment prose (no preamble or commentary).\n\n"
+                                    + (f"=== LIVE CONTINUITY WINDOW ===\n{cont_win}" if cont_win else "")
+                                ),
+                                current_text=chunk,
+                                skill_ids=req.skill_ids,
+                                include_kb=True,
+                                include_research=False,
+                            )
+                        )
+                        out = (res.get("output") or "").strip()
+                        low = out.lower()
+                        bad_prefix = low.startswith(("here is", "here's", "i have", "sure,", "certainly", "note:", "```"))
+                        min_ratio = 0.50 if any(k in action_text.lower() for k in ("cut ", "strip ", "remove ", "duplicate")) else 0.72
+                        if out and not bad_prefix and len(out.split()) >= int(len(chunk.split()) * min_ratio):
+                            updated_chunks.append(out)
+                        else:
+                            updated_chunks.append(chunk)
+                    except Exception:
+                        updated_chunks.append(chunk)
+
+                new_body = "\n\n".join(updated_chunks)
+                if new_body.strip() and new_body != cbody:
+                    cf.write_text(dump_frontmatter(cmeta, new_body), encoding="utf-8")
+                    # Save Narrative Markup Effect for this edit
+                    nm = await _generate_narrative_markup_effect(
+                        req.series_id, f"Ghostwriter Action: {action_text[:60]}", cbody, new_body, model=selected_model
+                    )
+                    rel_ch = cf.relative_to(BOOKS_DIR).as_posix()
+                    _save_editorial_bundle(
+                        series_id=req.series_id,
+                        book_id=book_id,
+                        chapter_path=rel_ch,
+                        chapter_title=ch_title,
+                        chapter_stem=cf.stem,
+                        style_id=str(rmeta.get("style") or "continuity_audit"),
+                        style_label=str(rmeta.get("style_label") or "Editor Action Fix"),
+                        narrative_md=f"Processed Editor Action:\n- [x] {action_text}",
+                        narrative_markup_md=nm,
+                        before_text=cbody,
+                        after_text=new_body,
+                        applied=True,
+                    )
+                    job["thoughts"].append(f"✅ Updated **{cf.name}** ({word_count(new_body):,} words).")
+
+            # Mark this action item resolved (`- [x]`) in the Editor Report
+            resolve_review_item(ResolveReviewReq(review_path=req.review_path, item_match=action_text[:55]))
+            done_count += 1
+
+        was_cancelled = job_id in CANCELLED_JOBS
+        CANCELLED_JOBS.discard(job_id)
+        job.update(
+            status="done",
+            progress="Stopped by user" if was_cancelled else f"Completed {done_count}/{len(targets)} Editor Actions!",
+            last_report_path=req.review_path,
+            summary=f"{'Stopped early' if was_cancelled else 'Completed'} {done_count} of {len(targets)} editor action(s) one by one and synced to GitHub.",
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Ghostwriter action error: {e}")
+
+
+@app.post("/api/ai/apply-editor-actions")
+async def start_apply_editor_actions(req: ApplyEditorActionsReq):
+    job_id = uuid.uuid4().hex[:12]
+    count_label = "ALL open actions" if (not req.action_items or req.action_items == ["ALL"]) else f"{len(req.action_items)} action"
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Ghostwriter Fix ({count_label})",
+        "target": "apply_editor_actions",
+        "status": "running",
+        "progress": f"Starting Ghostwriter ({count_label} one at a time)...",
+        "thoughts": [],
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_apply_editor_actions_job(job_id, req))
+    return {"job_id": job_id, "status": "running"}
+
+
 # ---------------------------------------------------------------------------
 # AI Authoring, Polish & Continuity Audit (via LiteLLM)
 # ---------------------------------------------------------------------------
