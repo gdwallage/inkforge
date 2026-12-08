@@ -3509,6 +3509,23 @@ function renderUnifiedJobs() {
     toggleBtn.textContent = ms.worker_paused ? "▶️ Resume Media Worker" : "⏸️ Pause Media Worker";
   }
 
+  const runningStudio = studio.filter(j => j.status === "running").length;
+  const activeCount = runningStudio + (ms.processing || 0);
+  const queuedCount = ms.queued || 0;
+  const remChunks = Math.max(0, (ms.total_chunks || 0) - (ms.embedded_chunks || 0));
+  const errCount = studio.filter(j => ["error", "interrupted"].includes(j.status)).length + (ms.error || 0);
+  const strip = document.getElementById("jobsQueueStrip");
+  if (strip) {
+    strip.innerHTML = `
+      <span class="pill" style="border-color:#f59e0b;color:#f59e0b;">🟢 Active: <strong>${activeCount.toLocaleString()}</strong></span>
+      <span class="pill" style="border-color:#60a5fa;color:#60a5fa;">📥 Queue Size: <strong>${queuedCount.toLocaleString()}</strong></span>
+      <span class="pill" style="border-color:#38bdf8;color:#38bdf8;">⏳ Waiting (Scheduled Embeds): <strong>${queuedCount.toLocaleString()}</strong> jobs · <strong>${remChunks.toLocaleString()}</strong> chunks</span>
+      <span class="pill" style="border-color:#4ade80;color:#4ade80;">✅ Ready: <strong>${(ms.ready || 0).toLocaleString()}</strong></span>
+      <span class="pill" style="border-color:${errCount ? "#f87171" : "var(--border)"};color:${errCount ? "#f87171" : "var(--muted)"};">🔴 Errors: <strong>${errCount}</strong></span>
+      <span class="pill">🔔 Unread: <strong>${data.unread_count || 0}</strong></span>
+    `;
+  }
+
   const combined = [
     ...worker.map(w => ({ ...w, _kind: "worker" })),
     ...studio.map(j => ({ ...j, _kind: "studio" })),
