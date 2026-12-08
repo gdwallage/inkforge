@@ -5237,10 +5237,21 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
             s_dir = safe_subpath(BOOKS_DIR, s_id)
             wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
             book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
-            if req.book_id and req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"}:
+            if req.book_id and req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"}:
                 book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
-            elif req.action in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"} and book_dirs:
+            elif req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"} and book_dirs:
                 book_dirs = book_dirs[:1]
+
+            if req.action == "master_write_book" and job_id not in CANCELLED_JOBS:
+                job["progress"] = f"MASTER [1/4]: Harmonising Story World for {s_id}..."
+                await _run_harmonise_job(job_id + "-harm", s_id, "all", "planner-deep") if False else None
+                try:
+                    harm_id = uuid.uuid4().hex[:12]
+                    AUGMENT_JOBS[harm_id] = {"job_id": harm_id, "status": "running", "progress": "", "summary": "", "error": None}
+                    await _run_harmonise_job(harm_id, s_id, "all", "planner-deep")
+                    completed_items.append("MASTER 1/4: Harmonised Story World")
+                except Exception as e:
+                    completed_items.append(f"MASTER Harmonise skip: {e}")
 
             for b_dir in book_dirs:
                 if job_id in CANCELLED_JOBS:
@@ -5253,7 +5264,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 ch_files = [fp for _, fp, _ in _sorted_chapter_files(b_dir)]
 
                 # Auto-plan chapters if requested or if a book has <= 1 chapter
-                if req.action == "plan_all_books" or (req.action.startswith("ghostwrite") and len(ch_files) <= 1):
+                if req.action == "plan_all_books" or (req.action in {"master_write_book"} or req.action.startswith("ghostwrite")) and len(ch_files) <= 1:
                     job["progress"] = f"Planning chapters for {s_id} / {b_id}..."
                     try:
                         pr = await ai_plan_chapters(
@@ -5279,7 +5290,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                     cmeta, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
                     wc = word_count(cbody)
 
-                    if req.action.startswith("ghostwrite"):
+                    if req.action.startswith("ghostwrite") or req.action == "master_write_book":
                         if idx < max(1, int(req.start_chapter or 1)):
                             continue
                         # If chapter is already substantially drafted (>= 1500 words):
@@ -5487,6 +5498,16 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice="bf_emma", speed=1.0, soundtrack="noir_ambient")
                         )
                         completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
+
+                if req.action == "master_write_book" and job_id not in CANCELLED_JOBS:
+                    for m_act, m_lbl in [("editorial_book", "MASTER 3/4: Editorial Review"), ("reader_review_book", "MASTER 4/4: Reader Review & Score")]:
+                        if job_id in CANCELLED_JOBS:
+                            break
+                        job["progress"] = f"{m_lbl} ({b_id})..."
+                        sub_id = uuid.uuid4().hex[:12]
+                        AUGMENT_JOBS[sub_id] = {"job_id": sub_id, "status": "running", "progress": "", "summary": "", "error": None}
+                        await _run_autopilot_job(sub_id, AutopilotReq(series_id=s_id, book_id=b_id, action=m_act, model=req.model))
+                        completed_items.append(f"{m_lbl} complete for {b_id}")
 
         was_cancelled = job_id in CANCELLED_JOBS
         CANCELLED_JOBS.discard(job_id)

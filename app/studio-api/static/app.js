@@ -175,7 +175,7 @@ function goView(v) {
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
   if (v === "authors") loadAuthors();
   if (v === "dashboard") loadDashboard();
-  if (v === "autopilot") loadAutopilotJobsPanel();
+  if (v === "autopilot") { loadAutopilotJobsPanel(); renderAutopilotChecklist(); }
   if (v === "pipeline") renderPipelineView();
   if (v === "idea") loadIdeaDoc("bible");
   if (v === "world") loadOntologyGraph();
@@ -319,34 +319,189 @@ async function loadWorkflowPlan() {
   }
 }
 
-function renderPipelineView() {
+async function renderPipelineView() {
   const wrap = document.getElementById("pipelineStageList");
   if (!wrap) return;
-  wrap.innerHTML = WORKFLOW_STAGES.map(st => {
+  wrap.innerHTML = `<div style="color:var(--muted);padding:16px;">Loading live workflow progress...</div>`;
+  let dash = null;
+  try {
+    dash = await api(`/api/dashboard?series_id=${encodeURIComponent(currentSeriesId)}&book_id=${encodeURIComponent(currentBookId || "")}`);
+  } catch (e) {
+    console.warn("renderPipelineView dash:", e);
+  }
+  const p = dash?.pillars || {};
+  const r = dash?.research || {};
+  const m = dash?.manuscript || {};
+
+  const stageDefs = [
+    {
+      num: "0", view: "research", skillKey: null,
+      title: "Setup, Research & Uploads",
+      desc: "Ingest your own uploads/biographies and /srv/media books, audiobooks & videos into pgvector RAG.",
+      steps: [
+        { label: "Sync /srv/media Library", done: (r.ready || 0) > 0, kind: "proc", btn: "⚡ Sync", fn: "goView('research');openResearchPage('sync')" },
+        { label: "Upload & Store Author Notes / Docs", done: (p.uploads?.count || 0) > 0 || (p.characters?.count || 0) > 0, kind: "proc", btn: "📄 Uploads", fn: "openAugmentModal('library')" },
+        { label: "Vector RAG Search Ready", done: (r.embedded_chunks || 0) > 0, kind: "view", btn: "🔎 Search RAG", fn: "goView('research');openResearchPage('search')" },
+      ],
+    },
+    {
+      num: "1", view: "idea", skillKey: "stage_1_idea",
+      title: "Idea, Concept & Mandatory Ground Rules",
+      desc: "Set your Series Bible, Book Outline, and non-negotiable Ground Rules before AI writes a word.",
+      steps: [
+        { label: "Series Plan / Bible", done: (p.series_bible?.words || 0) >= 60, kind: "view", btn: "📖 Open Bible", fn: "goView('idea');loadIdeaDoc('bible')" },
+        { label: "Mandatory Ground Rules (UK Law, Plain English)", done: Boolean(p.ground_rules?.exists), kind: "view", btn: "⚖️ Ground Rules", fn: "goView('idea');loadIdeaDoc('rules')" },
+        { label: "Active Book Outline", done: (p.book_outline?.words || 0) >= 40, kind: "ai", btn: "📘 Book Outline", fn: "goView('idea');loadIdeaDoc('book')" },
+      ],
+    },
+    {
+      num: "2", view: "world", skillKey: "stage_2_world",
+      title: "Story World & Pre-Ghostwrite Harmonisation",
+      desc: "Build Characters, Nested Locations & Relationships, then let AI harmonise stitched notes.",
+      steps: [
+        { label: `Characters (${p.characters?.count || 0})`, done: (p.characters?.count || 0) >= 4, kind: "view", btn: "👤 Characters", fn: "goView('characters')" },
+        { label: `Nested Locations (${p.locations?.count || 0})`, done: (p.locations?.count || 0) >= 3, kind: "view", btn: "📍 Locations", fn: "goView('locations')" },
+        { label: `Relationships (${p.relationships?.count || 0})`, done: (p.relationships?.count || 0) >= 3, kind: "view", btn: "🔗 Relationships", fn: "goView('relationships')" },
+        { label: "Harmonise Stitched Notes into Clean Prose", done: Boolean(p.harmonised), kind: "ai", btn: "🤖 Harmonise (AI)", fn: "runPreGhostwriteHarmonise('all')" },
+      ],
+    },
+    {
+      num: "3", view: "plotlines", skillKey: "stage_3_plan",
+      title: "Plotlines & Chapter Beat Architecture",
+      desc: "Map cross-cutting Plotlines and generate chapter beat sheets for the active Book.",
+      steps: [
+        { label: `Plotlines & Threads (${p.plotlines?.count || 0})`, done: (p.plotlines?.count || 0) >= 2, kind: "view", btn: "🧵 Plotlines", fn: "goView('plotlines')" },
+        { label: `Chapters Planned (${m.chapters_total || 0})`, done: (m.chapters_total || 0) >= 8, kind: "ai", btn: "🤖 Plan Chapters (AI)", fn: "runAutopilot('plan_all_books')" },
+      ],
+    },
+    {
+      num: "4", view: "authoring", skillKey: "stage_4_author",
+      title: "Ghostwriting (Drafting the Manuscript)",
+      desc: "Draft chapters paragraph-by-paragraph or via 1-Click Ghostwrite using Ground Rules & RAG.",
+      steps: [
+        { label: `Drafted Words (${(m.words || 0).toLocaleString()} / ${(m.target_words || 85000).toLocaleString()})`, done: (m.words || 0) >= 40000, kind: "ai", btn: "🤖 Ghostwrite Book (AI)", fn: "runAutopilot('ghostwrite_book')" },
+        { label: "Interactive Chapter Editor", done: (m.chapters_drafted || 0) > 0, kind: "view", btn: "✍️ Open Manuscript", fn: "goView('authoring')" },
+      ],
+    },
+    {
+      num: "5", view: "editorial", skillKey: "stage_5_edit",
+      title: "Editorial Review, Markup & Action Fixes",
+      desc: "Run Editor Styles for Narrative Markup reports, then let Ghostwriter fix open `- [ ]` actions 1-by-1.",
+      steps: [
+        { label: "Run Editor Style Reports", done: (p.reviews?.editorial || 0) > 0, kind: "ai", btn: "🤖 Editor Review (AI)", fn: "goView('editorial')" },
+        { label: `Resolve Open Editor Actions (${p.reviews?.open_actions ?? "?"} open)`, done: (p.reviews?.editorial || 0) > 0 && (p.reviews?.open_actions || 0) === 0, kind: "ai", btn: "✍️ Fix Actions (AI)", fn: "goView('editorial')" },
+      ],
+    },
+    {
+      num: "6", view: "review", skillKey: "stage_6_review",
+      title: "Reader Panel Review & Scoring",
+      desc: "Run the 5 simulated Reader Personas to get narrative feedback and /10 book scores.",
+      steps: [
+        { label: "Run Reader Style Reviews & Scores", done: (p.reviews?.reader || 0) > 0, kind: "ai", btn: "🤖 Reader Reviews (AI)", fn: "goView('review')" },
+      ],
+    },
+    {
+      num: "7", view: "publish", skillKey: null,
+      title: "Publish, EPUB & Private GitHub",
+      desc: "Publish to books.wallage.org.uk, export EPUB/Substack, and verify GitHub sync.",
+      steps: [
+        { label: "Publish Book & Build EPUB", done: (m.published_books || 0) > 0, kind: "proc", btn: "🌐 Publish (Process)", fn: "goView('publish')" },
+      ],
+    },
+  ];
+
+  // Find first incomplete step as "DO THIS NEXT"
+  let nextStep = null;
+  for (const st of stageDefs) {
+    const todo = st.steps.find(s => !s.done);
+    if (todo) { nextStep = { stage: st, step: todo }; break; }
+  }
+
+  const legendHtml = `<div class="btn-legend">
+    <strong>Button Key:</strong>
+    <span><span class="legend-dot" style="background:var(--accent);"></span><strong>Amber = AI Task</strong> (calls LLM)</span>
+    <span><span class="legend-dot" style="background:#38bdf8;"></span><strong>Blue = System Process</strong> (sync / export / build)</span>
+    <span><span class="legend-dot" style="background:var(--surface-2);border:1px solid var(--border-strong);"></span><strong>Dark = Open / View</strong></span>
+  </div>`;
+
+  const masterHtml = `<div class="card" style="padding:14px 16px;border-color:rgba(245,158,11,0.55);background:var(--accent-soft);flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+    <div>
+      <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">🚀 Master Pipeline (Active Book Only)</div>
+      <strong style="font-size:0.95rem;">Harmonise → Plan → Ghostwrite → Editor → Reader Score</strong>
+    </div>
+    <button class="btn primary sm" onclick="runAutopilot('master_write_book')">🚀 MASTER: Write Whole Book (AI)</button>
+  </div>`;
+
+  const nextHtml = nextStep
+    ? `<div class="card" style="padding:14px 16px;border-color:rgba(245,158,11,0.45);background:var(--accent-soft);flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">👉 Do This Next · Stage ${nextStep.stage.num}</div>
+          <strong style="font-size:0.95rem;">${esc(nextStep.step.label)}</strong>
+        </div>
+        <button class="btn ${nextStep.step.kind === 'ai' ? 'primary' : nextStep.step.kind === 'proc' ? 'proc' : ''} sm" onclick="${nextStep.step.fn}">${esc(nextStep.step.btn)}</button>
+      </div>`
+    : `<div class="card" style="padding:14px 16px;border-color:rgba(16,185,129,0.45);"><strong>✅ All Workflow Stages Complete!</strong></div>`;
+
+  const cardsHtml = stageDefs.map(st => {
+    const doneCount = st.steps.filter(s => s.done).length;
+    const allDone = doneCount === st.steps.length;
+    const badge = allDone
+      ? `<span class="pill pub">✅ Done (${doneCount}/${st.steps.length})</span>`
+      : doneCount > 0
+        ? `<span class="pill" style="color:var(--accent);border-color:var(--accent);">⏳ ${doneCount}/${st.steps.length}</span>`
+        : `<span class="pill">⭕ 0/${st.steps.length}</span>`;
     const skCount = st.skillKey ? (workflowStageSkills[st.skillKey] || []).length : 0;
     const skBtn = st.skillKey
       ? `<button class="btn sm" onclick="event.stopPropagation();openSkillsModal('${st.skillKey}')">🧩 ${skCount} skills</button>`
       : "";
-    const subsHtml = (st.subs || []).map(sub =>
-      `<button class="page-tab" style="padding:5px 10px;font-size:0.76rem;" onclick="event.stopPropagation();${sub.fn}">${esc(sub.label)}</button>`
-    ).join("");
-    return `<div class="stage-card" style="flex-direction:column;align-items:stretch;gap:10px;" onclick="goView('${st.view}')">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+    const stepsHtml = st.steps.map(s => {
+      const cls = s.kind === "ai" ? "primary" : s.kind === "proc" ? "proc" : "";
+      return `<div class="substep-row" onclick="event.stopPropagation();">
+        <span>${s.done ? "✅" : "⭕"} <strong>${esc(s.label)}</strong></span>
+        <button class="btn ${cls} sm" onclick="${s.fn}">${esc(s.btn)}</button>
+      </div>`;
+    }).join("");
+    return `<div class="stage-card" style="flex-direction:column;align-items:stretch;gap:10px;cursor:default;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;" onclick="goView('${st.view}')">
         <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
-          <div class="stage-num">${st.num}</div>
+          <div class="stage-num" style="${allDone ? 'background:rgba(16,185,129,0.2);color:var(--green);' : ''}">${allDone ? "✓" : st.num}</div>
           <div class="item-main">
             <div class="item-title">${esc(st.title)}</div>
             <div class="item-sub" style="white-space:normal;">${esc(st.desc)}</div>
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${badge}
           ${skBtn}
-          <span class="item-chev">›</span>
+          <button class="btn sm" onclick="event.stopPropagation();goView('${st.view}')">Open ›</button>
         </div>
       </div>
-      ${subsHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;padding-left:46px;">${subsHtml}</div>` : ""}
+      <div style="display:flex;flex-direction:column;gap:6px;padding-left:46px;">${stepsHtml}</div>
     </div>`;
   }).join("");
+
+  wrap.innerHTML = masterHtml + legendHtml + nextHtml + cardsHtml;
+}
+
+async function renderAutopilotChecklist() {
+  try {
+    const dash = await api(`/api/dashboard?series_id=${encodeURIComponent(currentSeriesId)}&book_id=${encodeURIComponent(currentBookId || "")}`);
+    const p = dash?.pillars || {};
+    const r = dash?.research || {};
+    const m = dash?.manuscript || {};
+    const setBadge = (id, stateText, isDone) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.textContent = stateText;
+      el.className = isDone ? "pill pub" : "pill";
+    };
+    setBadge("ap-badge-1", (r.ready || 0) > 0 && p.harmonised ? "✅ Ready" : (r.ready || 0) > 0 ? "⏳ Synced (Harmonise Next)" : "⭕ To Do", (r.ready || 0) > 0 && p.harmonised);
+    setBadge("ap-badge-2", (m.chapters_total || 0) >= 8 ? `✅ ${m.chapters_total} chs` : "⭕ To Do", (m.chapters_total || 0) >= 8);
+    setBadge("ap-badge-3", (m.words || 0) >= 40000 ? `✅ ${(m.words || 0).toLocaleString()}w` : (m.words || 0) > 0 ? `⏳ ${(m.words || 0).toLocaleString()}w` : "⭕ To Do", (m.words || 0) >= 40000);
+    setBadge("ap-badge-4", (p.reviews?.editorial || 0) > 0 && (p.reviews?.reader || 0) > 0 ? "✅ Reviewed" : (p.reviews?.editorial || 0) > 0 ? "⏳ Editor Done" : "⭕ To Do", (p.reviews?.editorial || 0) > 0 && (p.reviews?.reader || 0) > 0);
+  } catch (e) {
+    console.warn("renderAutopilotChecklist:", e);
+  }
 }
 
 function getActiveSeriesObj() {
@@ -2617,6 +2772,7 @@ async function saveUploadEdit(slug, runTarget = "") {
 
 async function runAutopilot(action) {
   const labels = {
+    master_write_book: "MASTER PIPELINE (Active Book Only): Harmonise World -> Plan Chapters (if needed) -> Ghostwrite all undrafted chapters -> AI Editor Review -> AI Reader Score",
     plan_all_books: "AI-plan all chapters across every book in this series",
     ghostwrite_book: "Ghostwrite ALL undrafted chapters in the active Book (or rewrite chapters with open reviews)",
     ensemble_book: "Multi-model compare/contrast & merge across every chapter in the active Book (writes compare reports to kb/reviews/)",
