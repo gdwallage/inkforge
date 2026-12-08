@@ -5286,13 +5286,13 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 for idx, cf in enumerate(ch_files, start=1):
                     if job_id in CANCELLED_JOBS:
                         break
+                    if idx < max(1, int(req.start_chapter or 1)):
+                        continue
                     rel_path = f"{s_id}/{b_id}/chapters/{cf.name}"
                     cmeta, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
                     wc = word_count(cbody)
 
                     if req.action.startswith("ghostwrite") or req.action == "master_write_book":
-                        if idx < max(1, int(req.start_chapter or 1)):
-                            continue
                         # If chapter is already substantially drafted (>= 1500 words):
                         # Re-WRITE it in place if there are open side-linked editor/reader review comments or rewrite_existing is True!
                         if wc >= 1500:
