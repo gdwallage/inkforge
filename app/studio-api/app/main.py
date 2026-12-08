@@ -5947,8 +5947,10 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                 vv_ready = _vr.status_code == 200 and bool(_vr.json().get("loaded"))
                         except Exception:
                             pass
+                        author_voice = _resolve_series_author_voice(s_id)
+                        use_voice = author_voice if (not author_voice.startswith("vv_") or vv_ready) else "bf_emma"
                         ares = await generate_chapter_audio(
-                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice=("vv_emma" if vv_ready else "bf_emma"), speed=1.0, soundtrack="noir_ambient")
+                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice=use_voice, speed=1.0, soundtrack="noir_ambient")
                         )
                         completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
 
@@ -7146,9 +7148,35 @@ def _chunk_spoken_text(text: str, max_chars: int = 1500) -> List[str]:
 class ChapterAudioReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
-    voice: str = "vv_emma"
+    voice: Optional[str] = None
     speed: float = 1.0
     soundtrack: str = "noir_ambient"
+
+
+class VoicePreviewReq(BaseModel):
+    voice: str = "vv_emma"
+    text: str = ""
+
+
+def _resolve_series_author_voice(series_id: str) -> str:
+    """Resolve the linked Author Persona's voice_tts_id for a series, defaulting to vv_emma."""
+    if not AUTHORS_DIR.exists():
+        return "vv_emma"
+    fallback_voice = ""
+    for a_dir in sorted(AUTHORS_DIR.iterdir()):
+        if not a_dir.is_dir() or not (a_dir / "persona.md").exists():
+            continue
+        item = _read_author_persona(a_dir)
+        meta = item.get("meta") or {}
+        v = str(meta.get("voice_tts_id") or "").strip()
+        if v and not fallback_voice:
+            fallback_voice = v
+        linked = meta.get("linked_series") or []
+        if isinstance(linked, str):
+            linked = [x.strip() for x in linked.split(",") if x.strip()]
+        if series_id in linked and v:
+            return v
+    return fallback_voice or "vv_emma"
 
 
 SOUNDTRACK_PRESETS = [
@@ -7265,6 +7293,53 @@ async def list_audio_voices():
     }
 
 
+@app.post("/api/audio/preview")
+async def preview_narrator_voice(req: VoicePreviewReq):
+    """Synthesise (and cache) a short narrator voice audition clip for Persona / Studio preview."""
+    voice_id = re.sub(r"[^a-zA-Z0-9_-]", "", (req.voice or "vv_emma").strip()) or "vv_emma"
+    custom_text = (req.text or "").strip()
+    cache_file = PUBLISHED_AUDIO_DIR / "_previews" / f"{voice_id}.mp3"
+    if not custom_text and cache_file.exists() and cache_file.stat().st_size > 1000:
+        return {
+            "ok": True,
+            "url": f"/api/audio/file/_previews/{voice_id}.mp3",
+            "voice": voice_id,
+            "cached": True,
+            "bytes": cache_file.stat().st_size,
+        }
+    sample_text = custom_text or (
+        "Rain tapped against the study window as she turned the final page, "
+        "knowing the quiet street outside hid everything."
+    )
+    use_vv = voice_id.startswith("vv_")
+    base_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL
+    model_name = "vibevoice" if use_vv else "kokoro"
+    try:
+        async with httpx.AsyncClient(timeout=(120.0 if use_vv else 60.0)) as client:
+            r = await client.post(
+                f"{base_url}/audio/speech",
+                json={
+                    "model": model_name,
+                    "input": sample_text[:500],
+                    "voice": voice_id,
+                    "response_format": "mp3",
+                    "speed": 1.0,
+                },
+            )
+            r.raise_for_status()
+    except Exception as e:
+        raise HTTPException(502, f"Voice preview failed ({voice_id}): {e}")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(r.content)
+    return {
+        "ok": True,
+        "url": f"/api/audio/file/_previews/{voice_id}.mp3",
+        "voice": voice_id,
+        "cached": False,
+        "bytes": len(r.content),
+    }
+
+
 @app.post("/api/audio/chapter")
 async def generate_chapter_audio(req: ChapterAudioReq):
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
@@ -7276,7 +7351,9 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     if len(spoken) < 40:
         raise HTTPException(400, "Chapter has too little text to narrate")
 
-    voice_id = (req.voice or "vv_emma").strip()
+    voice_id = (req.voice or "").strip()
+    if not voice_id or voice_id == "auto":
+        voice_id = _resolve_series_author_voice(req.series_id)
     use_vibevoice = voice_id.startswith("vv_")
     base_url = VIBEVOICE_BASE_URL if use_vibevoice else TTS_BASE_URL
     model_name = "vibevoice" if use_vibevoice else "kokoro"

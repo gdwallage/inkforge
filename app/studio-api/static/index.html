@@ -787,9 +787,11 @@
                     <option value="bm_lewis">Lewis (UK M · Midlands)</option>
                   </optgroup>
                 </select>
+                <button id="auditionVoiceBtn" class="btn sm" onclick="auditionAuthorVoice()" title="Hear a quick sample of the selected voice">🔊 Audition Voice</button>
                 <button class="btn sm" onclick="narrateAuthorBio()">🎧 Narrate Bio Sample</button>
                 <button class="btn primary sm" onclick="saveAuthor()">💾 Save Persona</button>
               </div>
+              <div style="font-size:0.75rem;color:var(--muted);">Selected voice automatically applies to books &amp; audiobooks linked to this author.</div>
               <audio id="authorAudioPlayer" controls style="display:none;width:100%;height:32px;"></audio>
             </div>
           </div>

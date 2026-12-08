@@ -218,6 +218,7 @@ async function init() {
 
   await loadSkills();
   await refreshSeriesCatalog();
+  syncSeriesAuthorVoice();
   await loadWorkflowPlan();
   await loadDashboard();
   renderPipelineView();
@@ -628,6 +629,7 @@ async function onSeriesChange(newSeriesId) {
   activeEntityId.relationships = null;
   activeEntityId.plotlines = null;
   await refreshSeriesCatalog();
+  syncSeriesAuthorVoice();
   await loadWorkflowPlan();
   await reloadActiveView();
   toast("Switched series");
@@ -3257,6 +3259,7 @@ async function loadAuthors() {
       `).join("") || `<div style="color:var(--muted);padding:10px;">Click + Author to create your first pen name.</div>`;
     }
     if (currentAuthorId) await selectAuthor(currentAuthorId);
+    syncSeriesAuthorVoice();
   } catch (e) {
     console.warn("Author load warning:", e);
   }
@@ -3377,6 +3380,40 @@ async function uploadAuthorMedia(input) {
   input.value = "";
   toast("Media uploaded to Author Persona!");
   await loadAuthors();
+}
+
+async function auditionAuthorVoice() {
+  const voice = document.getElementById("authVoiceTts")?.value || "vv_emma";
+  const btn = document.getElementById("auditionVoiceBtn");
+  const orig = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "🔊 Loading..."; }
+  toast(`Auditioning ${voice}...`);
+  try {
+    const res = await api("/api/audio/preview", {
+      method: "POST",
+      body: JSON.stringify({ voice }),
+    });
+    const p = document.getElementById("authorAudioPlayer");
+    if (p) {
+      p.src = res.url + "?t=" + Date.now();
+      p.style.display = "block";
+      p.play().catch(() => {});
+    }
+    toast(`Playing ${voice}${res.cached ? " (cached)" : ""}`);
+  } catch (e) {
+    toast("Voice audition error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
+function syncSeriesAuthorVoice() {
+  const sel = document.getElementById("ttsVoiceSelect");
+  if (!sel || !authorsList?.length) return;
+  const linked = authorsList.find(a => Array.isArray(a.linked_series) && a.linked_series.includes(currentSeriesId)) || authorsList[0];
+  if (linked?.voice_tts_id && Array.from(sel.options).some(o => o.value === linked.voice_tts_id)) {
+    sel.value = linked.voice_tts_id;
+  }
 }
 
 async function narrateAuthorBio() {
