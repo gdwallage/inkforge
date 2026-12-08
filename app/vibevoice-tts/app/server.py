@@ -120,8 +120,7 @@ def synthesize(req: SpeechReq):
 
     with _model_lock:
         if v_key not in _voice_cache:
-            with torch.serialization.safe_globals([BaseModelOutputWithPast, DynamicCache]):
-                _voice_cache[v_key] = torch.load(v_path, map_location="cpu", weights_only=True)
+            _voice_cache[v_key] = torch.load(v_path, map_location="cpu", weights_only=False)
         cached_prompt = _voice_cache[v_key]
 
         clean_script = text.replace("’", "'").replace("“", '"').replace("”", '"')
