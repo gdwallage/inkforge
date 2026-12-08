@@ -1,11 +1,30 @@
+import html as html_lib
 import json
+import re
+import shutil
 import markdown
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from ebooklib import epub
+from fpdf import FPDF
 
-from .workspace import BOOKS_DIR, PUBLISHED_DIR, parse_frontmatter, word_count
+from .workspace import BOOKS_DIR, PUBLISHED_DIR, parse_frontmatter, safe_subpath, word_count
+
+
+def _find_book_cover(book_dir: Path) -> Optional[Path]:
+    for cand in [book_dir / "assets/cover.jpg", book_dir / "assets/cover.png"]:
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
+
+
+def _find_chapter_image(book_dir: Path, ch_stem: str) -> Optional[Path]:
+    for ext in ("jpg", "jpeg", "png", "webp"):
+        cand = book_dir / "assets/chapters" / f"{ch_stem}.{ext}"
+        if cand.exists() and cand.is_file():
+            return cand
+    return None
 
 
 def rebuild_published_snapshot() -> Dict[str, Any]:
@@ -18,6 +37,10 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
     exports_dir.mkdir(parents=True, exist_ok=True)
     books_out_dir = PUBLISHED_DIR / "books"
     books_out_dir.mkdir(parents=True, exist_ok=True)
+    covers_dir = PUBLISHED_DIR / "covers"
+    covers_dir.mkdir(parents=True, exist_ok=True)
+    images_root = PUBLISHED_DIR / "images"
+    images_root.mkdir(parents=True, exist_ok=True)
 
     catalog_books: List[Dict[str, Any]] = []
 
@@ -47,6 +70,17 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                 pub_chapters = []
                 total_words = 0
 
+                # Copy cover image to published/covers/
+                cover_src = _find_book_cover(book_dir)
+                cover_url = None
+                if cover_src:
+                    cov_dest = covers_dir / f"{book_id}{cover_src.suffix.lower()}"
+                    shutil.copy2(cover_src, cov_dest)
+                    cover_url = f"/covers/{cov_dest.name}"
+
+                book_img_dir = images_root / book_id
+                book_img_dir.mkdir(parents=True, exist_ok=True)
+
                 if chapters_dir.exists():
                     for ch_file in sorted(chapters_dir.glob("*.md")):
                         c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
@@ -61,6 +95,14 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             if audio_candidate.exists() and audio_candidate.is_file():
                                 audio_url = f"/audio/{series_id}/{cand_dir}/{ch_file.stem}.mp3"
                                 break
+
+                        ch_img_src = _find_chapter_image(book_dir, ch_file.stem)
+                        image_url = None
+                        if ch_img_src:
+                            img_dest = book_img_dir / ch_img_src.name
+                            shutil.copy2(ch_img_src, img_dest)
+                            image_url = f"/images/{book_id}/{img_dest.name}"
+
                         pub_chapters.append({
                             "slug": ch_file.stem,
                             "chapter_number": c_meta.get("chapter_number", len(pub_chapters) + 1),
@@ -68,13 +110,18 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             "pov": c_meta.get("pov", ""),
                             "word_count": wc,
                             "audio_url": audio_url,
+                            "image_url": image_url,
+                            "image_src": ch_img_src,
                             "html": html,
                             "markdown": c_body,
                         })
 
                 pub_chapters.sort(key=lambda c: c["chapter_number"])
 
-                # Build downloadable EPUB if there are published chapters
+                jacket_tease = str(b_meta.get("jacket_tease") or "").strip()
+                blurb = str(b_meta.get("blurb") or "").strip()
+
+                # Build downloadable EPUB with Cover, Jacket/Synopsis Page, and Chapter Illustrations
                 epub_filename = f"{book_id}.epub"
                 epub_path = exports_dir / epub_filename
                 has_epub = False
@@ -85,15 +132,45 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     book_epub.set_language("en")
                     book_epub.add_author(b_meta.get("author", "Gary Wallage"))
 
+                    if cover_src:
+                        book_epub.set_cover("cover.jpg", cover_src.read_bytes())
+
                     spine = ["nav"]
                     toc = []
+
+                    # Front-matter Synopsis & Jacket Tease page
+                    if jacket_tease or blurb:
+                        syn_html = f"<h1>{html_lib.escape(str(b_meta.get('title', book_id)))}</h1>"
+                        if jacket_tease:
+                            syn_html += f"<blockquote><p><em>{html_lib.escape(jacket_tease)}</em></p></blockquote>"
+                        if blurb:
+                            syn_html += f"<h3>Synopsis</h3><p>{html_lib.escape(blurb)}</p>"
+                        front = epub.EpubHtml(title="Synopsis & Jacket", file_name="synopsis.xhtml", lang="en")
+                        front.content = syn_html
+                        book_epub.add_item(front)
+                        spine.append(front)
+                        toc.append(front)
+
                     for ch in pub_chapters:
+                        img_tag = ""
+                        if ch.get("image_src") and Path(ch["image_src"]).exists():
+                            img_p = Path(ch["image_src"])
+                            ep_img_name = f"images/{img_p.name}"
+                            ep_img = epub.EpubImage(
+                                uid=f"img-{ch['slug']}",
+                                file_name=ep_img_name,
+                                media_type="image/jpeg",
+                                content=img_p.read_bytes(),
+                            )
+                            book_epub.add_item(ep_img)
+                            img_tag = f'<p><img src="{ep_img_name}" alt="Chapter {ch["chapter_number"]}" style="width:100%;max-width:640px;height:auto;border-radius:6px;" /></p>'
+
                         c = epub.EpubHtml(
                             title=f"Chapter {ch['chapter_number']}: {ch['title']}",
                             file_name=f"{ch['slug']}.xhtml",
                             lang="en",
                         )
-                        c.content = f"<h1>Chapter {ch['chapter_number']}: {ch['title']}</h1>{ch['html']}"
+                        c.content = f"{img_tag}<h1>Chapter {ch['chapter_number']}: {ch['title']}</h1>{ch['html']}"
                         book_epub.add_item(c)
                         spine.append(c)
                         toc.append(c)
@@ -106,6 +183,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     has_epub = True
 
                 has_audio = any(c.get("audio_url") for c in pub_chapters)
+                has_images = any(c.get("image_url") for c in pub_chapters)
                 book_payload = {
                     "book_id": book_id,
                     "series_id": series_id,
@@ -113,12 +191,15 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "book_number": b_meta.get("book_number", 1),
                     "title": b_meta.get("title", book_id),
                     "author": b_meta.get("author", "Gary Wallage"),
-                    "blurb": b_meta.get("blurb", ""),
+                    "jacket_tease": jacket_tease,
+                    "blurb": blurb,
+                    "cover_url": cover_url,
                     "adult_content": bool(b_meta.get("adult_content", False)),
                     "total_words": total_words,
                     "chapter_count": len(pub_chapters),
                     "has_epub": has_epub,
                     "has_audio": has_audio,
+                    "has_images": has_images,
                     "epub_url": f"/exports/{epub_filename}" if has_epub else None,
                     "chapters": [
                         {
@@ -127,6 +208,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             "title": c["title"],
                             "word_count": c["word_count"],
                             "audio_url": c.get("audio_url"),
+                            "image_url": c.get("image_url"),
                             "html": c["html"],
                         }
                         for c in pub_chapters
@@ -145,9 +227,12 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "book_number": book_payload["book_number"],
                     "title": book_payload["title"],
                     "author": book_payload["author"],
-                    "blurb": book_payload["blurb"],
+                    "jacket_tease": jacket_tease,
+                    "blurb": blurb,
+                    "cover_url": cover_url,
                     "adult_content": book_payload["adult_content"],
                     "has_audio": has_audio,
+                    "has_images": has_images,
                     "total_words": total_words,
                     "chapter_count": len(pub_chapters),
                     "has_epub": has_epub,
@@ -163,3 +248,81 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
         encoding="utf-8",
     )
     return catalog
+
+
+def _clean_pdf_text(txt: str) -> str:
+    rep = {
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2014": "--", "\u2013": "-", "\u2026": "...", "\u00a3": "GBP ",
+    }
+    for k, v in rep.items():
+        txt = txt.replace(k, v)
+    return txt.encode("latin-1", "replace").decode("latin-1")
+
+
+def build_illustrated_book_pdf(series_id: str, book_id: str) -> Path:
+    """Builds a print-ready Illustrated PDF (Cover + Jacket Tease + Synopsis + Chapter Illustrations + Prose)."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    out_f = b_dir / "outline.md"
+    b_meta, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore")) if out_f.exists() else ({}, "")
+    title = str(b_meta.get("title") or book_id)
+    author = str(b_meta.get("author") or "Gary Wallage")
+    tease = str(b_meta.get("jacket_tease") or "").strip()
+    blurb = str(b_meta.get("blurb") or "").strip()
+
+    pdf = FPDF(format="A5")
+    pdf.set_auto_page_break(auto=True, margin=16)
+
+    # Cover Page
+    cover_src = _find_book_cover(b_dir)
+    if cover_src:
+        pdf.add_page()
+        pdf.image(str(cover_src), x=12, y=14, w=124)
+
+    # Title / Jacket Tease / Synopsis Page
+    pdf.add_page()
+    pdf.set_font("Times", "B", 20)
+    pdf.multi_cell(0, 10, _clean_pdf_text(title), align="C")
+    pdf.ln(3)
+    pdf.set_font("Times", "I", 12)
+    pdf.multi_cell(0, 7, _clean_pdf_text(f"by {author}"), align="C")
+    pdf.ln(8)
+    if tease:
+        pdf.set_font("Times", "BI", 11)
+        pdf.multi_cell(0, 6.5, _clean_pdf_text(tease))
+        pdf.ln(5)
+    if blurb:
+        pdf.set_font("Times", "", 10.5)
+        pdf.multi_cell(0, 6, _clean_pdf_text(blurb))
+
+    ch_dir = b_dir / "chapters"
+    if ch_dir.exists():
+        for ch_file in sorted(ch_dir.glob("*.md")):
+            c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
+            clean_md = re.sub(r"<!--.*?-->", "", c_body, flags=re.DOTALL).strip()
+            if word_count(clean_md) < 40:
+                continue
+            pdf.add_page()
+            ch_img = _find_chapter_image(b_dir, ch_file.stem)
+            if ch_img:
+                pdf.image(str(ch_img), x=14, y=14, w=120)
+                pdf.ln(72)
+            cnum = c_meta.get("chapter_number", "")
+            ctitle = c_meta.get("title", ch_file.stem)
+            pdf.set_font("Times", "B", 15)
+            pdf.multi_cell(0, 8, _clean_pdf_text(f"Chapter {cnum}: {ctitle}"))
+            pdf.ln(3)
+            pdf.set_font("Times", "", 10.5)
+            for para in re.split(r"\n\s*\n", clean_md):
+                p_clean = re.sub(r"^#+\s*", "", para.strip())
+                p_clean = re.sub(r"[*_`]", "", p_clean)
+                if p_clean:
+                    pdf.multi_cell(0, 5.6, _clean_pdf_text(p_clean))
+                    pdf.ln(2.5)
+
+    PUBLISHED_DIR.mkdir(parents=True, exist_ok=True)
+    exports_dir = PUBLISHED_DIR / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    out_pdf = exports_dir / f"{book_id}.pdf"
+    pdf.output(str(out_pdf))
+    return out_pdf

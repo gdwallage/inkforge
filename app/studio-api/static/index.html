@@ -31,8 +31,7 @@
       <button class="rail-btn" data-view="authors">🎭 Author Personas</button>
       <div class="rail-section-label">Book Workflow (0 → 7)</div>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
-      <button class="rail-btn" data-view="autopilot">🚀 1-Click Factory</button>
-      <button class="rail-btn" data-view="pipeline">🗺️ Workflow & Sub-Flows</button>
+      <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
       <button class="rail-btn" data-view="research">0 · Research & Uploads</button>
       <button class="rail-btn" data-view="idea">1 · Idea & Ground Rules</button>
       <button class="rail-btn" data-view="world">2 · World & Collateral</button>
@@ -106,7 +105,7 @@
               <strong style="font-size:1rem;color:var(--accent);">🚀 MASTER: Build &amp; Write Whole Active Book</strong>
               <div style="font-size:0.8rem;color:var(--text);margin-top:2px;">Runs the complete pipeline on the <strong>Active Book only</strong> (Harmonise → Plan Chapters → Ghostwrite → Editor Review → Reader Score). Restartable &amp; stoppable anytime.</div>
             </div>
-            <button class="btn primary" onclick="runAutopilot('master_write_book')">🚀 MASTER: Write Whole Active Book (AI)</button>
+            <button id="ap-btn-master" class="btn primary" onclick="runAutopilot('master_write_book')">🚀 MASTER: Do Whole Active Book (AI)</button>
           </div>
         </div>
 
@@ -117,8 +116,8 @@
           </div>
           <div style="font-size:0.8rem;color:var(--muted);">First sync any new media/research into RAG, then ask the AI to weave uploaded notes into seamless prose obeying Ground Rules.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn proc sm" onclick="runLibrarySync('all')">⚡ 1a · Sync All Research (Process)</button>
-            <button class="btn primary sm" onclick="runPreGhostwriteHarmonise('all')">🤖 1b · Harmonise Entire World (AI)</button>
+            <button id="ap-btn-1a" class="btn proc sm" onclick="runLibrarySync('all')">⚡ Do Step 1a · Sync Research (Process)</button>
+            <button id="ap-btn-1b" class="btn primary sm" onclick="runPreGhostwriteHarmonise('all')">🤖 Do Step 1b · Harmonise World (AI)</button>
           </div>
         </div>
 
@@ -129,7 +128,7 @@
           </div>
           <div style="font-size:0.8rem;color:var(--muted);">Generate structured scene beat sheets for every book that doesn't have chapters planned yet.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn primary sm" onclick="runAutopilot('plan_all_books')">🤖 2 · AI Plan All Chapters</button>
+            <button id="ap-btn-2" class="btn primary sm" onclick="runAutopilot('plan_all_books')">🤖 Do Step 2 · AI Plan Chapters</button>
           </div>
         </div>
 
@@ -140,8 +139,8 @@
           </div>
           <div style="font-size:0.8rem;color:var(--muted);">Drafts all undrafted chapters in the active Book using Ground Rules, Story World, and RAG research.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">🤖 3a · Ghostwrite Active Book (AI)</button>
-            <button class="btn primary sm" onclick="runAutopilot('ensemble_book')" title="Compare/contrast & merge every scene across multiple models">⚖️ 3b · Multi-Writer Ensemble Merge (AI)</button>
+            <button id="ap-btn-3a" class="btn primary sm" onclick="runAutopilot('ghostwrite_book')">🤖 Do Step 3a · Ghostwrite Book (AI)</button>
+            <button id="ap-btn-3b" class="btn primary sm" onclick="runAutopilot('ensemble_book')" title="Compare/contrast & merge every scene across multiple models">⚖️ Do Step 3b · Ensemble Merge (AI)</button>
           </div>
         </div>
 
@@ -152,9 +151,9 @@
           </div>
           <div style="font-size:0.8rem;color:var(--muted);">Runs persistent Editor Reports (with Narrative Markup &amp; Actions) and scored Reader Reviews across every chapter.</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button class="btn primary sm" onclick="runAutopilot('editorial_book')">🤖 4a · AI Editor Review (Active Book)</button>
-            <button class="btn primary sm" onclick="runAutopilot('reconcile_series')" title="Renumbers & reconciles continuity across EVERY book & chapter after dynamic adds, deletes, moves, or edits">🩺 4b · Ghost Editor: Reconcile Series (AI)</button>
-            <button class="btn primary sm" onclick="runAutopilot('reader_review_book')">👁️ 4c · AI Reader Review &amp; Score (Book)</button>
+            <button id="ap-btn-4a" class="btn primary sm" onclick="runAutopilot('editorial_book')">🤖 Do Step 4a · AI Editor Review</button>
+            <button id="ap-btn-4b" class="btn primary sm" onclick="runAutopilot('reconcile_series')" title="Renumbers & reconciles continuity across EVERY book & chapter after dynamic adds, deletes, moves, or edits">🩺 Do Step 4b · Ghost Editor Reconcile</button>
+            <button id="ap-btn-4c" class="btn primary sm" onclick="runAutopilot('reader_review_book')">👁️ Do Step 4c · AI Reader Score</button>
           </div>
         </div>
 
@@ -175,9 +174,16 @@
       </div>
     </section>
 
-    <!-- TOP-LEVEL WORKFLOW PLANNER (STAGE 0 -> STAGE 7) -->
+    <!-- UNIFIED WORKFLOW & 1-CLICK FACTORY (STAGE 0 -> STAGE 7 + LIVE JOBS) -->
     <section id="view-pipeline" class="view" style="flex-direction:column;overflow-y:auto;">
       <div class="stage-list" id="pipelineStageList"></div>
+      <div class="stage-list" style="padding-top:0;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;">
+          <h3 style="margin:0;font-size:0.9rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.06em;">Live &amp; Recent Background Jobs</h3>
+          <button class="btn sm" onclick="loadAutopilotJobsPanel()">↻ Refresh Jobs</button>
+        </div>
+        <div id="autopilotJobsPanel" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
     </section>
 
     <!-- STAGE 1: HIGH-LEVEL SERIES & BOOK PLANNER / SEEDER -->
@@ -772,12 +778,45 @@
             (18+ gate, EPUB downloads, and public RSS at <code>/feed.xml</code>).
           </p>
           <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn primary" onclick="publishActiveBook()">🌐 Publish Active Book (Written + Audio)</button>
-            <button class="btn" onclick="runAutopilot('audiobook_book')">🎧 Narrate Full Book (With Soundtrack)</button>
-            <button class="btn" onclick="rebuildPublic()">🔄 Rebuild Snapshot & EPUBs</button>
+            <button class="btn proc" onclick="publishActiveBook()">🌐 Publish Active Book (Written + Audio)</button>
+            <button class="btn proc" onclick="runAutopilot('audiobook_book')">🎧 Narrate Full Book (Process)</button>
+            <button class="btn proc" onclick="rebuildPublic()">🔄 Rebuild Snapshot & EPUBs</button>
+            <button class="btn proc" onclick="downloadIllustratedPdf()">📕 Export Illustrated PDF</button>
             <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;">Open Public Site ↗</a>
           </div>
           <div id="publishSummary" class="output-box" style="max-height:22vh;">Click Publish to update the public reader snapshot.</div>
+        </div>
+
+        <div class="card" style="grid-column: 1 / -1;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+            <h3>🎨 Photorealistic Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn primary sm" onclick="generateVisualPack()">🚀 Generate Full Book Visual Pack (Cover + All Chapters)</button>
+              <button class="btn sm" onclick="loadBookVisuals()">↻ Refresh Gallery</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;">
+            <div id="coverPreviewBox" style="width:180px;flex-shrink:0;text-align:center;">
+              <div style="width:180px;height:270px;border-radius:10px;border:1px dashed var(--border-strong);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.8rem;">No Cover Yet</div>
+            </div>
+            <div style="flex:1;min-width:250px;display:flex;flex-direction:column;gap:8px;">
+              <label style="font-size:0.78rem;color:var(--muted);">Book Jacket Tease (1–2 punchy hook sentences shown on Reader &amp; Jacket)</label>
+              <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." />
+              <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Blurb shown on Public Reader, EPUB &amp; PDF)</label>
+              <textarea id="jacketBlurbInput" rows="3" placeholder="Atmospheric back-cover synopsis..."></textarea>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn primary sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease &amp; Synopsis</button>
+                <button class="btn proc sm" onclick="saveBookJacket()">💾 Save Jacket &amp; Synopsis</button>
+                <button class="btn primary sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover (AI)</button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+                <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
+                <input id="imgPromptOverride" style="flex:1;min-width:190px;" placeholder="Optional visual direction override..." />
+                <button class="btn primary sm" onclick="generateSingleStudioImage('chapter')">🖼️ Generate Chapter Illustration (AI)</button>
+              </div>
+            </div>
+          </div>
+          <div id="visualGalleryBox" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;"></div>
         </div>
 
         <div class="card">

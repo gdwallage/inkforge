@@ -22,7 +22,7 @@ from pypdf import PdfReader
 from docx import Document as DocxDocument
 
 from .db import get_conn, init_db
-from .publisher import rebuild_published_snapshot
+from .publisher import build_illustrated_book_pdf, rebuild_published_snapshot
 from .substack import (
     fetch_substack_feed,
     format_chapter_for_substack,
@@ -7356,3 +7356,379 @@ async def publish_chapter_to_substack(req: SubstackPublishReq):
         400,
         "Substack auto-publish not yet armed on this Author Persona. Add either your Substack Secret Post Email (with SMTP/N8N_SUBSTACK_WEBHOOK) or your substack.sid session cookie in Author Personas."
     )
+
+
+# ---------------------------------------------------------------------------
+# Photorealistic Image Generator (Covers, Chapters & Illustrations) + Jacket
+# ---------------------------------------------------------------------------
+IMAGE_GEN_URL = os.getenv("IMAGE_GEN_URL", "").strip()
+
+
+async def _art_direct_image_prompt(
+    series_id: str,
+    book_id: str,
+    kind: str,
+    chapter_path: str = "",
+    custom_hint: str = "",
+    model: str = "chat-large",
+) -> str:
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    out_f = b_dir / "outline.md"
+    bmeta, bbody = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore")) if out_f.exists() else ({}, "")
+    btitle = str(bmeta.get("title") or book_id)
+    blurb = str(bmeta.get("blurb") or "")
+
+    scene_ctx = ""
+    if kind == "chapter" and chapter_path:
+        cf = safe_subpath(BOOKS_DIR, chapter_path)
+        if cf.exists():
+            cm, cb = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+            scene_ctx = f"Chapter {cm.get('chapter_number','')}: {cm.get('title', cf.stem)}\nExcerpt:\n{cb[:2500]}"
+    else:
+        scene_ctx = f"Book Title: {btitle}\nSynopsis: {blurb}\nOutline:\n{bbody[:2000]}"
+
+    if custom_hint.strip():
+        scene_ctx += f"\nAuthor Visual Direction: {custom_hint.strip()}"
+
+    sys_prompt = (
+        "You are a film & book-cover Art Director. Write ONE concise, ultra-vivid photorealistic image prompt "
+        "(60–90 words) for a 35mm cinema / prestige British domestic noir thriller photograph. "
+        "Include concrete lighting, rain/fog/reflections, authentic UK West Midlands architecture or interiors, lens depth, and colour mood. "
+        "CRITICAL: Never include any text, letters, book titles, watermarks, or cartoon/illustration styles—pure photorealistic photography only. "
+        "Return ONLY the prompt text."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            r = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": model or "chat-large",
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": f"Target: {kind}\n\n{scene_ctx}"},
+                    ],
+                    "temperature": 0.6,
+                },
+            )
+            r.raise_for_status()
+            return r.json()["choices"][0]["message"]["content"].strip().strip('"')
+    except Exception:
+        base = custom_hint.strip() or f"British domestic noir thriller scene for {btitle}, misty West Midlands suburban street at night, wet tarmac reflections, 35mm anamorphic film grain, moody chiaroscuro lighting, photorealistic"
+        return base
+
+
+async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height: int = 1536, seed: Optional[int] = None) -> bytes:
+    from urllib.parse import quote
+    from PIL import Image
+
+    if seed is None:
+        seed = int.from_bytes(os.urandom(3), "big")
+
+    raw_bytes = b""
+    # 1. Optional local OpenAI/A1111/Comfy endpoint if configured
+    if IMAGE_GEN_URL:
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                r = await client.post(
+                    IMAGE_GEN_URL,
+                    json={"prompt": prompt, "width": width, "height": height, "n": 1, "response_format": "b64_json"},
+                )
+                r.raise_for_status()
+                j = r.json()
+                import base64
+                if j.get("data") and j["data"][0].get("b64_json"):
+                    raw_bytes = base64.b64decode(j["data"][0]["b64_json"])
+        except Exception:
+            raw_bytes = b""
+
+    # 2. Flux photorealistic generator via Pollinations
+    if not raw_bytes:
+        full_prompt = f"{prompt}, photorealistic 35mm film still, natural skin texture, moody cinematic lighting, no text, no watermark"
+        url = (
+            f"https://image.pollinations.ai/prompt/{quote(full_prompt)}"
+            f"?width={width}&height={height}&seed={seed}&nologo=true&model=flux"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=60.0, follow_redirects=True) as client:
+                r = await client.get(url, headers={"User-Agent": "InkForge/1.0"})
+                if r.status_code == 200 and len(r.content) > 2000:
+                    raw_bytes = r.content
+        except Exception:
+            raw_bytes = b""
+
+    # 3. Free community GPU fallback via Stable Horde (SDXL / Photorealistic)
+    if not raw_bytes:
+        # Clamp to multiples of 64 within anonymous Stable Horde limits (max 1024)
+        sh_w = max(512, min(1024, (int(width * (768 / max(width, height))) // 64) * 64 or 512))
+        sh_h = max(512, min(1024, (int(height * (768 / max(width, height))) // 64) * 64 or 512))
+        if width > height:
+            sh_w, sh_h = 896, 512
+        elif height > width:
+            sh_w, sh_h = 576, 896
+        horde_payload = {
+            "prompt": f"{prompt}, photorealistic 35mm film photography, natural skin texture, dramatic cinematic lighting ### cartoon, anime, text, watermark, signature, blurry, deformed",
+            "params": {
+                "sampler_name": "k_dpmpp_2m",
+                "cfg_scale": 7.0,
+                "steps": 24,
+                "width": sh_w,
+                "height": sh_h,
+                "n": 1,
+            },
+            "models": ["AlbedoBase XL (SDXL)", "ICBINP - I Can't Believe It's Not Photography", "AbsoluteReality", "Deliberate"],
+            "r2": True,
+        }
+        headers_sh = {"apikey": os.getenv("STABLE_HORDE_API_KEY", "0000000000"), "Client-Agent": "InkForge:1.0:studio"}
+        async with httpx.AsyncClient(timeout=45.0) as client:
+            sub = await client.post("https://stablehorde.net/api/v2/generate/async", json=horde_payload, headers=headers_sh)
+            sub.raise_for_status()
+            gen_id = sub.json()["id"]
+            for _ in range(45):
+                await asyncio.sleep(2.5)
+                chk = await client.get(f"https://stablehorde.net/api/v2/generate/check/{gen_id}", headers=headers_sh)
+                if chk.status_code == 200 and chk.json().get("done"):
+                    break
+            st = await client.get(f"https://stablehorde.net/api/v2/generate/status/{gen_id}", headers=headers_sh)
+            st.raise_for_status()
+            gens = st.json().get("generations") or []
+            if gens and gens[0].get("img"):
+                img_ref = gens[0]["img"]
+                if img_ref.startswith("http"):
+                    dl = await client.get(img_ref, follow_redirects=True)
+                    dl.raise_for_status()
+                    raw_bytes = dl.content
+                else:
+                    import base64
+                    raw_bytes = base64.b64decode(img_ref)
+
+    if not raw_bytes:
+        raise RuntimeError("All photorealistic image generators failed or timed out")
+
+    # Validate & normalize to clean high-quality JPEG
+    im = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    out = io.BytesIO()
+    im.save(out, format="JPEG", quality=92, optimize=True)
+    return out.getvalue()
+
+
+@app.get("/api/images/list")
+def list_book_images(series_id: str = "suburban-secrets", book_id: str = ""):
+    if not book_id:
+        books = _sorted_book_dirs(safe_subpath(BOOKS_DIR, series_id))
+        book_id = books[0][1].name if books else ""
+    if not book_id:
+        return {"cover": None, "chapters": [], "custom": [], "jacket_tease": "", "blurb": ""}
+
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    out_f = b_dir / "outline.md"
+    bmeta, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore")) if out_f.exists() else ({}, "")
+
+    cover_rel = None
+    for cand in [b_dir / "assets/cover.jpg", b_dir / "assets/cover.png"]:
+        if cand.exists():
+            cover_rel = cand.relative_to(BOOKS_DIR).as_posix()
+            break
+
+    ch_imgs = []
+    ch_dir = b_dir / "assets/chapters"
+    if ch_dir.exists():
+        for f in sorted(ch_dir.iterdir()):
+            if f.is_file() and f.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                ch_imgs.append({"name": f.stem, "file": f.name, "path": f.relative_to(BOOKS_DIR).as_posix()})
+
+    custom_imgs = []
+    cu_dir = b_dir / "assets/custom"
+    if cu_dir.exists():
+        for f in sorted(cu_dir.iterdir()):
+            if f.is_file() and f.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}:
+                custom_imgs.append({"name": f.stem, "file": f.name, "path": f.relative_to(BOOKS_DIR).as_posix()})
+
+    return {
+        "book_id": book_id,
+        "title": bmeta.get("title", book_id),
+        "jacket_tease": str(bmeta.get("jacket_tease") or ""),
+        "blurb": str(bmeta.get("blurb") or ""),
+        "cover": cover_rel,
+        "chapters": ch_imgs,
+        "custom": custom_imgs,
+    }
+
+
+@app.get("/api/images/file")
+def get_studio_image_file(path: str):
+    target = safe_subpath(BOOKS_DIR, path)
+    if not target.exists() or not target.is_file():
+        raise HTTPException(404, "Image not found")
+    return FileResponse(target, media_type="image/jpeg")
+
+
+class GenerateImageReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str
+    kind: str = "cover"  # cover | chapter | custom
+    chapter_path: str = ""
+    custom_name: str = "illustration"
+    prompt_override: str = ""
+    model: Optional[str] = "chat-large"
+
+
+@app.post("/api/images/generate")
+async def generate_studio_image(req: GenerateImageReq):
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, "Book not found")
+
+    prompt = req.prompt_override.strip() or await _art_direct_image_prompt(
+        req.series_id, req.book_id, req.kind, chapter_path=req.chapter_path, model=req.model or "chat-large"
+    )
+
+    if req.kind == "cover":
+        w, h = 1024, 1536
+        dest = b_dir / "assets" / "cover.jpg"
+    elif req.kind == "chapter":
+        if not req.chapter_path:
+            raise HTTPException(400, "chapter_path required for chapter illustration")
+        cf = safe_subpath(BOOKS_DIR, req.chapter_path)
+        w, h = 1280, 720
+        dest = b_dir / "assets" / "chapters" / f"{cf.stem}.jpg"
+    else:
+        w, h = 1280, 720
+        dest = b_dir / "assets" / "custom" / f"{_slugify(req.custom_name or 'art', 40)}.jpg"
+
+    img_bytes = await _generate_photorealistic_bytes(prompt, width=w, height=h)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(img_bytes)
+
+    rebuild_published_snapshot()
+    _auto_commit_series_git(req.series_id, f"Generate photorealistic {req.kind} image for {req.book_id}")
+    return {
+        "generated": True,
+        "kind": req.kind,
+        "path": dest.relative_to(BOOKS_DIR).as_posix(),
+        "prompt_used": prompt,
+        "bytes": len(img_bytes),
+    }
+
+
+class BookJacketReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str
+    jacket_tease: Optional[str] = None
+    blurb: Optional[str] = None
+    ai_generate: bool = False
+    model: Optional[str] = "chat-large"
+
+
+@app.post("/api/books/jacket")
+async def save_or_generate_book_jacket(req: BookJacketReq):
+    out_f = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}/outline.md")
+    if not out_f.exists():
+        raise HTTPException(404, "Book outline not found")
+    meta, body = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+
+    if req.ai_generate:
+        ctx = _load_series_context(req.series_id, compact=True)
+        prompt = (
+            "Write a gripping commercial British thriller book-jacket package for this book. "
+            'Return ONLY valid JSON: {"jacket_tease": "1-2 punchy hook sentences for the front/back jacket", '
+            '"blurb": "2 crisp paragraphs (120-160 words) of atmospheric back-cover synopsis without spoiling the ending twist."}'
+        )
+        async with httpx.AsyncClient(timeout=120.0) as client:
+            r = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": req.model or "chat-large",
+                    "messages": [
+                        {"role": "system", "content": prompt + "\n\n" + ctx},
+                        {"role": "user", "content": f"Title: {meta.get('title', req.book_id)}\n\nOutline:\n{body[:4000]}"},
+                    ],
+                    "temperature": 0.65,
+                },
+            )
+            r.raise_for_status()
+            raw = r.json()["choices"][0]["message"]["content"].strip()
+            s, e = raw.find("{"), raw.rfind("}")
+            if s != -1 and e != -1:
+                parsed = json.loads(raw[s : e + 1])
+                if parsed.get("jacket_tease"):
+                    meta["jacket_tease"] = str(parsed["jacket_tease"]).strip()
+                if parsed.get("blurb"):
+                    meta["blurb"] = str(parsed["blurb"]).strip()
+    else:
+        if req.jacket_tease is not None:
+            meta["jacket_tease"] = req.jacket_tease.strip()
+        if req.blurb is not None:
+            meta["blurb"] = req.blurb.strip()
+
+    out_f.write_text(dump_frontmatter(meta, body), encoding="utf-8")
+    rebuild_published_snapshot()
+    _auto_commit_series_git(req.series_id, f"Update jacket tease & synopsis for {req.book_id}")
+    return {"saved": True, "jacket_tease": meta.get("jacket_tease", ""), "blurb": meta.get("blurb", "")}
+
+
+class VisualPackReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str
+    include_chapters: bool = True
+    model: Optional[str] = "chat-large"
+
+
+async def _run_visual_pack_job(job_id: str, req: VisualPackReq):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+        out_f = b_dir / "outline.md"
+        meta, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore"))
+        generated = []
+
+        if not meta.get("jacket_tease") or not meta.get("blurb"):
+            job["progress"] = "Generating Jacket Tease & Synopsis..."
+            await save_or_generate_book_jacket(BookJacketReq(series_id=req.series_id, book_id=req.book_id, ai_generate=True, model=req.model))
+            generated.append("Jacket Tease & Synopsis")
+
+        if not (b_dir / "assets/cover.jpg").exists():
+            job["progress"] = "Generating Photorealistic Book Cover..."
+            res = await generate_studio_image(GenerateImageReq(series_id=req.series_id, book_id=req.book_id, kind="cover", model=req.model))
+            generated.append(f"Cover ({res['path']})")
+
+        if req.include_chapters:
+            chs = [fp for _, fp, _ in _sorted_chapter_files(b_dir)]
+            for idx, cf in enumerate(chs, start=1):
+                if job_id in CANCELLED_JOBS:
+                    break
+                if (b_dir / "assets/chapters" / f"{cf.stem}.jpg").exists():
+                    continue
+                job["progress"] = f"Generating Chapter {idx}/{len(chs)} illustration ({cf.stem})..."
+                rel = cf.relative_to(BOOKS_DIR).as_posix()
+                res = await generate_studio_image(GenerateImageReq(series_id=req.series_id, book_id=req.book_id, kind="chapter", chapter_path=rel, model=req.model))
+                generated.append(f"Ch {idx}: {res['path']}")
+
+        rebuild_published_snapshot()
+        job.update(status="done", progress="Visual Pack Complete!", summary=f"Generated {len(generated)} asset(s):\n- " + ("\n- ".join(generated) if generated else "All covers & chapter illustrations already exist."))
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Visual pack error: {e}")
+
+
+@app.post("/api/images/generate-book-pack")
+async def start_visual_pack(req: VisualPackReq):
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Visual Pack: {req.book_id}",
+        "target": "visual_pack",
+        "status": "running",
+        "progress": "Starting Photorealistic Visual Pack...",
+        "thoughts": [],
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_visual_pack_job(job_id, req))
+    return {"job_id": job_id, "status": "running"}
+
+
+@app.get("/api/books/{series_id}/{book_id}/export-pdf")
+def export_book_pdf(series_id: str, book_id: str):
+    pdf_path = build_illustrated_book_pdf(series_id, book_id)
+    return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)

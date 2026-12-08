@@ -165,6 +165,20 @@ def format_chapter_for_substack(rel_path: str, public_base_url: str, include_foo
     full_title = f"Chapter {ch_num}: {title}" if ch_num else title
     subtitle = f"{meta.get('tone', '')}".strip()
 
+    # Prepend chapter illustration (or book cover) if generated
+    book_dir = target.parent.parent
+    book_id = book_dir.name
+    ch_img = book_dir / "assets" / "chapters" / f"{target.stem}.jpg"
+    cover_img = book_dir / "assets" / "cover.jpg"
+    base_pub = public_base_url.rstrip("/")
+    img_md = ""
+    if ch_img.exists():
+        img_md = f"![{full_title}]({base_pub}/images/{book_id}/{target.stem}.jpg)\n\n"
+    elif cover_img.exists():
+        img_md = f"![{book_dir.name} Cover]({base_pub}/covers/{book_id}.jpg)\n\n"
+    if img_md:
+        clean_md = img_md + clean_md
+
     if include_footer:
         clean_md += f"\n\n---\n\n*Read the full series and download EPUB editions at [{public_base_url}]({public_base_url}).*"
 

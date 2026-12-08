@@ -66,13 +66,15 @@ def home():
     else:
         cards = "".join(f"""
         <div class="card">
+          {f'<a href="/book/{b["book_id"]}"><img src="{b["cover_url"]}" alt="{b["title"]} cover" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;margin-bottom:12px;" /></a>' if b.get('cover_url') else ''}
           <div style="display:flex;justify-content:space-between;align-items:center;">
             <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')}</small>
             {"<span class='badge'>18+ Mature</span>" if b.get('adult_content') else ""}
           </div>
           <h2 style="margin:8px 0;">{b['title']}</h2>
-          <p style="color:var(--muted);font-size:0.95rem;">{b.get('blurb','')}</p>
-          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}</p>
+          {f'<p style="color:var(--accent);font-style:italic;font-size:0.94rem;margin:4px 0 8px;">{b["jacket_tease"]}</p>' if b.get('jacket_tease') else ''}
+          <p style="color:var(--muted);font-size:0.9rem;">{b.get('blurb','')}</p>
+          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}{" · 🖼️ Illustrated" if b.get('has_images') else ""}</p>
           <div style="display:flex;gap:10px;margin-top:12px;">
             <a class="btn" href="/book/{b['book_id']}">Read Now</a>
             {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>EPUB</a>" if b.get('has_epub') else ""}
@@ -88,23 +90,29 @@ def home():
 
 
 @app.get("/book/{book_id}", response_class=HTMLResponse)
-def book_page(book_id: str, request: Request):
+def book_page(book_id: str):
     b = load_book(book_id)
     chapters = b.get("chapters", [])
-    age_gate = ""
-    if b.get("adult_content") and request.cookies.get("inkforge_18plus") != "yes":
-        age_gate = """
-        <div id="ageGate" class="card" style="margin-bottom:24px;border-color:#dc2626;">
-          <h3 style="margin-top:0;color:#fca5a5;">18+ Mature Content Notice</h3>
-          <p>This book contains adult themes, dark crime, and explicit content intended strictly for readers aged 18+.</p>
-          <button class="btn" onclick="document.cookie='inkforge_18plus=yes;path=/;max-age=2592000';location.reload();">I am 18+ — Enter</button>
-        </div>"""
-        ch_list = ""
-    else:
-        ch_list = "<ul>" + "".join(
-            f"<li><a href='/book/{book_id}/{c['slug']}'>Chapter {c['chapter_number']}: {c['title']}</a> <small style='color:var(--muted);'>({c['word_count']:,} words{' · 🎧 Audio' if c.get('audio_url') else ''})</small></li>"
-            for c in chapters
-        ) + "</ul>"
+    ch_list = "<ul>" + "".join(
+        f"<li><a href='/book/{book_id}/{c['slug']}'>Chapter {c['chapter_number']}: {c['title']}</a> <small style='color:var(--muted);'>({c['word_count']:,} words{' · 🎧 Audio' if c.get('audio_url') else ''}{' · 🖼️ Illustrated' if c.get('image_url') else ''})</small></li>"
+        for c in chapters
+    ) + "</ul>"
+
+    cover_html = (
+        f'<img src="{b["cover_url"]}" alt="{b["title"]} cover" style="width:220px;max-width:100%;border-radius:10px;box-shadow:0 12px 30px rgba(0,0,0,0.45);flex-shrink:0;" />'
+        if b.get("cover_url")
+        else ""
+    )
+    tease_html = (
+        f'<blockquote style="border-left:3px solid var(--accent);padding-left:14px;margin:10px 0 14px;font-style:italic;color:var(--text);font-size:1.05rem;">{b["jacket_tease"]}</blockquote>'
+        if b.get("jacket_tease")
+        else ""
+    )
+    blurb_html = (
+        f'<div style="margin:10px 0;"><strong style="font-family:-apple-system,sans-serif;font-size:0.78rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--muted);">Synopsis</strong><p style="color:var(--muted);margin-top:6px;">{b["blurb"]}</p></div>'
+        if b.get("blurb")
+        else ""
+    )
 
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>{b['title']} — {SITE_TITLE}</title>{BASE_STYLE}</head><body>
@@ -112,9 +120,20 @@ def book_page(book_id: str, request: Request):
       <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
     </header>
     <main class="reader-body">
-      <h1>{b['title']}</h1>
-      <p style="color:var(--muted);">{b.get('blurb','')}</p>
-      {age_gate}
+      <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;margin-bottom:28px;padding-bottom:24px;border-bottom:1px solid var(--border);">
+        {cover_html}
+        <div style="flex:1;min-width:240px;">
+          <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')}</small>
+          <h1 style="margin:6px 0 10px;">{b['title']}</h1>
+          {tease_html}
+          {blurb_html}
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+            {f"<a class='btn' href='/book/{book_id}/{chapters[0]['slug']}'>Start Reading</a>" if chapters else ""}
+            {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>Download EPUB</a>" if b.get('has_epub') else ""}
+          </div>
+        </div>
+      </div>
+      <h3>Chapters</h3>
       {ch_list}
     </main></body></html>"""
 
@@ -138,6 +157,12 @@ def chapter_page(book_id: str, slug: str):
         else ""
     )
 
+    ch_img_html = (
+        f'<figure style="margin:12px 0 24px;"><img src="{ch["image_url"]}" alt="Chapter {ch["chapter_number"]}: {ch["title"]}" style="width:100%;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,0.35);" /></figure>'
+        if ch.get("image_url")
+        else ""
+    )
+
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Ch {ch['chapter_number']}: {ch['title']} — {b['title']}</title>{BASE_STYLE}</head><body>
     <header><a href="/book/{book_id}">← {b['title']}</a>
@@ -145,12 +170,31 @@ def chapter_page(book_id: str, slug: str):
     </header>
     <main class="reader-body">
       <div style="color:var(--muted);font-family:-apple-system,sans-serif;font-size:0.85rem;">Chapter {ch['chapter_number']}</div>
+      {ch_img_html}
       {audio_player}
       {ch['html']}
       <div style="display:flex;justify-content:space-between;margin-top:48px;padding-top:20px;border-top:1px solid var(--border);">
         <div>{prev_link}</div><div>{next_link}</div>
       </div>
     </main></body></html>"""
+
+
+@app.get("/covers/{filename}")
+def get_cover_image(filename: str):
+    safe_name = Path(filename).name
+    target = (PUBLISHED_DIR / "covers" / safe_name).resolve()
+    if not str(target).startswith(str((PUBLISHED_DIR / "covers").resolve())) or not target.exists():
+        raise HTTPException(404, "Cover not found")
+    return FileResponse(target, media_type="image/jpeg")
+
+
+@app.get("/images/{rel_path:path}")
+def get_chapter_image(rel_path: str):
+    img_root = (PUBLISHED_DIR / "images").resolve()
+    target = (img_root / rel_path).resolve()
+    if not str(target).startswith(str(img_root)) or not target.exists() or not target.is_file():
+        raise HTTPException(404, "Image not found")
+    return FileResponse(target, media_type="image/jpeg")
 
 
 @app.get("/audio/{rel_path:path}")
