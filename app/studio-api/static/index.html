@@ -31,6 +31,7 @@
       <button class="rail-btn" data-view="authors">🎭 Author Personas</button>
       <div class="rail-section-label">Book Workflow (0 → 7)</div>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
+      <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
       <button class="rail-btn" data-view="research">0 · Research & Uploads</button>
       <button class="rail-btn" data-view="idea">1 · Idea & Ground Rules</button>
@@ -75,6 +76,38 @@
         <button class="btn danger sm" onclick="promptDeleteBook()" title="Delete active book (archived safely to trash)">🗑️</button>
       </div>
     </div>
+
+    <!-- SINGLE UNIFIED BACKGROUND JOBS SCREEN -->
+    <section id="view-jobs" class="view" style="flex-direction:column;overflow-y:auto;">
+      <div style="padding:18px 22px;max-width:1120px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2 style="margin:0;font-size:1.25rem;">⚡ Background Jobs &amp; Worker Queue</h2>
+            <div style="font-size:0.82rem;color:var(--muted);">Single live view of all AI Autopilot, Editorial, Reader Review, Audiobook TTS, Media Transcription, and pgvector Embedding tasks (auto-refreshes every 5s).</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="jobsWorkerToggleBtn" class="btn sm" onclick="toggleWorkerFromJobs()">⏸️ Pause Worker</button>
+            <button class="btn primary sm" onclick="acknowledgeAllJobs()">✓ Acknowledge All Read</button>
+            <button class="btn sm" onclick="loadUnifiedJobs()">🔄 Refresh</button>
+          </div>
+        </div>
+
+        <div id="jobsSummaryBar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;"></div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn sm primary" data-jfilter="all" onclick="setJobsFilter('all', this)">All</button>
+          <button class="btn sm" data-jfilter="active" onclick="setJobsFilter('active', this)">🟢 Active / Queued</button>
+          <button class="btn sm" data-jfilter="error" onclick="setJobsFilter('error', this)">🔴 Errors / Interrupted</button>
+          <button class="btn sm" data-jfilter="unread" onclick="setJobsFilter('unread', this)">🔔 Unread</button>
+          <button class="btn sm" data-jfilter="media" onclick="setJobsFilter('media', this)">🎙️ Media &amp; Embeddings</button>
+          <label style="margin-left:auto;font-size:0.8rem;color:var(--muted);display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="jobsScopeSeries" onchange="loadUnifiedJobs()" /> Active series only
+          </label>
+        </div>
+
+        <div id="unifiedJobsContainer" style="display:flex;flex-direction:column;gap:10px;">Loading background jobs...</div>
+      </div>
+    </section>
 
     <!-- READINESS & BUILD DASHBOARD (% + RAG) -->
     <section id="view-dashboard" class="view active" style="flex-direction:column;overflow-y:auto;">

@@ -4149,6 +4149,45 @@ import asyncio
 import uuid
 
 AUGMENT_JOBS: Dict[str, Dict[str, Any]] = {}
+ACKNOWLEDGED_MEDIA_IDS: set[int] = set()
+_JOBS_STATE_FILE = Path(os.getenv("WORKSPACE_DIR", "/workspace")) / ".inkforge_jobs.json"
+
+
+def _save_persisted_jobs() -> None:
+    try:
+        items = list(AUGMENT_JOBS.items())[-80:]
+        payload = {
+            "studio_jobs": dict(items),
+            "acknowledged_media_ids": sorted(list(ACKNOWLEDGED_MEDIA_IDS))[-500:],
+        }
+        _JOBS_STATE_FILE.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_persisted_jobs() -> None:
+    try:
+        if not _JOBS_STATE_FILE.exists():
+            return
+        data = json.loads(_JOBS_STATE_FILE.read_text(encoding="utf-8", errors="ignore"))
+        for jid, j in (data.get("studio_jobs") or {}).items():
+            if isinstance(j, dict):
+                if j.get("status") == "running":
+                    j["status"] = "interrupted"
+                    j["progress"] = "Interrupted by server/Docker restart"
+                    j["acknowledged"] = False
+                j.setdefault("acknowledged", False)
+                AUGMENT_JOBS[jid] = j
+        for mid in (data.get("acknowledged_media_ids") or []):
+            try:
+                ACKNOWLEDGED_MEDIA_IDS.add(int(mid))
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+_load_persisted_jobs()
 
 
 def _is_placeholder_val(v: Any) -> bool:
@@ -4915,7 +4954,164 @@ async def _run_augment_job(
 
 @app.get("/api/augment/jobs")
 def list_augment_jobs():
-    return {"jobs": list(reversed(list(AUGMENT_JOBS.values())))[:20]}
+    _save_persisted_jobs()
+    return {"jobs": list(reversed(list(AUGMENT_JOBS.values())))[:30]}
+
+
+@app.get("/api/jobs")
+def list_all_unified_jobs(series_id: str = ""):
+    """Unified background jobs feed: Studio AI/Autopilot/Audio jobs + Postgres Media/Whisper/Embedding queue."""
+    _save_persisted_jobs()
+    studio_list: List[Dict[str, Any]] = []
+    for j in reversed(list(AUGMENT_JOBS.values())):
+        if series_id and j.get("series_id") and j.get("series_id") != series_id:
+            continue
+        item = dict(j)
+        item["kind"] = "studio"
+        item.setdefault("acknowledged", False)
+        item["can_resume"] = bool(
+            item.get("action") in {"ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book", "plan_all_books"}
+            and item.get("status") in {"interrupted", "error"}
+        )
+        studio_list.append(item)
+
+    media_list: List[Dict[str, Any]] = []
+    media_summary: Dict[str, Any] = {
+        "queued": 0, "processing": 0, "ready": 0, "error": 0,
+        "total_chunks": 0, "embedded_chunks": 0, "worker_paused": False,
+    }
+    try:
+        r = get_redis()
+        media_summary["worker_paused"] = (r.get("inkforge:worker_paused") == "1")
+    except Exception:
+        pass
+
+    try:
+        with get_conn() as conn:
+            where = "WHERE m.series_id = %s" if series_id else ""
+            params = (series_id,) if series_id else ()
+            for st_name, cnt in conn.execute(f"SELECT status, COUNT(*) FROM media_items m {where} GROUP BY status", params).fetchall():
+                if st_name in media_summary:
+                    media_summary[st_name] = int(cnt)
+            vr = conn.execute(
+                f"SELECT COUNT(*), COUNT(embedding) FROM research_chunks m {where}", params
+            ).fetchone()
+            if vr:
+                media_summary["total_chunks"] = int(vr[0] or 0)
+                media_summary["embedded_chunks"] = int(vr[1] or 0)
+
+            rows = conn.execute(
+                f"""
+                SELECT m.id, m.series_id, m.title, m.source_path, m.media_type, m.status,
+                       m.chunk_count, m.duration_seconds, m.error_message, m.updated_at,
+                       COALESCE(c.total_c, 0), COALESCE(c.emb_c, 0)
+                FROM media_items m
+                LEFT JOIN (
+                    SELECT media_item_id, COUNT(*) AS total_c, COUNT(embedding) AS emb_c
+                    FROM research_chunks
+                    GROUP BY media_item_id
+                ) c ON c.media_item_id = m.id
+                {where}
+                ORDER BY
+                    CASE m.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 WHEN 'error' THEN 2 ELSE 3 END,
+                    m.updated_at DESC
+                LIMIT 80
+                """,
+                params,
+            ).fetchall()
+            for r_row in rows:
+                mid = int(r_row[0])
+                media_list.append({
+                    "job_id": str(mid),
+                    "id": mid,
+                    "kind": "media",
+                    "series_id": r_row[1],
+                    "title": r_row[2],
+                    "source_path": r_row[3],
+                    "media_type": r_row[4],
+                    "status": r_row[5],
+                    "chunk_count": int(r_row[6] or 0),
+                    "duration_seconds": float(r_row[7] or 0.0),
+                    "error": r_row[8] or "",
+                    "updated_at": r_row[9].isoformat() if r_row[9] else "",
+                    "total_chunks": int(r_row[10] or 0),
+                    "embedded_chunks": int(r_row[11] or 0),
+                    "acknowledged": mid in ACKNOWLEDGED_MEDIA_IDS,
+                })
+    except Exception as e:
+        media_summary["db_error"] = str(e)
+
+    unread_studio = sum(1 for j in studio_list if j.get("status") in {"done", "error", "interrupted"} and not j.get("acknowledged"))
+    unread_media = sum(1 for m in media_list if m.get("status") in {"ready", "error"} and not m.get("acknowledged"))
+    return {
+        "studio_jobs": studio_list[:50],
+        "media_jobs": media_list,
+        "media_summary": media_summary,
+        "unread_count": unread_studio + unread_media,
+    }
+
+
+@app.post("/api/jobs/{kind}/{item_id}/ack")
+def acknowledge_job(kind: str, item_id: str):
+    if kind == "studio":
+        j = AUGMENT_JOBS.get(item_id)
+        if not j:
+            raise HTTPException(404, "Studio job not found")
+        j["acknowledged"] = True
+        _save_persisted_jobs()
+        return {"ok": True, "kind": kind, "id": item_id}
+    elif kind == "media":
+        try:
+            ACKNOWLEDGED_MEDIA_IDS.add(int(item_id))
+            _save_persisted_jobs()
+            return {"ok": True, "kind": kind, "id": item_id}
+        except ValueError:
+            raise HTTPException(400, "Invalid media id")
+    raise HTTPException(400, "Unknown job kind")
+
+
+@app.post("/api/jobs/ack-all")
+def acknowledge_all_jobs():
+    for j in AUGMENT_JOBS.values():
+        if j.get("status") in {"done", "error", "interrupted"}:
+            j["acknowledged"] = True
+    try:
+        with get_conn() as conn:
+            for (mid,) in conn.execute("SELECT id FROM media_items WHERE status IN ('ready', 'error')").fetchall():
+                ACKNOWLEDGED_MEDIA_IDS.add(int(mid))
+    except Exception:
+        pass
+    _save_persisted_jobs()
+    return {"ok": True}
+
+
+@app.post("/api/jobs/media/{item_id}/retry")
+def retry_media_job(item_id: int):
+    with get_conn() as conn:
+        row = conn.execute(
+            "UPDATE media_items SET status = 'queued', error_message = NULL, updated_at = NOW() WHERE id = %s RETURNING id",
+            (item_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "Media item not found")
+    ACKNOWLEDGED_MEDIA_IDS.discard(item_id)
+    _save_persisted_jobs()
+    return {"ok": True, "id": item_id, "status": "queued"}
+
+
+@app.post("/api/jobs/studio/{job_id}/resume")
+async def resume_studio_job(job_id: str):
+    old = AUGMENT_JOBS.get(job_id)
+    if not old or not old.get("action"):
+        raise HTTPException(404, "Resumable studio job not found")
+    req = AutopilotReq(
+        series_id=old.get("series_id") or "suburban-secrets",
+        book_id=old.get("book_id") or "",
+        action=old["action"],
+        start_chapter=int(old.get("start_chapter") or 1),
+    )
+    old["acknowledged"] = True
+    return await start_autopilot(req)
 
 
 @app.get("/api/augment/jobs/{job_id}")
@@ -5528,13 +5724,20 @@ async def start_autopilot(req: AutopilotReq):
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "action": req.action,
+        "start_chapter": req.start_chapter,
         "title": f"Autopilot: {req.action.replace('_', ' ').title()}",
         "target": req.action,
         "status": "running",
         "progress": f"Starting {req.action}...",
         "summary": "",
         "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
     }
+    _save_persisted_jobs()
     asyncio.create_task(_run_autopilot_job(job_id, req))
     return {"job_id": job_id, "status": "running"}
 

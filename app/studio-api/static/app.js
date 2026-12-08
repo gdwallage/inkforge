@@ -71,6 +71,7 @@ const VIEW_TITLES = {
   review: "6 · Reader Review",
   publish: "7 · Publish & GitHub",
   research: "0 · Research & Setup",
+  jobs: "⚡ Background Jobs",
 };
 
 const WORKFLOW_STAGES = [
@@ -176,6 +177,7 @@ function goView(v) {
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
   if (v === "authors") loadAuthors();
   if (v === "dashboard") loadDashboard();
+  if (v === "jobs") loadUnifiedJobs();
   if (v === "autopilot") { loadAutopilotJobsPanel(); renderAutopilotChecklist(); }
   if (v === "pipeline") { renderPipelineView(); loadAutopilotJobsPanel(); }
   if (v === "idea") loadIdeaDoc("bible");
@@ -213,6 +215,10 @@ async function init() {
   await loadWorkflowPlan();
   await loadDashboard();
   renderPipelineView();
+  loadUnifiedJobs(true);
+  setInterval(() => {
+    loadUnifiedJobs(currentActiveView !== "jobs");
+  }, 6000);
   await loadEntities("characters");
   await loadEntities("locations");
 }
@@ -3436,4 +3442,170 @@ async function pushSubstackWelcome() {
   } catch (e) {
     toast("Substack welcome push error: " + e.message);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Unified Background Jobs Screen (Studio + Media Worker + Embeddings)
+// ---------------------------------------------------------------------------
+let currentJobsFilter = "all";
+let lastUnifiedJobsData = null;
+
+function setJobsFilter(filter, btnEl) {
+  currentJobsFilter = filter;
+  document.querySelectorAll("[data-jfilter]").forEach(b => b.classList.toggle("primary", b === btnEl));
+  renderUnifiedJobs();
+}
+
+async function loadUnifiedJobs(badgeOnly = false) {
+  try {
+    const scopeSeries = document.getElementById("jobsScopeSeries")?.checked ? currentSeriesId : "";
+    const data = await api(`/api/jobs?series_id=${encodeURIComponent(scopeSeries)}`);
+    lastUnifiedJobsData = data;
+    const badge = document.getElementById("jobsUnreadBadge");
+    if (badge) {
+      const cnt = data.unread_count || 0;
+      badge.textContent = cnt;
+      badge.style.display = cnt > 0 ? "inline-block" : "none";
+    }
+    if (!badgeOnly && currentActiveView === "jobs") {
+      renderUnifiedJobs();
+    }
+  } catch (e) {
+    if (!badgeOnly) console.warn("loadUnifiedJobs:", e);
+  }
+}
+
+function renderUnifiedJobs() {
+  const data = lastUnifiedJobsData;
+  if (!data) return;
+  const ms = data.media_summary || {};
+  const studio = data.studio_jobs || [];
+  const media = data.media_jobs || [];
+
+  const runningStudio = studio.filter(j => j.status === "running").length;
+  const errCount = studio.filter(j => j.status === "error" || j.status === "interrupted").length + (ms.error || 0);
+  const embPct = ms.total_chunks ? Math.round((ms.embedded_chunks / ms.total_chunks) * 100) : 100;
+
+  const toggleBtn = document.getElementById("jobsWorkerToggleBtn");
+  if (toggleBtn) {
+    toggleBtn.textContent = ms.worker_paused ? "▶️ Resume Media Worker" : "⏸️ Pause Media Worker";
+  }
+
+  const sumBar = document.getElementById("jobsSummaryBar");
+  if (sumBar) {
+    sumBar.innerHTML = `
+      <div class="card" style="padding:12px;">
+        <div style="font-size:0.75rem;color:var(--muted);">Active AI / Audio Jobs</div>
+        <div style="font-size:1.35rem;font-weight:700;color:var(--accent);">${runningStudio}</div>
+      </div>
+      <div class="card" style="padding:12px;">
+        <div style="font-size:0.75rem;color:var(--muted);">Media Worker (${ms.worker_paused ? "PAUSED" : "RUNNING"})</div>
+        <div style="font-size:1.35rem;font-weight:700;">${(ms.processing || 0)} active · ${(ms.queued || 0)} queued</div>
+      </div>
+      <div class="card" style="padding:12px;">
+        <div style="font-size:0.75rem;color:var(--muted);">pgvector Embeddings</div>
+        <div style="font-size:1.15rem;font-weight:700;">${(ms.embedded_chunks || 0).toLocaleString()} / ${(ms.total_chunks || 0).toLocaleString()} (${embPct}%)</div>
+      </div>
+      <div class="card" style="padding:12px;">
+        <div style="font-size:0.75rem;color:var(--muted);">Errors / Interrupted · Unread</div>
+        <div style="font-size:1.35rem;font-weight:700;color:${errCount ? "#f87171" : "#4ade80"};">${errCount} · <span style="color:var(--text);">${data.unread_count || 0} unread</span></div>
+      </div>
+    `;
+  }
+
+  const combined = [
+    ...studio.map(j => ({ ...j, _kind: "studio" })),
+    ...media.map(m => ({ ...m, _kind: "media" })),
+  ].filter(item => {
+    const st = item.status;
+    if (currentJobsFilter === "active") return ["running", "processing", "queued"].includes(st);
+    if (currentJobsFilter === "error") return ["error", "interrupted"].includes(st);
+    if (currentJobsFilter === "unread") return !item.acknowledged && ["done", "ready", "error", "interrupted"].includes(st);
+    if (currentJobsFilter === "media") return item._kind === "media";
+    return true;
+  });
+
+  const box = document.getElementById("unifiedJobsContainer");
+  if (!box) return;
+  if (!combined.length) {
+    box.innerHTML = `<div class="card" style="padding:18px;color:var(--muted);">No jobs match this filter.</div>`;
+    return;
+  }
+
+  const statusColor = st => {
+    if (st === "running" || st === "processing") return "#f59e0b";
+    if (st === "queued") return "#60a5fa";
+    if (st === "done" || st === "ready") return "#4ade80";
+    if (st === "error" || st === "interrupted") return "#f87171";
+    return "#9ca3af";
+  };
+
+  box.innerHTML = combined.map(item => {
+    const isStudio = item._kind === "studio";
+    const id = item.job_id;
+    const st = item.status || "unknown";
+    const acked = !!item.acknowledged;
+    const tag = isStudio ? "🤖 Studio" : `🎙️ ${escapeHtml(item.media_type || "media")}`;
+    const progressLine = isStudio
+      ? (item.progress || "")
+      : `Chunks: ${item.embedded_chunks || 0}/${item.total_chunks || item.chunk_count || 0} embedded` + (item.duration_seconds ? ` · ${Math.round(item.duration_seconds / 60)}m` : "");
+    const detailText = item.error ? `ERROR: ${item.error}\n${item.summary || ""}` : (item.summary || item.source_path || "");
+
+    return `
+      <div class="card" style="padding:14px 16px;gap:8px;opacity:${acked ? "0.68" : "1"};border-left:4px solid ${statusColor(st)};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="pill" style="font-size:0.72rem;">${tag}</span>
+            <strong>${escapeHtml(item.title || id)}</strong>
+            <span class="pill" style="font-size:0.72rem;color:${statusColor(st)};border-color:${statusColor(st)};">${escapeHtml(st.toUpperCase())}</span>
+            ${item.series_id ? `<span style="font-size:0.74rem;color:var(--muted);">${escapeHtml(item.series_id)}</span>` : ""}
+            ${acked ? `<span style="font-size:0.72rem;color:var(--muted);">✓ Read</span>` : ""}
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${isStudio && st === "running" ? `<button class="btn danger sm" onclick="cancelAutopilot('${id}');setTimeout(loadUnifiedJobs,600)">⏹ Stop</button>` : ""}
+            ${isStudio && item.can_resume ? `<button class="btn primary sm" onclick="resumeStudioJob('${id}')">▶️ Resume</button>` : ""}
+            ${!isStudio && st === "error" ? `<button class="btn primary sm" onclick="retryMediaJob('${id}')">🔄 Retry</button>` : ""}
+            ${!acked && ["done", "ready", "error", "interrupted"].includes(st) ? `<button class="btn sm" onclick="acknowledgeJob('${item._kind}', '${id}')">✓ Mark Read</button>` : ""}
+            ${isStudio && st !== "running" ? `<button class="btn sm" onclick="dismissStudioJob('${id}')">✕</button>` : ""}
+          </div>
+        </div>
+        <div style="font-size:0.82rem;color:var(--muted);">${escapeHtml(progressLine)}</div>
+        ${detailText ? `<details ${item.error ? "open" : ""}><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">View output / details</summary><pre style="white-space:pre-wrap;font-size:0.76rem;margin:6px 0 0;max-height:220px;overflow:auto;background:rgba(0,0,0,0.22);padding:8px;border-radius:6px;">${escapeHtml(detailText)}</pre></details>` : ""}
+      </div>
+    `;
+  }).join("");
+}
+
+async function acknowledgeJob(kind, id) {
+  await api(`/api/jobs/${encodeURIComponent(kind)}/${encodeURIComponent(id)}/ack`, { method: "POST" });
+  loadUnifiedJobs();
+}
+
+async function acknowledgeAllJobs() {
+  await api("/api/jobs/ack-all", { method: "POST" });
+  toast("All finished/errored jobs marked as read");
+  loadUnifiedJobs();
+}
+
+async function retryMediaJob(id) {
+  await api(`/api/jobs/media/${encodeURIComponent(id)}/retry`, { method: "POST" });
+  toast("Re-queued media item for worker");
+  loadUnifiedJobs();
+}
+
+async function resumeStudioJob(id) {
+  const res = await api(`/api/jobs/studio/${encodeURIComponent(id)}/resume`, { method: "POST" });
+  toast(`Resumed job (${res.job_id})`);
+  loadUnifiedJobs();
+}
+
+async function dismissStudioJob(id) {
+  await api(`/api/augment/jobs/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadUnifiedJobs();
+}
+
+async function toggleWorkerFromJobs() {
+  const paused = lastUnifiedJobsData?.media_summary?.worker_paused;
+  await api(paused ? "/api/media/worker/resume" : "/api/media/worker/pause", { method: "POST" });
+  loadUnifiedJobs();
 }
