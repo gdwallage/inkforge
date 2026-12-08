@@ -1,19 +1,23 @@
 {
-  "updated_at": "2026-12-06T12:19:29.277402+00:00",
+  "updated_at": "2026-12-08T09:47:52.758255+00:00",
   "books": [
     {
-      "book_id": "book-1-bedside-manners",
+      "book_id": "book-1-the-clean-slate",
       "series_id": "suburban-secrets",
-      "series_title": "Suburban Secrets (The Clean Sheet)",
+      "series_title": "Suburban Secrets",
       "book_number": 1,
-      "title": "Bedside Manners",
+      "title": "The Clean Slate",
       "author": "Gary Wallage",
-      "blurb": "When a sharp-eyed cleaner finds a custom latex collar in the senior GP's Jaguar, practice manager Gemma Lewis laughs it off as suburban gossip—until missing prescription pads and her fiancé's locked home safe drag her quiet Midlands cul-de-sac into Birmingham's criminal underworld.",
+      "jacket_tease": "In the pristine, manicured suburbs of the English commuter belt, nothing should ever be hidden. But when a routine drug audit exposes a network of stolen prescriptions and brutal blackmail, the perfect life is revealed to be a meticulously constructed lie.",
+      "blurb": "Gemma Lewis manages a seemingly ordinary GP surgery, navigating the quiet monotony of affluent life in Oakridge Green. But when a deficit of controlled drugs and forty missing NHS prescription pads forces her hyper-focused mind into action, she finds the facade of suburban calm cracking under intense pressure. The anomalies lead her to a shadow world where wealth and status are maintained through extortion, and where local professionals are deep in a web of illicit appetites.\n\nAs the secretive death of a powerful golf club captain draws in West Midlands Police, Gemma finds herself reluctantly entangled with Maria Campbell, a sharp-eyed cleaning service owner, and the uncompromising DI Karen Croft. Operating entirely outside the law, Gemma must use her administrative insight and keen pattern recognition to decode the syndicate before the blackmailer’s network consumes her life—and the illusion of safety in her perfect neighbourhood.",
+      "cover_url": "/covers/book-1-the-clean-slate.jpg",
       "adult_content": true,
-      "total_words": 613,
-      "chapter_count": 1,
+      "has_audio": true,
+      "has_images": true,
+      "total_words": 99784,
+      "chapter_count": 23,
       "has_epub": true,
-      "epub_url": "/exports/book-1-bedside-manners.epub"
+      "epub_url": "/exports/book-1-the-clean-slate.epub"
     }
   ]
 }
