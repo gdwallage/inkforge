@@ -3978,7 +3978,6 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
                                 {"role": "user", "content": scene_prompt},
                             ],
                             "temperature": 0.78,
-                            "max_tokens": 4096,
                         },
                     )
                     resp.raise_for_status()
@@ -4018,7 +4017,7 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
                 judge_prompt = (
                     f"You are InkForge's Senior Editor & Merger for Scene {s_idx} of {num_scenes} ('{meta.get('title', target.stem)}').\n"
                     "1. Briefly COMPARE & CONTRAST the drafts below (1 concise bullet per model: strongest sensory/dialogue lines vs. weaknesses/US-isms).\n"
-                    "2. MERGE the single definitive British-English scene (~1,000-1,250 words) combining the sharpest beats, UK realism, "
+                    "2. MERGE the single definitive British-English scene (at least 1,000+ words with no upper cap) combining the sharpest beats, UK realism, "
                     "character research accuracy, and open editor review fixes from across the drafts.\n"
                     + (f"Bridge smoothly from the end of merged Scene {s_idx - 1}:\n{merged_tail}\n" if merged_tail else "")
                     + "Format your response EXACTLY as:\n"
@@ -4035,7 +4034,6 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
                                 {"role": "user", "content": f"{judge_prompt}\n\n{drafts_block}"},
                             ],
                             "temperature": 0.45,
-                            "max_tokens": 4096,
                         },
                     )
                     jresp.raise_for_status()

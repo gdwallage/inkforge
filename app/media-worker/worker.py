@@ -1,7 +1,9 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
+import threading
 import time
 import wave
 from pathlib import Path
@@ -89,7 +91,77 @@ def extract_book_text(path: Path) -> str:
     raise ValueError(f"Unsupported book extension: {ext}")
 
 
+def _parse_srt_or_vtt(raw: str) -> str:
+    """Convert SRT/VTT/ASS subtitle text into clean [MM:SS] lines without markup."""
+    lines_out = []
+    cur_ts = ""
+    last_txt = ""
+    ts_re = re.compile(r"(\d{1,2}:)?(\d{2}):(\d{2})[.,]\d{3}\s*-->")
+    for raw_line in raw.splitlines():
+        line = raw_line.strip()
+        if not line or line.isdigit() or line.upper().startswith(("WEBVTT", "KIND:", "LANGUAGE:", "STYLE", "NOTE")):
+            continue
+        m = ts_re.search(line)
+        if m:
+            hrs = int(m.group(1)[:-1]) if m.group(1) else 0
+            mins = hrs * 60 + int(m.group(2))
+            secs = int(m.group(3))
+            cur_ts = f"[{mins:02d}:{secs:02d}] "
+            continue
+        txt = re.sub(r"<[^>]+>", "", line).replace("&nbsp;", " ").strip()
+        if not txt or txt.lower() == last_txt.lower():
+            continue
+        last_txt = txt
+        lines_out.append(f"{cur_ts}{txt}")
+    return "\n".join(lines_out)
+
+
+def _probe_duration(path: Path) -> float:
+    try:
+        p = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        return float((p.stdout or "0").strip() or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _try_extract_subtitles(path: Path) -> Optional[tuple[str, float]]:
+    """Fast-path: read sidecar .srt/.vtt or embedded text subtitle stream without running Whisper."""
+    for ext in (".srt", ".en.srt", ".vtt", ".en.vtt"):
+        cand = path.with_suffix(ext) if ext.count(".") == 1 else path.parent / f"{path.stem}{ext}"
+        if cand.exists():
+            parsed = _parse_srt_or_vtt(cand.read_text(encoding="utf-8", errors="ignore"))
+            if len(parsed) >= 80:
+                print(f"[worker] Subtitle sidecar fast-path ({cand.name}) for {path.name}")
+                return parsed, _probe_duration(path)
+    try:
+        pr = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=15,
+        )
+        codecs = [c.strip().lower() for c in (pr.stdout or "").splitlines() if c.strip()]
+        text_codecs = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+        if any(c in text_codecs for c in codecs):
+            ex = subprocess.run(
+                ["ffmpeg", "-y", "-i", str(path), "-map", "0:s:0", "-f", "srt", "pipe:1"],
+                capture_output=True, text=True, timeout=30,
+            )
+            if ex.returncode == 0 and ex.stdout:
+                parsed = _parse_srt_or_vtt(ex.stdout)
+                if len(parsed) >= 80:
+                    print(f"[worker] Embedded subtitle fast-path for {path.name}")
+                    return parsed, _probe_duration(path)
+    except Exception:
+        pass
+    return None
+
+
 def extract_and_transcribe(path: Path) -> tuple[str, float]:
+    sub_hit = _try_extract_subtitles(path)
+    if sub_hit is not None:
+        return sub_hit
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "audio.wav"
         # Speech-clarity audio preprocessing: strip rumble/hiss, denoise, and dynamically lift quiet/whispered dialogue
@@ -215,18 +287,30 @@ def recover_interrupted_jobs():
         print(f"[worker] Recovery check warning: {e}")
 
 
-def claim_next_job() -> Optional[int]:
-    """Durably claim next queued item from Postgres (books first, then audio/video)."""
+def claim_next_job(media_types: Optional[tuple[str, ...]] = None) -> Optional[int]:
+    """Durably claim next queued item from Postgres (optionally filtered by media_type)."""
     with psycopg.connect(get_dsn(), autocommit=False) as conn:
-        row = conn.execute(
-            """
-            SELECT id FROM media_items
-            WHERE status = 'queued'
-            ORDER BY CASE media_type WHEN 'book' THEN 0 ELSE 1 END, id ASC
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
-            """
-        ).fetchone()
+        if media_types:
+            row = conn.execute(
+                """
+                SELECT id FROM media_items
+                WHERE status = 'queued' AND media_type = ANY(%s)
+                ORDER BY id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """,
+                (list(media_types),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                """
+                SELECT id FROM media_items
+                WHERE status = 'queued'
+                ORDER BY CASE media_type WHEN 'book' THEN 0 ELSE 1 END, id ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+                """
+            ).fetchone()
         if not row:
             conn.commit()
             return None
@@ -291,14 +375,14 @@ def process_job(item_id: int):
 
         with get_conn() as conn:
             conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
-            embs = embed_chunks_batch(chunks, batch_size=24)
-            for idx, (ch, emb) in enumerate(zip(chunks, embs)):
-                conn.execute(
+            embs = embed_chunks_batch(chunks, batch_size=32)
+            with conn.cursor() as cur:
+                cur.executemany(
                     """
                     INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
                     VALUES (%s, %s, %s, %s, %s)
                     """,
-                    (item_id, series_id, idx, ch, emb),
+                    [(item_id, series_id, idx, ch, emb) for idx, (ch, emb) in enumerate(zip(chunks, embs))],
                 )
             conn.execute(
                 """
@@ -319,27 +403,65 @@ def process_job(item_id: int):
             )
 
 
+def _is_paused(r: redis.Redis) -> bool:
+    try:
+        return r.get("inkforge:worker_paused") == "1"
+    except Exception:
+        return False
+
+
+def _book_worker_loop(worker_idx: int, r: redis.Redis):
+    print(f"[worker] Parallel book-extractor #{worker_idx} started.")
+    while True:
+        try:
+            if _is_paused(r):
+                time.sleep(3)
+                continue
+            item_id = claim_next_job(("book",))
+            if item_id is not None:
+                process_job(item_id)
+            else:
+                time.sleep(4)
+        except Exception as e:
+            print(f"[worker] Book worker #{worker_idx} error: {e}")
+            time.sleep(5)
+
+
+def _backfill_loop(r: redis.Redis):
+    print("[worker] Background pgvector backfill loop started.")
+    while True:
+        try:
+            if _is_paused(r):
+                time.sleep(4)
+                continue
+            filled = backfill_missing_embeddings(batch_size=96)
+            time.sleep(0.5 if filled else 5)
+        except Exception as e:
+            print(f"[worker] Backfill loop error: {e}")
+            time.sleep(5)
+
+
 def main():
-    print("[worker] InkForge Durable Media & Whisper Worker started.")
+    print("[worker] InkForge Durable Media & Whisper Worker started (3x parallel books + subtitle fast-path + continuous backfill).")
     time.sleep(2)
     recover_interrupted_jobs()
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
+    for i in range(1, 4):
+        threading.Thread(target=_book_worker_loop, args=(i, r), daemon=True).start()
+    threading.Thread(target=_backfill_loop, args=(r,), daemon=True).start()
+
     while True:
         try:
-            # Check if paused
-            if r.get("inkforge:worker_paused") == "1":
+            if _is_paused(r):
                 time.sleep(3)
                 continue
 
-            item_id = claim_next_job()
+            item_id = claim_next_job(("video", "audiobook"))
             if item_id is not None:
                 process_job(item_id)
             else:
-                # When queue is empty, backfill any missing embeddings cleanly
-                filled = backfill_missing_embeddings(batch_size=15)
-                if not filled:
-                    time.sleep(4)
+                time.sleep(4)
         except Exception as e:
             print(f"[worker] Loop error: {e}")
             time.sleep(5)
