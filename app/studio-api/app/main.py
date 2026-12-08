@@ -274,6 +274,8 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
         ch_dir = target_book_dir / "chapters"
         if ch_dir.exists():
             for cf in sorted(ch_dir.glob("*.md")):
+                if cf.name.upper() == "README.MD":
+                    continue
                 cm, cb = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
                 chapters_total += 1
                 wc = word_count(cb)
@@ -294,7 +296,7 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
 
     # 3. Reviews & Editorial (per-book reviews/*.md + any legacy kb/reviews/*.md)
     review_count = 0
-    for _, bd, _ in book_dirs:
+    for bd in books_dirs:
         rdir = bd / "reviews"
         if rdir.exists():
             review_count += sum(1 for f in rdir.glob("*.md") if f.name.upper() != "README.MD")
@@ -303,6 +305,17 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
         review_count += sum(1 for f in legacy_reviews_dir.glob("*.md") if f.name.upper() != "README.MD")
     uploads_dir = s_dir / "kb/uploads"
     uploads_count = sum(1 for f in uploads_dir.glob("*.md") if f.name.upper() != "README.MD") if uploads_dir.exists() else 0
+
+    has_cover = False
+    has_ensemble = False
+    audio_chapters = 0
+    if target_book_dir:
+        b_name = target_book_dir.name
+        has_cover = (target_book_dir / "assets/cover.jpg").exists() or (PUBLISHED_DIR / "covers" / f"{b_name}.jpg").exists()
+        has_ensemble = (target_book_dir / "reviews/ensemble-compare.md").exists()
+        aud_dir = PUBLISHED_AUDIO_DIR / series_id / b_name
+        if aud_dir.exists():
+            audio_chapters = sum(1 for f in aud_dir.glob("*.mp3"))
 
     # 4. External Research & pgvector RAG
     media_ready, media_queued, media_error, embedded_chunks, total_chunks = 0, 0, 0, 0, 0
@@ -384,6 +397,9 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
             "chapters_total": chapters_total,
             "chapters_published": chapters_published,
             "reviews_completed": review_count,
+            "has_cover": has_cover,
+            "has_ensemble": has_ensemble,
+            "audio_chapters": audio_chapters,
             "benchmarks": [
                 {"label": "Novella", "words": "35,000–45,000w", "pages": "~125–160 pages"},
                 {"label": "Tight Thriller", "words": "65,000–75,000w", "pages": "~230–270 pages"},

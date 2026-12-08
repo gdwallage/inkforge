@@ -243,7 +243,7 @@
         <div id="ideaSeriesBar" class="ai-bar">
           <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ High-Level Series Planner & Seeder (LiteLLM)</div>
           <div class="ai-bar-row">
-            <input id="ideaAiPrompt" style="flex:1;" value="Sharpen the series hook, multi-book arc, and tonal stakes." />
+            <input id="ideaAiPrompt" style="flex:1;" value="Sharpen the series hook, multi-book arc, and tonal stakes." onkeydown="if(event.key==='Enter'){event.preventDefault();runIdeaAI();}" />
             <button id="ideaAiBtn" class="btn sm" onclick="runIdeaAI()">✨ Elaborate</button>
             <button id="seedSeriesBtn" class="btn primary sm" onclick="seedWholeSeries()">🌱 Seed Full Series Structure</button>
           </div>
@@ -253,7 +253,7 @@
         <div id="ideaBookBar" class="ai-bar" style="display:none;">
           <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ High-Level Book Planner & Chapter Seeder (LiteLLM)</div>
           <div class="ai-bar-row">
-            <input id="bookPlanPrompt" style="flex:1;" value="Expand into a full Act I, Act II, and Act III structural outline weaving in our characters, locations & plotlines." />
+            <input id="bookPlanPrompt" style="flex:1;" value="Expand into a full Act I, Act II, and Act III structural outline weaving in our characters, locations & plotlines." onkeydown="if(event.key==='Enter'){event.preventDefault();seedBookOutline();}" />
             <button id="seedBookOutlineBtn" class="btn primary sm" onclick="seedBookOutline()">✨ Ghostwrite Outline</button>
             <button class="btn sm" onclick="seedChaptersFromBookPlan()">📑 Seed Chapters</button>
           </div>
@@ -472,7 +472,7 @@
           <h3>Vector Search (pgvector)</h3>
         </div>
         <div style="display:flex;gap:8px;">
-          <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." />
+          <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchResearch();}" />
           <button class="btn primary" onclick="searchResearch()">Search</button>
         </div>
         <div id="ragResults" style="display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto;">
@@ -487,7 +487,7 @@
           <h3>Substack Inspiration</h3>
         </div>
         <div style="display:flex;gap:8px;">
-          <input id="substackUrlInput" style="flex:1;" placeholder="Substack URL or handle..." />
+          <input id="substackUrlInput" style="flex:1;" placeholder="Substack URL or handle..." onkeydown="if(event.key==='Enter'){event.preventDefault();addSubstackFeed();}" />
           <button class="btn primary" onclick="addSubstackFeed()">Add</button>
         </div>
         <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
@@ -543,7 +543,7 @@
         <!-- ALWAYS-VISIBLE LITELLM GHOSTWRITER BAR -->
         <div class="ai-bar" style="padding:10px 12px;gap:8px;">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <input id="ghostDirection" style="flex:1;min-width:160px;padding:8px 10px;" placeholder="Optional steer for LiteLLM ghostwriter (or leave blank to follow beats)..." />
+            <input id="ghostDirection" style="flex:1;min-width:160px;padding:8px 10px;" placeholder="Optional steer for LiteLLM ghostwriter (or leave blank to follow beats)..." onkeydown="if(event.key==='Enter'){event.preventDefault();ghostwriteChapter('paragraphs');}" />
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button id="gwParaBtn" class="btn primary sm" onclick="ghostwriteChapter('paragraphs')">✍️ Next Paragraphs</button>
@@ -686,7 +686,7 @@
           </div>
           <div class="field">
             <label>Review Focus</label>
-            <input id="reviewFocus" value="Evaluate pacing, hooks, dialogue authenticity, tension, and any AI-sounding prose." />
+            <input id="reviewFocus" value="Evaluate pacing, hooks, dialogue authenticity, tension, and any AI-sounding prose." onkeydown="if(event.key==='Enter'){event.preventDefault();runReaderReview();}" />
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -882,8 +882,8 @@
             Each book series has its own private GitHub repository for independent version control, commit history, and release tags.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <input id="gitMsg" style="flex:2;min-width:180px;" value="Chapter & story world update" />
-            <input id="gitTag" style="flex:1;min-width:120px;" placeholder="Optional tag (e.g. v1.0-ch1)" />
+            <input id="gitMsg" style="flex:2;min-width:180px;" value="Chapter & story world update" onkeydown="if(event.key==='Enter'){event.preventDefault();gitSync();}" />
+            <input id="gitTag" style="flex:1;min-width:120px;" placeholder="Optional tag (e.g. v1.0-ch1)" onkeydown="if(event.key==='Enter'){event.preventDefault();gitSync();}" />
             <button class="btn primary" onclick="gitSync()">Commit & Push</button>
             <button class="btn" onclick="initSeriesGitRepo()">Init Repo</button>
             <button class="btn" onclick="loadGitStatus()">Refresh</button>

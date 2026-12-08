@@ -425,7 +425,7 @@ async function renderPipelineView() {
       steps: [
         { label: `Manuscript Drafted (${pMs.detail || "0 words"})`, done: chPlanned > 0 && chDrafted >= chPlanned && (pMs.pct || 0) >= 80, kind: "ai", doTxt: "▶ Do Ghostwrite Book (AI)", redoTxt: "↻ Redo / Expand Book (AI)", fn: "runAutopilot('ghostwrite_book')" },
         { label: `Interactive Chapter Editor (${chDrafted}/${chPlanned} chs)`, done: chDrafted > 0, kind: "view", doTxt: "▶ Open Editor", redoTxt: "↻ Edit Chapters", fn: "goView('authoring')" },
-        { label: "Multi-Writer Ensemble Merge (Mastermind Judge)", done: false, kind: "ai", doTxt: "⚖️ Do Ensemble Merge (AI)", redoTxt: "⚖️ Redo Ensemble Merge (AI)", fn: "runAutopilot('ensemble_book')" },
+        { label: "Multi-Writer Ensemble Merge (Mastermind Judge)", done: !!pub.has_ensemble, kind: "ai", doTxt: "⚖️ Do Ensemble Merge (AI)", redoTxt: "⚖️ Redo Ensemble Merge (AI)", fn: "runAutopilot('ensemble_book')" },
       ],
     },
     {
@@ -443,8 +443,8 @@ async function renderPipelineView() {
       title: "Reader Panel Review & Scoring",
       desc: "Run the 5 simulated Reader Personas to get narrative feedback and /10 book scores.",
       steps: [
-        { label: `Reader Style Scores (${rvScored}/5 scored)`, done: rvScored >= 3, kind: "ai", doTxt: "▶ Do Reader Reviews (AI)", redoTxt: "↻ Redo Reader Reviews (AI)", fn: "goView('review')" },
-        { label: "1-Click Batch Reader Score (All Chapters)", done: rvScored >= 3, kind: "ai", doTxt: "👁️ Do Batch Reader Score (AI)", redoTxt: "↻ Redo Batch Reader Score (AI)", fn: "runAutopilot('reader_review_book')" },
+        { label: `Reader Style Scores (${rvScored}/5 scored)`, done: rvScored >= 1, kind: "ai", doTxt: "▶ Do Reader Reviews (AI)", redoTxt: "↻ Redo Reader Reviews (AI)", fn: "goView('review')" },
+        { label: "1-Click Batch Reader Score (All Chapters)", done: rvScored >= 1, kind: "ai", doTxt: "👁️ Do Batch Reader Score (AI)", redoTxt: "↻ Redo Batch Reader Score (AI)", fn: "runAutopilot('reader_review_book')" },
       ],
     },
     {
@@ -452,8 +452,8 @@ async function renderPipelineView() {
       title: "Cover, Synopsis, Audio, Publish & GitHub",
       desc: "Generate Cover & Illustrations, Audiobook MP3s, publish to books.wallage.org.uk, export EPUB/PDF/Substack.",
       steps: [
-        { label: "Generate Photorealistic Cover, Tease & Chapter Art", done: false, kind: "ai", doTxt: "🎨 Do Visual Pack (AI)", redoTxt: "↻ Redo Visual Pack (AI)", fn: "generateVisualPack()" },
-        { label: "Generate British Audiobook MP3s (Kokoro TTS)", done: false, kind: "proc", doTxt: "🎧 Do Audiobook MP3s (Process)", redoTxt: "↻ Redo Audiobook MP3s", fn: "runAutopilot('audiobook_book')" },
+        { label: "Generate Photorealistic Cover, Tease & Chapter Art", done: !!pub.has_cover, kind: "ai", doTxt: "🎨 Do Visual Pack (AI)", redoTxt: "↻ Redo Visual Pack (AI)", fn: "generateVisualPack()" },
+        { label: `Generate British Audiobook MP3s (${pub.audio_chapters || 0}/${chDrafted} chs)`, done: chDrafted > 0 && (pub.audio_chapters || 0) >= chDrafted, kind: "proc", doTxt: "🎧 Do Audiobook MP3s (Process)", redoTxt: "↻ Redo Audiobook MP3s", fn: "runAutopilot('audiobook_book')" },
         { label: `Publish Book & Cover (${chPub}/${chPlanned} chs public)`, done: chPub > 0 && chPub >= chDrafted, kind: "proc", doTxt: "▶ Do Publish", redoTxt: "↻ Republish / Cover", fn: "goView('publish')" },
         { label: "Optional: Batch Ghostwrite All Books in Series", done: false, kind: "ai", doTxt: "📚 Ghostwrite Whole Series (AI)", redoTxt: "📚 Ghostwrite Whole Series (AI)", fn: "runAutopilot('ghostwrite_series')" },
       ],
