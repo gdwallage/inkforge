@@ -383,6 +383,7 @@ def process_job(item_id: int):
         else:
             text, duration = extract_and_transcribe(full_path)
 
+        text = text.replace("\x00", "")
         chunks = chunk_text(text)
         preview = text[:800]
 
