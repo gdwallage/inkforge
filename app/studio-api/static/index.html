@@ -846,19 +846,22 @@
             </div>
             <div style="flex:1;min-width:250px;display:flex;flex-direction:column;gap:8px;">
               <label style="font-size:0.78rem;color:var(--muted);">Book Jacket Tease (1–2 punchy hook sentences shown on Reader &amp; Jacket)</label>
-              <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." />
-              <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Blurb shown on Public Reader, EPUB &amp; PDF)</label>
-              <textarea id="jacketBlurbInput" rows="3" placeholder="Atmospheric back-cover synopsis..."></textarea>
+              <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." onkeydown="if(event.key==='Enter'){event.preventDefault();saveBookJacket();}" />
+              <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Read-Only — driven by Book Outline / README)</label>
+              <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;max-height:90px;overflow-y:auto;"></div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn primary sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease &amp; Synopsis</button>
-                <button class="btn proc sm" onclick="saveBookJacket()">💾 Save Jacket &amp; Synopsis</button>
+                <button class="btn primary sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
+                <button class="btn proc sm" onclick="saveBookJacket()">💾 Save Tease</button>
                 <button class="btn primary sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover (AI)</button>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
                 <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
-                <input id="imgPromptOverride" style="flex:1;min-width:190px;" placeholder="Optional visual direction override..." onkeydown="if(event.key==='Enter'){event.preventDefault();generateSingleStudioImage('chapter');}" />
                 <button class="btn primary sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image (AI)</button>
               </div>
+              <details style="margin-top:4px;">
+                <summary style="cursor:pointer;font-size:0.76rem;color:var(--muted);">Optional Prompt Override (leave blank to let book/chapter content drive the image)</summary>
+                <input id="imgPromptOverride" style="width:100%;margin-top:6px;box-sizing:border-box;" placeholder="Optional visual direction override..." onkeydown="if(event.key==='Enter'){event.preventDefault();generateSingleStudioImage('chapter');}" />
+              </details>
             </div>
           </div>
           <div id="visualGalleryBox" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;"></div>

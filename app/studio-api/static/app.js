@@ -1987,9 +1987,9 @@ async function loadBookVisuals() {
     await _populateChapterSelect("imgChapterSelect");
     const data = await api(`/api/images/list?series_id=${encodeURIComponent(currentSeriesId)}&book_id=${encodeURIComponent(currentBookId || "")}`);
     const teaseEl = document.getElementById("jacketTeaseInput");
-    const blurbEl = document.getElementById("jacketBlurbInput");
+    const blurbRo = document.getElementById("jacketBlurbReadonly");
     if (teaseEl) teaseEl.value = data.jacket_tease || "";
-    if (blurbEl) blurbEl.value = data.blurb || "";
+    if (blurbRo) blurbRo.textContent = data.blurb || "(No synopsis in outline.md yet)";
 
     const covBox = document.getElementById("coverPreviewBox");
     if (covBox) {
@@ -2032,11 +2032,10 @@ async function saveBookJacket() {
       series_id: currentSeriesId,
       book_id: currentBookId,
       jacket_tease: document.getElementById("jacketTeaseInput")?.value || "",
-      blurb: document.getElementById("jacketBlurbInput")?.value || "",
       ai_generate: false,
     }),
   });
-  toast("Saved Jacket Tease & Synopsis!");
+  toast("Saved Jacket Tease!");
   loadBookVisuals();
 }
 
