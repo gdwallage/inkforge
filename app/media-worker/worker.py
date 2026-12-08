@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import wave
+import zipfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -78,15 +79,27 @@ def extract_book_text(path: Path) -> str:
             raise ValueError("PDF contains no extractable text (possibly scanned image-only PDF)")
         return txt
     if ext == ".epub":
-        book = epub.read_epub(str(path))
         parts = []
-        for item in book.get_items():
-            try:
-                if item.get_type() == 9:  # ITEM_DOCUMENT
-                    soup = BeautifulSoup(item.get_content() or b"", "html.parser")
-                    parts.append(soup.get_text(separator="\n"))
-            except Exception:
-                continue
+        try:
+            book = epub.read_epub(str(path))
+            for item in book.get_items():
+                try:
+                    if item.get_type() == 9:  # ITEM_DOCUMENT
+                        soup = BeautifulSoup(item.get_content() or b"", "html.parser")
+                        parts.append(soup.get_text(separator="\n"))
+                except Exception:
+                    continue
+        except Exception:
+            # Fallback for Apple/Calibre EPUBs with missing iTunesMetadata.plist or broken OPF
+            with zipfile.ZipFile(str(path), "r") as zf:
+                for name in sorted(zf.namelist()):
+                    if name.lower().endswith((".xhtml", ".html", ".htm")):
+                        try:
+                            raw_html = zf.read(name)
+                            soup = BeautifulSoup(raw_html, "html.parser")
+                            parts.append(soup.get_text(separator="\n"))
+                        except Exception:
+                            continue
         return "\n\n".join(parts)
     raise ValueError(f"Unsupported book extension: {ext}")
 
