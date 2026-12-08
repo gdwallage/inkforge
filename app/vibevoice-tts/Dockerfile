@@ -10,8 +10,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Install CPU PyTorch first, then VibeVoice from gdwallage/VibeVoice
-RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cpu
+# Install PyTorch (CPU default; pass TORCH_INDEX_URL=https://download.pytorch.org/whl/cu124 for CUDA GPU), then VibeVoice from gdwallage/VibeVoice
+RUN pip install --no-cache-dir torch --index-url ${TORCH_INDEX_URL} \
     && git clone --depth 1 https://github.com/gdwallage/VibeVoice.git /opt/vibevoice \
     && pip install --no-cache-dir -e /opt/vibevoice \
     && pip install --no-cache-dir fastapi uvicorn[standard] scipy numpy

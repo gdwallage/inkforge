@@ -57,6 +57,7 @@ GIT_AUTO_PULL_SECONDS = int(os.getenv("GIT_AUTO_PULL_SECONDS", "60"))
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://books.wallage.org.uk")
 TTS_BASE_URL = os.getenv("TTS_BASE_URL", "http://tts:8880/v1").rstrip("/")
 VIBEVOICE_BASE_URL = os.getenv("VIBEVOICE_BASE_URL", "http://vibevoice:8881/v1").rstrip("/")
+VIBEVOICE_GPU_URL = os.getenv("VIBEVOICE_GPU_URL", "http://192.168.1.5:8881/v1").rstrip("/")
 AUDIOBOOKS_DIR = Path(os.getenv("AUDIOBOOKS_DIR", "/srv/audiobooks"))
 PUBLISHED_AUDIO_DIR = PUBLISHED_DIR / "audio"
 PUBLISHED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -5942,9 +5943,13 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                         job["progress"] = f"Narrating Audiobook {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
                         vv_ready = False
                         try:
-                            async with httpx.AsyncClient(timeout=3.0) as _vc:
-                                _vr = await _vc.get(f"{VIBEVOICE_BASE_URL.rsplit('/v1', 1)[0]}/health")
-                                vv_ready = _vr.status_code == 200 and bool(_vr.json().get("loaded"))
+                            _vv_url, _, _vv_kind = await _resolve_vibevoice_endpoint()
+                            if _vv_kind == "litellm":
+                                vv_ready = True
+                            else:
+                                async with httpx.AsyncClient(timeout=3.0) as _vc:
+                                    _vr = await _vc.get(f"{_vv_url.rsplit('/v1', 1)[0]}/health")
+                                    vv_ready = _vr.status_code == 200 and bool(_vr.json().get("loaded"))
                         except Exception:
                             pass
                         author_voice = _resolve_series_author_voice(s_id)
@@ -7263,23 +7268,54 @@ VIBEVOICE_VOICES = [
 ]
 
 
+async def _resolve_vibevoice_endpoint() -> tuple[str, Dict[str, str], str]:
+    """Resolve VibeVoice endpoint in priority order: LiteLLM -> Predator GPU -> local CPU."""
+    # 1. Check LiteLLM gateway first if it exposes a vibevoice/tts route
+    try:
+        headers = {"Authorization": f"Bearer {LITELLM_API_KEY}"} if LITELLM_API_KEY else {}
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            mr = await client.get(f"{LITELLM_BASE_URL}/models", headers=headers)
+            if mr.status_code == 200:
+                ids = {str(m.get("id", "")).lower() for m in mr.json().get("data", [])}
+                if "vibevoice" in ids:
+                    return VIBEVOICE_BASE_URL if not LITELLM_BASE_URL else LITELLM_BASE_URL, headers, "litellm"
+    except Exception:
+        pass
+    # 2. Check Predator RTX 4070S GPU service directly
+    if VIBEVOICE_GPU_URL:
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                gr = await client.get(f"{VIBEVOICE_GPU_URL.rsplit('/v1', 1)[0]}/health")
+                if gr.status_code == 200 and bool(gr.json().get("loaded")):
+                    return VIBEVOICE_GPU_URL, {}, "predator_gpu"
+        except Exception:
+            pass
+    # 3. Fallback to local CPU VibeVoice service
+    return VIBEVOICE_BASE_URL, {}, "cpu"
+
+
 @app.get("/api/audio/voices")
 async def list_audio_voices():
     kokoro_online = False
     vv_online = False
     vv_loaded = False
+    vv_backend = "cpu"
     try:
         async with httpx.AsyncClient(timeout=4.0) as client:
             r = await client.get(f"{TTS_BASE_URL.rsplit('/v1', 1)[0]}/health")
             kokoro_online = r.status_code == 200
     except Exception:
         pass
+    vv_url, _, vv_backend = await _resolve_vibevoice_endpoint()
     try:
         async with httpx.AsyncClient(timeout=4.0) as client:
-            vr = await client.get(f"{VIBEVOICE_BASE_URL.rsplit('/v1', 1)[0]}/health")
-            if vr.status_code == 200:
-                vv_online = True
-                vv_loaded = bool(vr.json().get("loaded"))
+            if vv_backend == "litellm":
+                vv_online, vv_loaded = True, True
+            else:
+                vr = await client.get(f"{vv_url.rsplit('/v1', 1)[0]}/health")
+                if vr.status_code == 200:
+                    vv_online = True
+                    vv_loaded = bool(vr.json().get("loaded"))
     except Exception:
         pass
     return {
@@ -7287,9 +7323,10 @@ async def list_audio_voices():
         "kokoro_online": kokoro_online,
         "vibevoice_online": vv_online,
         "vibevoice_loaded": vv_loaded,
+        "vibevoice_backend": vv_backend,
         "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES,
         "tts_url": TTS_BASE_URL,
-        "vibevoice_url": VIBEVOICE_BASE_URL,
+        "vibevoice_url": vv_url,
     }
 
 
@@ -7309,12 +7346,17 @@ async def preview_narrator_voice(req: VoicePreviewReq):
         }
     sample_text = custom_text or "Rain tapped the glass as she turned the final page."
     use_vv = voice_id.startswith("vv_")
-    base_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL
+    vv_headers: Dict[str, str] = {}
+    if use_vv:
+        base_url, vv_headers, _ = await _resolve_vibevoice_endpoint()
+    else:
+        base_url = TTS_BASE_URL
     model_name = "vibevoice" if use_vv else "kokoro"
     try:
         async with httpx.AsyncClient(timeout=(180.0 if use_vv else 60.0)) as client:
             r = await client.post(
                 f"{base_url}/audio/speech",
+                headers=vv_headers,
                 json={
                     "model": model_name,
                     "input": sample_text[:500],
@@ -7352,7 +7394,11 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     if not voice_id or voice_id == "auto":
         voice_id = _resolve_series_author_voice(req.series_id)
     use_vibevoice = voice_id.startswith("vv_")
-    base_url = VIBEVOICE_BASE_URL if use_vibevoice else TTS_BASE_URL
+    vv_headers: Dict[str, str] = {}
+    if use_vibevoice:
+        base_url, vv_headers, _ = await _resolve_vibevoice_endpoint()
+    else:
+        base_url = TTS_BASE_URL
     model_name = "vibevoice" if use_vibevoice else "kokoro"
     chunks = _chunk_spoken_text(spoken, max_chars=(900 if use_vibevoice else 1500))
     mp3_parts: List[bytes] = []
@@ -7361,6 +7407,7 @@ async def generate_chapter_audio(req: ChapterAudioReq):
             for ch in chunks:
                 r = await client.post(
                     f"{base_url}/audio/speech",
+                    headers=vv_headers,
                     json={
                         "model": model_name,
                         "input": ch,
@@ -7713,11 +7760,16 @@ async def narrate_author_bio(author_id: str):
     voice = str(item["meta"].get("voice_tts_id") or "vv_emma")
     spoken = _markdown_to_spoken_prose(item["body"])[:1500]
     use_vv = voice.startswith("vv_")
-    tts_url = VIBEVOICE_BASE_URL if use_vv else TTS_BASE_URL
+    vv_headers: Dict[str, str] = {}
+    if use_vv:
+        tts_url, vv_headers, _ = await _resolve_vibevoice_endpoint()
+    else:
+        tts_url = TTS_BASE_URL
     try:
         async with httpx.AsyncClient(timeout=(240.0 if use_vv else 120.0)) as client:
             r = await client.post(
                 f"{tts_url}/audio/speech",
+                headers=vv_headers,
                 json={"model": ("vibevoice" if use_vv else "kokoro"), "input": spoken, "voice": voice, "response_format": "mp3", "speed": 1.0},
             )
             r.raise_for_status()

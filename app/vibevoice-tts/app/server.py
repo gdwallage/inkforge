@@ -26,6 +26,8 @@ DDPM_STEPS = int(os.getenv("VIBEVOICE_DDPM_STEPS", "5"))
 
 app = FastAPI(title="InkForge VibeVoice TTS", docs_url=None, redoc_url=None, openapi_url=None)
 
+_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+_DTYPE = torch.bfloat16 if _DEVICE == "cuda" else torch.float32
 _model_lock = threading.Lock()
 _processor: Optional[VibeVoiceStreamingProcessor] = None
 _model: Optional[VibeVoiceStreamingForConditionalGenerationInference] = None
@@ -58,8 +60,8 @@ def _ensure_loaded():
             _processor = VibeVoiceStreamingProcessor.from_pretrained(MODEL_PATH)
             _model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
                 MODEL_PATH,
-                torch_dtype=torch.float32,
-                device_map="cpu",
+                torch_dtype=_DTYPE,
+                device_map=_DEVICE,
                 attn_implementation="sdpa",
             )
             _model.eval()
@@ -83,6 +85,7 @@ def health():
     return {
         "status": "ok",
         "engine": "vibevoice",
+        "device": _DEVICE,
         "model": MODEL_PATH,
         "loaded": _model is not None,
         "loading": _loading,
@@ -120,7 +123,7 @@ def synthesize(req: SpeechReq):
 
     with _model_lock:
         if v_key not in _voice_cache:
-            _voice_cache[v_key] = torch.load(v_path, map_location="cpu", weights_only=False)
+            _voice_cache[v_key] = torch.load(v_path, map_location=_DEVICE, weights_only=False)
         cached_prompt = _voice_cache[v_key]
 
         clean_script = text.replace("’", "'").replace("“", '"').replace("”", '"')
@@ -131,6 +134,7 @@ def synthesize(req: SpeechReq):
             return_tensors="pt",
             return_attention_mask=True,
         )
+        inputs = {k: (v.to(_DEVICE) if isinstance(v, torch.Tensor) else v) for k, v in inputs.items()}
         outputs = _model.generate(
             **inputs,
             max_new_tokens=None,

@@ -19,6 +19,7 @@ services:
       - MEDIA_DIR=/srv/media
       - TTS_BASE_URL=${TTS_BASE_URL:-http://tts:8880/v1}
       - VIBEVOICE_BASE_URL=${VIBEVOICE_BASE_URL:-http://vibevoice:8881/v1}
+      - VIBEVOICE_GPU_URL=${VIBEVOICE_GPU_URL:-http://192.168.1.5:8881/v1}
       - AUDIOBOOKS_DIR=${AUDIOBOOKS_DIR:-/srv/audiobooks}
     volumes:
       - /opt/docker-stacks/inkforge:/workspace
