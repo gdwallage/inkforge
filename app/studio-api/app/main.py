@@ -765,6 +765,8 @@ def _sorted_chapter_files(b_dir: Path) -> List[Tuple[int, Path, Dict[str, Any]]]
     if not ch_dir.exists():
         return chapters
     for f in ch_dir.glob("*.md"):
+        if f.name.upper() == "README.MD":
+            continue
         meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
         try:
             cnum = int(meta.get("chapter_number") or 999)
