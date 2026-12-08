@@ -534,36 +534,60 @@
 
     <!-- STAGE 5: EDITORIAL & CONTINUITY -->
     <section id="view-editorial" class="view" style="flex-direction:column;">
-      <div class="sub-nav-bar">
-        <select id="editChapterSelect" style="flex:1;max-width:340px;" onchange="loadEditorialChapter()"></select>
+      <div class="sub-nav-bar" style="gap:8px;flex-wrap:wrap;">
+        <select id="editChapterSelect" style="flex:1;min-width:200px;max-width:320px;" onchange="loadEditorialChapter()"></select>
+        <select id="editStyleSelect" style="flex:1;min-width:210px;max-width:320px;">
+          <option value="de_ai_line_edit">✨ De-AI & Line-Edit (Sepia / Humanizer)</option>
+          <option value="uk_voice_polish">🇬🇧 UK West Midlands Voice & Dialogue</option>
+          <option value="pacing_hooks">⚡ Pacing, Tension & Scene Hooks</option>
+          <option value="continuity_audit">🧭 Continuity, Ground Rules & Secrets Audit</option>
+          <option value="reconcile_series">🩺 Ghost Editor: Dynamic Structure Reconciliation</option>
+        </select>
         <button class="btn sm" onclick="openSkillsModal('stage_5_edit')">🧩 Stage 5 Skills</button>
       </div>
-      <div class="research-pane" style="max-width:860px;">
+      <div class="research-pane" style="max-width:920px;">
         <div id="editLintBanner" class="card" style="padding:12px 14px;gap:4px;">
           <strong id="editLintScore" style="font-size:0.9rem;">Select a chapter to inspect...</strong>
           <div id="editLintNotes" style="font-size:0.8rem;color:var(--muted);"></div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="editDeAiBtn" class="btn primary" onclick="runEditorialPass('polish')">✨ De-AI & Line-Edit (sepia / humanizer)</button>
-          <button id="editContBtn" class="btn" onclick="runEditorialPass('continuity')">🧭 Continuity & Secrets Audit</button>
-          <button class="btn" onclick="applyEditorialOutput()">✅ Apply Polish to Chapter</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="editRunStyleBtn" class="btn primary" onclick="runEditorialReviewJob(false)">✍️ Run Selected Editor Style</button>
+          <button id="editRunAllBtn" class="btn" onclick="runEditorialReviewJob(true)">🚀 Run ALL 5 Editor Styles</button>
           <button class="btn" onclick="loadSavedReviews()">🔄 Refresh Saved Reports</button>
+          <select id="editFilterStyle" style="margin-left:auto;max-width:240px;" onchange="renderSavedReviewLists()">
+            <option value="">Filter: All Editor Styles</option>
+            <option value="de_ai_line_edit">De-AI & Line-Edit</option>
+            <option value="uk_voice_polish">UK West Midlands Voice</option>
+            <option value="pacing_hooks">Pacing, Tension & Hooks</option>
+            <option value="continuity_audit">Continuity & Ground Rules</option>
+            <option value="reconcile_series">Ghost Editor Reconcile</option>
+          </select>
         </div>
-        <div id="savedEditorialList" style="display:flex;gap:6px;flex-wrap:wrap;max-height:140px;overflow:auto;"></div>
-        <div id="editOutput" class="transcript-box" style="min-height:42vh;">Editorial pass output will appear here.</div>
+
+        <div id="editLiveBox" class="live-thoughts-box" style="display:none;"></div>
+
+        <div id="savedEditorialList" style="display:flex;gap:8px;flex-wrap:wrap;max-height:175px;overflow:auto;"></div>
+
+        <div class="sub-nav-bar" style="padding:6px 0;border-bottom:1px solid var(--border);gap:6px;flex-wrap:wrap;">
+          <button id="edTab-narrative" class="page-tab active" onclick="switchEditorialTab('narrative')">📝 Narrative Report</button>
+          <button id="edTab-markup" class="page-tab" onclick="switchEditorialTab('markup')">✨ Markup Effect (Narrative)</button>
+          <button id="edTab-redline" class="page-tab" onclick="switchEditorialTab('redline')">🖍️ Inline Redline</button>
+          <button id="edApplySavedBtn" class="btn primary sm" style="margin-left:auto;display:none;" onclick="applySavedEditorialDiff()">✅ Apply Edits to Chapter</button>
+        </div>
+        <div id="editOutput" class="transcript-box md-preview" style="min-height:42vh;">Select a saved editorial report above or run an Editor Style to view the narrative critique &amp; markup effect.</div>
       </div>
     </section>
 
     <!-- STAGE 6: READER REVIEW -->
     <section id="view-review" class="view" style="flex-direction:column;">
-      <div class="sub-nav-bar">
+      <div class="sub-nav-bar" style="gap:8px;flex-wrap:wrap;">
         <select id="reviewChapterSelect" style="flex:1;max-width:320px;"></select>
         <button class="btn sm" onclick="openSkillsModal('stage_6_review')">🧩 Stage 6 Skills</button>
       </div>
-      <div class="research-pane" style="max-width:860px;">
+      <div class="research-pane" style="max-width:920px;">
         <div class="form-grid">
           <div class="field">
-            <label>Simulated Reader Persona</label>
+            <label>Simulated Reader Persona / Style</label>
             <select id="reviewPersona">
               <option>Crime Thriller & Suburban Noir Fan</option>
               <option>Dark Comedy & Character-Driven Fiction Reader</option>
@@ -577,12 +601,24 @@
             <input id="reviewFocus" value="Evaluate pacing, hooks, dialogue authenticity, tension, and any AI-sounding prose." />
           </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button id="runReviewBtn" class="btn primary" onclick="runReaderReview()">👁️ Run Simulated Reader Review</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button id="runReviewBtn" class="btn primary" onclick="runReaderReviewJob(false)">👁️ Run Selected Reader Style</button>
+          <button id="runAllReviewsBtn" class="btn" onclick="runReaderReviewJob(true)">🎭 Run ALL 5 Reader Styles</button>
           <button class="btn" onclick="loadSavedReviews()">🔄 Refresh Saved Reviews</button>
+          <select id="reviewFilterStyle" style="margin-left:auto;max-width:250px;" onchange="renderSavedReviewLists()">
+            <option value="">Filter: All Reader Styles</option>
+            <option>Crime Thriller & Suburban Noir Fan</option>
+            <option>Dark Comedy & Character-Driven Fiction Reader</option>
+            <option>Adult / Dark Romance & Erotica Critic</option>
+            <option>UK West Midlands Authenticity Beta Reader</option>
+            <option>Commercial Fiction Commissioning Editor</option>
+          </select>
         </div>
-        <div id="savedReviewsList" style="display:flex;gap:6px;flex-wrap:wrap;max-height:140px;overflow:auto;"></div>
-        <div id="reviewOutput" class="transcript-box" style="min-height:42vh;">Reader critique will appear here and save automatically to kb/reviews/.</div>
+
+        <div id="reviewLiveBox" class="live-thoughts-box" style="display:none;"></div>
+
+        <div id="savedReviewsList" style="display:flex;gap:8px;flex-wrap:wrap;max-height:175px;overflow:auto;"></div>
+        <div id="reviewOutput" class="transcript-box md-preview" style="min-height:42vh;">Select a saved reader review above or run a Reader Style to view the full narrative critique.</div>
       </div>
     </section>
 

@@ -2189,67 +2189,220 @@ async function loadReviewChapters() {
 }
 
 let _cachedReviews = [];
+let _activeEditorialDetail = null;
+let _activeEditorialTab = "narrative";
+let _activeReviewPath = "";
+
 async function loadSavedReviews() {
   try {
     const res = await api(`/api/reviews/list?series_id=${encodeURIComponent(currentSeriesId)}`);
     _cachedReviews = res.reviews || [];
-    const edBox = document.getElementById("savedEditorialList");
-    const rvBox = document.getElementById("savedReviewsList");
-    const edItems = _cachedReviews.filter(r => r.type === "editorial_report" || r.filename.includes("editorial") || r.filename.includes("report") || r.filename.includes("assessment"));
-    const rvItems = _cachedReviews.filter(r => !edItems.includes(r));
-
-    if (edBox) {
-      edBox.innerHTML = edItems.length
-        ? edItems.map((r, i) => `<button class="btn sm" onclick="viewSavedReview('${r.path.replace(/'/g, "\\'")}', 'editOutput')" title="${escapeHtml(r.path)}">📝 ${escapeHtml(r.title || r.filename)}</button>`).join("")
-        : `<span style="font-size:0.78rem;color:var(--muted);">No saved editor reports yet — click '1-Click Editor Review' in Workflow/Autopilot or run Continuity Audit.</span>`;
-      if (edItems.length && document.getElementById("editOutput")?.textContent.startsWith("Editorial pass output")) {
-        viewSavedReview(edItems[0].path, "editOutput");
-      }
-    }
-    if (rvBox) {
-      rvBox.innerHTML = rvItems.length
-        ? rvItems.map((r, i) => `<button class="btn sm" onclick="viewSavedReview('${r.path.replace(/'/g, "\\'")}', 'reviewOutput')" title="${escapeHtml(r.path)}">👁️ ${escapeHtml(r.title || r.filename)}</button>`).join("")
-        : `<span style="font-size:0.78rem;color:var(--muted);">No saved reader reviews yet — click '1-Click Reader Review' in Workflow/Autopilot or run one above.</span>`;
-      if (rvItems.length && document.getElementById("reviewOutput")?.textContent.startsWith("Reader critique will appear")) {
-        viewSavedReview(rvItems[0].path, "reviewOutput");
-      }
-    }
+    renderSavedReviewLists();
   } catch (e) {
     console.warn("loadSavedReviews:", e);
   }
+}
+
+function renderSavedReviewLists() {
+  const edBox = document.getElementById("savedEditorialList");
+  const rvBox = document.getElementById("savedReviewsList");
+  const edFilter = document.getElementById("editFilterStyle")?.value || "";
+  const rvFilter = document.getElementById("reviewFilterStyle")?.value || "";
+
+  const allEd = _cachedReviews.filter(r => r.type === "editorial_report" || r.filename.startsWith("ed-") || r.filename.includes("editorial") || r.filename.includes("report") || r.filename.includes("assessment"));
+  const allRv = _cachedReviews.filter(r => !allEd.includes(r));
+
+  const edItems = edFilter ? allEd.filter(r => r.style === edFilter || (r.style_label || "").toLowerCase().includes(edFilter.toLowerCase())) : allEd;
+  const rvItems = rvFilter ? allRv.filter(r => r.style === rvFilter || r.persona === rvFilter) : allRv;
+
+  if (edBox) {
+    edBox.innerHTML = edItems.length
+      ? edItems.map(r => {
+          const activeCls = _activeEditorialDetail?.path === r.path ? "active" : "";
+          const badge = r.has_markup ? (r.applied ? "✅ Applied" : `✨ +${r.added_words}/-${r.removed_words}w`) : "📝 Report";
+          return `<button class="review-chip ${activeCls}" onclick="viewSavedEditorial('${escAttr(r.path)}')" title="${escAttr(r.path)}">
+            <strong style="font-size:0.78rem;color:var(--accent);">${esc(r.style_label || r.style || "Editor")}</strong>
+            <span style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;">${esc(r.title || r.filename)}</span>
+            <span style="font-size:0.7rem;color:var(--muted);">${badge} · ${(r.created_at || "").slice(0, 16).replace("T", " ")}</span>
+          </button>`;
+        }).join("")
+      : `<span style="font-size:0.8rem;color:var(--muted);">No saved editor reports for this filter yet. Run an Editor Style above!</span>`;
+    if (edItems.length && !_activeEditorialDetail) {
+      viewSavedEditorial(edItems[0].path);
+    }
+  }
+
+  if (rvBox) {
+    rvBox.innerHTML = rvItems.length
+      ? rvItems.map(r => {
+          const activeCls = _activeReviewPath === r.path ? "active" : "";
+          return `<button class="review-chip ${activeCls}" onclick="viewSavedReview('${escAttr(r.path)}', 'reviewOutput')" title="${escAttr(r.path)}">
+            <strong style="font-size:0.78rem;color:var(--accent);">👁️ ${esc(r.style_label || r.persona || "Reader")}</strong>
+            <span style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:260px;">${esc(r.title || r.filename)}</span>
+            <span style="font-size:0.7rem;color:var(--muted);">${(r.created_at || "").slice(0, 16).replace("T", " ")}</span>
+          </button>`;
+        }).join("")
+      : `<span style="font-size:0.8rem;color:var(--muted);">No saved reader reviews for this filter yet. Run a Reader Style above!</span>`;
+    if (rvItems.length && !_activeReviewPath) {
+      viewSavedReview(rvItems[0].path, "reviewOutput");
+    }
+  }
+}
+
+async function viewSavedEditorial(path) {
+  try {
+    const detail = await api(`/api/reviews/detail?path=${encodeURIComponent(path)}`);
+    _activeEditorialDetail = detail;
+    renderSavedReviewLists();
+    renderEditorialDetailView();
+  } catch (e) {
+    toast("Could not load report: " + e.message);
+  }
+}
+
+function switchEditorialTab(tab) {
+  _activeEditorialTab = tab;
+  ["narrative", "markup", "redline"].forEach(t => {
+    document.getElementById(`edTab-${t}`)?.classList.toggle("active", t === tab);
+  });
+  renderEditorialDetailView();
+}
+
+function renderEditorialDetailView() {
+  const el = document.getElementById("editOutput");
+  const applyBtn = document.getElementById("edApplySavedBtn");
+  if (!el || !_activeEditorialDetail) return;
+
+  const d = _activeEditorialDetail;
+  const diff = d.diff;
+  if (applyBtn) {
+    applyBtn.style.display = (diff && diff.after_text && !diff.applied) ? "inline-flex" : "none";
+  }
+
+  if (_activeEditorialTab === "narrative") {
+    el.innerHTML = renderMarkdown(d.content || "(Empty report)");
+  } else if (_activeEditorialTab === "markup") {
+    if (!diff) {
+      el.innerHTML = `<div style="color:var(--muted);">No markup breakdown was saved for this older report. Re-run an Editor Style above to generate a Narrative Markup Effect view.</div>`;
+    } else {
+      const st = diff.stats || {};
+      const statusBadge = diff.applied ? `<span class="pill pub">✅ Applied to Chapter</span>` : `<span class="pill">⏳ Preview (Not Yet Applied)</span>`;
+      const banner = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+        ${statusBadge}
+        <span style="font-size:0.8rem;color:var(--muted);">+${st.added_words || 0} / -${st.removed_words || 0} words · ${st.changed_paragraphs || 0} passages · Lint: ${st.lint_before ?? "?"} → ${st.lint_after ?? "?"}/100</span>
+      </div>`;
+      el.innerHTML = banner + renderMarkdown(diff.narrative_markup || "No prose changes were made in this pass.");
+    }
+  } else if (_activeEditorialTab === "redline") {
+    if (!diff || !diff.markup_html) {
+      el.innerHTML = `<div style="color:var(--muted);">No inline redline available for this report.</div>`;
+    } else {
+      el.innerHTML = `<div style="font-size:0.78rem;color:var(--muted);margin-bottom:10px;">Red strikethrough = removed · Green underline = added</div>` + diff.markup_html;
+    }
+  }
+}
+
+async function applySavedEditorialDiff() {
+  if (!_activeEditorialDetail?.path) return;
+  if (!confirm("Apply the saved edits from this editorial report to the chapter?")) return;
+  const res = await api("/api/reviews/apply-diff", {
+    method: "POST",
+    body: JSON.stringify({ review_path: _activeEditorialDetail.path }),
+  });
+  toast(`Applied edits to ${res.chapter_path} (score ${res.lint?.quality_score || "?"}/100)`);
+  await viewSavedEditorial(_activeEditorialDetail.path);
+  await loadSavedReviews();
+  await loadEditorialChapter();
 }
 
 function viewSavedReview(path, targetId) {
   const item = _cachedReviews.find(r => r.path === path);
   const el = document.getElementById(targetId);
   if (!item || !el) return;
-  el.textContent = `=== ${item.title || item.filename} (${item.path}) ===\n\n${item.content}`;
+  _activeReviewPath = path;
+  renderSavedReviewLists();
+  el.innerHTML = `<div style="font-size:0.76rem;color:var(--muted);margin-bottom:8px;">📄 ${esc(item.path)} · ${esc(item.style_label || item.persona || "")}</div>`
+    + renderMarkdown(item.content || "");
 }
 
-async function runReaderReview() {
+async function _pollReviewJob(jobId, liveBoxId, onDone) {
+  const box = document.getElementById(liveBoxId);
+  if (box) {
+    box.style.display = "flex";
+    box.innerHTML = `<strong>⏳ Starting...</strong>`;
+  }
+  const timer = setInterval(async () => {
+    try {
+      const j = await api(`/api/augment/jobs/${encodeURIComponent(jobId)}`);
+      if (box) {
+        const thoughtsHtml = (j.thoughts || []).map(t => `<div>${renderMarkdown(t)}</div>`).join("");
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <strong style="color:var(--accent);">${esc(j.progress || j.status)}</strong>
+            <span class="pill ${j.status === "done" ? "pub" : ""}">${esc(j.status)}</span>
+          </div>
+          ${thoughtsHtml}
+        `;
+      }
+      if (j.status === "done" || j.status === "error") {
+        clearInterval(timer);
+        if (j.status === "done") {
+          toast(j.progress || "Completed!");
+          if (onDone) await onDone(j);
+        } else {
+          toast("Job error: " + (j.error || "failed"));
+        }
+      }
+    } catch (e) {
+      clearInterval(timer);
+    }
+  }, 2200);
+}
+
+async function runEditorialReviewJob(runAll = false) {
+  const path = document.getElementById("editChapterSelect")?.value;
+  if (!path) return toast("Select a chapter first");
+  const style = runAll ? "all" : (document.getElementById("editStyleSelect")?.value || "de_ai_line_edit");
+  const res = await api("/api/ai/editorial-review", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      chapter_path: path,
+      editor_style: style,
+      apply_edits: false,
+      skill_ids: workflowStageSkills.stage_5_edit || Array.from(selectedSkillIds),
+      model: document.getElementById("aiModel")?.value || "chat-large",
+    }),
+  });
+  _pollReviewJob(res.job_id, "editLiveBox", async (j) => {
+    await loadSavedReviews();
+    if (j.last_report_path) {
+      await viewSavedEditorial(j.last_report_path);
+    }
+  });
+}
+
+async function runReaderReviewJob(runAll = false) {
   const path = document.getElementById("reviewChapterSelect")?.value;
   if (!path) return toast("Select a chapter first");
-  const btn = document.getElementById("runReviewBtn");
-  btn.disabled = true; btn.textContent = "Reviewing...";
-  document.getElementById("reviewOutput").textContent = "Simulating reader review with Stage 6 skills...";
-  try {
-    const res = await api("/api/ai/reader-review", {
-      method: "POST",
-      body: JSON.stringify({
-        series_id: currentSeriesId,
-        chapter_path: path,
-        persona: document.getElementById("reviewPersona").value,
-        focus: document.getElementById("reviewFocus").value,
-        skill_ids: workflowStageSkills.stage_6_review || Array.from(selectedSkillIds),
-      }),
-    });
-    document.getElementById("reviewOutput").textContent = `=== Saved to ${res.saved_path} ===\n\n${res.review}`;
-    toast("Reader review saved!");
-  } catch (e) {
-    document.getElementById("reviewOutput").textContent = "Error: " + e.message;
-  } finally {
-    btn.disabled = false; btn.textContent = "👁️ Run Simulated Reader Review";
-  }
+  const persona = runAll ? "all" : (document.getElementById("reviewPersona")?.value || "Crime Thriller & Suburban Noir Fan");
+  const res = await api("/api/ai/reader-review-job", {
+    method: "POST",
+    body: JSON.stringify({
+      series_id: currentSeriesId,
+      chapter_path: path,
+      persona,
+      focus: document.getElementById("reviewFocus")?.value || "",
+      skill_ids: workflowStageSkills.stage_6_review || Array.from(selectedSkillIds),
+      model: document.getElementById("aiModel")?.value || "chat-large",
+    }),
+  });
+  _pollReviewJob(res.job_id, "reviewLiveBox", async (j) => {
+    await loadSavedReviews();
+    if (j.last_report_path) {
+      viewSavedReview(j.last_report_path, "reviewOutput");
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,3 +1,5 @@
+import difflib
+import html as html_lib
 import re
 import json
 import os
@@ -1091,15 +1093,20 @@ async def run_reader_review(req: ReaderReviewReq):
     book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
     rev_meta = {
         "id": slug,
-        "title": f"Reader Review: {meta.get('title', target.stem)}",
+        "title": f"Reader Review ({req.persona}): {meta.get('title', target.stem)}",
+        "type": "reader_review",
+        "style": req.persona,
+        "style_label": req.persona,
         "target_type": "chapter",
         "target_id": req.chapter_path,
+        "chapter_path": req.chapter_path,
         "book_id": book_id_guess,
         "persona": req.persona,
         "status": "open",
+        "created_at": datetime.now(timezone.utc).isoformat(),
     }
     out_file.write_text(
-        dump_frontmatter(rev_meta, f"# Reader Review: {meta.get('title', target.stem)}\n*Persona: {req.persona}*\n\n{review_text}\n"),
+        dump_frontmatter(rev_meta, f"# Reader Review: {meta.get('title', target.stem)}\n*Style / Persona: {req.persona}*\n\n{review_text}\n"),
         encoding="utf-8",
     )
     return {
@@ -1215,20 +1222,628 @@ def list_all_reviews(series_id: str = "suburban-secrets"):
     for f in sorted(rev_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True):
         raw = f.read_text(encoding="utf-8", errors="ignore")
         meta, body = parse_frontmatter(raw)
+        diff_file = f.with_suffix(".diff.json")
+        has_markup = bool(meta.get("has_markup") or diff_file.exists())
+        applied = bool(meta.get("applied", False))
+        if diff_file.exists():
+            try:
+                d_info = json.loads(diff_file.read_text(encoding="utf-8"))
+                applied = bool(d_info.get("applied", applied))
+            except Exception:
+                pass
+        rtype = str(meta.get("type") or ("editorial_report" if ("editorial" in f.stem or f.stem.startswith("ed-")) else "reader_review"))
+        style_val = str(meta.get("style_label") or meta.get("style") or meta.get("persona") or ("Editorial Polish" if rtype == "editorial_report" else "Reader Review"))
         items.append({
             "path": f.relative_to(BOOKS_DIR).as_posix(),
             "filename": f.name,
             "title": str(meta.get("title") or f.stem),
-            "type": str(meta.get("type") or ("editorial_report" if "editorial" in f.stem else "reader_review")),
-            "persona": str(meta.get("persona") or ""),
-            "chapter_path": str(meta.get("chapter_path") or ""),
+            "type": rtype,
+            "style": str(meta.get("style") or style_val),
+            "style_label": style_val,
+            "persona": str(meta.get("persona") or style_val),
+            "chapter_path": str(meta.get("chapter_path") or meta.get("target_id") or ""),
             "book_id": str(meta.get("book_id") or ""),
             "status": str(meta.get("status") or "open"),
-            "created_at": str(meta.get("created_at") or ""),
+            "has_markup": has_markup,
+            "applied": applied,
+            "added_words": int(meta.get("added_words") or 0),
+            "removed_words": int(meta.get("removed_words") or 0),
+            "quality_score": meta.get("quality_score"),
+            "created_at": str(meta.get("created_at") or datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc).isoformat()),
             "preview": body.strip()[:220].replace("\n", " "),
             "content": body.strip(),
         })
     return {"reviews": items}
+
+
+EDITOR_STYLES: List[Dict[str, str]] = [
+    {
+        "id": "de_ai_line_edit",
+        "label": "De-AI & Line-Edit (Sepia / Humanizer)",
+        "report_prompt": (
+            "You are a senior British literary line editor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
+            "explaining your editorial thoughts: (1) AI tells, repetitive rhythms, or filter words spotted, "
+            "(2) Clunky phrasing or passive voice, (3) Specific line-level improvements you recommend/made and why, "
+            "(4) An actionable `- [ ]` checklist."
+        ),
+        "edit_prompt": (
+            "Line-edit this segment for sharper, natural human prose (sepia / humanizer / sloptrim). "
+            "Strip repetitive AI phrasing, vary sentence cadence, preserve ALL plot events, dialogue, and length, "
+            "and return ONLY the polished prose."
+        ),
+    },
+    {
+        "id": "uk_voice_polish",
+        "label": "UK West Midlands Voice & Dialogue",
+        "report_prompt": (
+            "You are a UK West Midlands dialect & authenticity editor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
+            "analysing: (1) Any Americanisms, US legal/medical/policing errors, or stiff phrasing, "
+            "(2) Whether each character's dialogue sounds authentically British/Midlands, "
+            "(3) Specific voice & idiom fixes, (4) An actionable `- [ ]` checklist."
+        ),
+        "edit_prompt": (
+            "Polish this segment for authentic British English and West Midlands dialogue/idiom while strictly obeying Ground Rules. "
+            "Fix any US terms or uncharacteristic stiffness, preserve ALL plot beats and length, and return ONLY the polished prose."
+        ),
+    },
+    {
+        "id": "pacing_hooks",
+        "label": "Pacing, Tension & Scene Hooks",
+        "report_prompt": (
+            "You are a commercial thriller developmental editor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
+            "evaluating: (1) Scene entry/exit hooks, (2) Where tension sags or exposition drags, "
+            "(3) Subtext and escalation opportunities, (4) An actionable `- [ ]` checklist."
+        ),
+        "edit_prompt": (
+            "Tighten pacing, sharpen sensory tension, and strengthen paragraph transitions and scene hooks without cutting plot beats or rushing dialogue. "
+            "Preserve length and return ONLY the polished prose."
+        ),
+    },
+    {
+        "id": "continuity_audit",
+        "label": "Continuity, Ground Rules & Secrets Audit",
+        "report_prompt": (
+            "You are a series continuity & Ground Rules auditor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
+            "checking: (1) Strict compliance with Mandatory Ground Rules (English & Welsh law, private citizens are not police), "
+            "(2) Knowledge asymmetry (who knows what when — flag any secret leaks), "
+            "(3) Continuity with the Live Series Structure, Book Outline, and neighbouring chapters, "
+            "(4) An actionable `- [ ]` checklist."
+        ),
+        "edit_prompt": (
+            "Fix ONLY continuity contradictions, Ground Rules violations, or knowledge-asymmetry leaks in this segment while preserving all unaffected prose verbatim. "
+            "Return ONLY the corrected segment prose."
+        ),
+    },
+    {
+        "id": "reconcile_series",
+        "label": "Ghost Editor: Dynamic Structure Reconciliation",
+        "report_prompt": (
+            "You are the Ghost Editor reconciling a chapter after dynamic Book/Chapter additions, deletions, moves, or rewrites. "
+            "Write a NARRATIVE editorial report (NOT the rewritten chapter!) detailing: "
+            "(1) How well this chapter bridges from the previous chapter and sets up the next chapter on disk, "
+            "(2) Any dangling references to moved/deleted chapters or books, (3) An actionable `- [ ]` checklist."
+        ),
+        "edit_prompt": (
+            "Reconcile dynamic continuity in this segment so it bridges seamlessly with neighbouring chapters on disk and removes any dangling references. "
+            "Preserve all plot events and return ONLY the polished prose."
+        ),
+    },
+]
+
+READER_STYLES: List[str] = [
+    "Crime Thriller & Suburban Noir Fan",
+    "Dark Comedy & Character-Driven Fiction Reader",
+    "Adult / Dark Romance & Erotica Critic",
+    "UK West Midlands Authenticity Beta Reader",
+    "Commercial Fiction Commissioning Editor",
+]
+
+
+@app.get("/api/reviews/styles")
+def get_review_styles():
+    return {
+        "editor_styles": [{"id": s["id"], "label": s["label"]} for s in EDITOR_STYLES],
+        "reader_styles": READER_STYLES,
+    }
+
+
+def _compute_word_markup_diff(before_text: str, after_text: str) -> Dict[str, Any]:
+    """Computes an inline word-level redline HTML diff (<del>/<ins>) and change stats."""
+    b_paras = [p.strip() for p in re.split(r"\n\s*\n", before_text.strip()) if p.strip()]
+    a_paras = [p.strip() for p in re.split(r"\n\s*\n", after_text.strip()) if p.strip()]
+    sm_p = difflib.SequenceMatcher(None, b_paras, a_paras)
+    html_parts: List[str] = []
+    added_words = 0
+    removed_words = 0
+    changed_paras = 0
+
+    def _word_diff_html(old_s: str, new_s: str) -> Tuple[str, int, int]:
+        old_toks = re.findall(r"\S+\s*", old_s)
+        new_toks = re.findall(r"\S+\s*", new_s)
+        sm = difflib.SequenceMatcher(None, old_toks, new_toks)
+        buf: List[str] = []
+        add_w = 0
+        rem_w = 0
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                buf.append(html_lib.escape("".join(old_toks[i1:i2])))
+            elif tag == "delete":
+                seg = "".join(old_toks[i1:i2])
+                rem_w += len(seg.split())
+                buf.append(f'<del class="diff-del">{html_lib.escape(seg)}</del>')
+            elif tag == "insert":
+                seg = "".join(new_toks[j1:j2])
+                add_w += len(seg.split())
+                buf.append(f'<ins class="diff-ins">{html_lib.escape(seg)}</ins>')
+            elif tag == "replace":
+                seg_o = "".join(old_toks[i1:i2])
+                seg_n = "".join(new_toks[j1:j2])
+                rem_w += len(seg_o.split())
+                add_w += len(seg_n.split())
+                buf.append(f'<del class="diff-del">{html_lib.escape(seg_o)}</del>')
+                buf.append(f'<ins class="diff-ins">{html_lib.escape(seg_n)}</ins>')
+        return "".join(buf), add_w, rem_w
+
+    for tag, i1, i2, j1, j2 in sm_p.get_opcodes():
+        if tag == "equal":
+            for p in b_paras[i1:i2]:
+                html_parts.append(f'<p class="diff-p diff-eq">{html_lib.escape(p)}</p>')
+        elif tag == "delete":
+            for p in b_paras[i1:i2]:
+                changed_paras += 1
+                removed_words += len(p.split())
+                html_parts.append(f'<p class="diff-p diff-chg"><del class="diff-del">{html_lib.escape(p)}</del></p>')
+        elif tag == "insert":
+            for p in a_paras[j1:j2]:
+                changed_paras += 1
+                added_words += len(p.split())
+                html_parts.append(f'<p class="diff-p diff-chg"><ins class="diff-ins">{html_lib.escape(p)}</ins></p>')
+        elif tag == "replace":
+            n_old = i2 - i1
+            n_new = j2 - j1
+            pairs = min(n_old, n_new)
+            for k in range(pairs):
+                changed_paras += 1
+                w_html, aw, rw = _word_diff_html(b_paras[i1 + k], a_paras[j1 + k])
+                added_words += aw
+                removed_words += rw
+                html_parts.append(f'<p class="diff-p diff-chg">{w_html}</p>')
+            for k in range(pairs, n_old):
+                changed_paras += 1
+                p = b_paras[i1 + k]
+                removed_words += len(p.split())
+                html_parts.append(f'<p class="diff-p diff-chg"><del class="diff-del">{html_lib.escape(p)}</del></p>')
+            for k in range(pairs, n_new):
+                changed_paras += 1
+                p = a_paras[j1 + k]
+                added_words += len(p.split())
+                html_parts.append(f'<p class="diff-p diff-chg"><ins class="diff-ins">{html_lib.escape(p)}</ins></p>')
+
+    return {
+        "markup_html": "\n".join(html_parts),
+        "added_words": added_words,
+        "removed_words": removed_words,
+        "changed_paragraphs": changed_paras,
+        "total_paragraphs": max(len(b_paras), len(a_paras)),
+        "identical": (changed_paras == 0),
+    }
+
+
+async def _generate_narrative_markup_effect(
+    series_id: str,
+    style_label: str,
+    before_text: str,
+    after_text: str,
+    model: str = "chat-large",
+) -> str:
+    """Produces a human-readable narrative explanation of the edits and their narrative effect on the chapter."""
+    b_paras = [p.strip() for p in re.split(r"\n\s*\n", before_text.strip()) if p.strip()]
+    a_paras = [p.strip() for p in re.split(r"\n\s*\n", after_text.strip()) if p.strip()]
+    sm = difflib.SequenceMatcher(None, b_paras, a_paras)
+    pairs: List[str] = []
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            continue
+        b_seg = "\n".join(b_paras[i1:i2])[:450]
+        a_seg = "\n".join(a_paras[j1:j2])[:450]
+        pairs.append(f"[Change {len(pairs)+1} ({tag})]\nBEFORE: {b_seg or '(none)'}\nAFTER: {a_seg or '(removed)'}")
+        if len(pairs) >= 10:
+            break
+    if not pairs:
+        return "No prose passages were altered in this pass; see the **Narrative Report** for the editor's commentary and checklist."
+
+    prompt = (
+        f"You are explaining the **Narrative Effect of the Markup** from a **{style_label}** editorial pass.\n"
+        "For each changed passage below, write a clear, readable narrative note (NOT a raw diff and NOT the full chapter) with:\n"
+        "- **Where / Beat:** brief scene anchor\n"
+        "- **What Changed:** concise summary of the editorial markup\n"
+        "- **Narrative Effect:** how the edit shifts pacing, voice, tension, subtext, or continuity for the reader\n"
+        "Finish with a short **Overall Narrative Shift** paragraph."
+    )
+    try:
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            resp = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": model,
+                    "messages": [
+                        {"role": "system", "content": prompt},
+                        {"role": "user", "content": "\n\n---\n\n".join(pairs)},
+                    ],
+                    "temperature": 0.4,
+                },
+            )
+            resp.raise_for_status()
+            return resp.json()["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        return f"Narrative markup summary unavailable ({e}). {len(pairs)} passage(s) were modified."
+
+
+def _save_editorial_bundle(
+    series_id: str,
+    book_id: str,
+    chapter_path: str,
+    chapter_title: str,
+    chapter_stem: str,
+    style_id: str,
+    style_label: str,
+    narrative_md: str,
+    narrative_markup_md: str,
+    before_text: str,
+    after_text: str,
+    applied: bool,
+) -> Dict[str, Any]:
+    """Saves both the persistent Narrative Editorial Report (.md) and the Redline Markup Diff (.diff.json)."""
+    rev_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/reviews")
+    rev_dir.mkdir(parents=True, exist_ok=True)
+    slug = f"ed-{_slugify(book_id or 'book', 25)}-{_slugify(chapter_stem, 28)}-{_slugify(style_id, 24)}"
+    md_file = rev_dir / f"{slug}.md"
+    diff_file = rev_dir / f"{slug}.diff.json"
+
+    diff_info = _compute_word_markup_diff(before_text, after_text)
+    lint_before = lint_prose(before_text)
+    lint_after = lint_prose(after_text)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    ed_meta = {
+        "id": slug,
+        "type": "editorial_report",
+        "style": style_id,
+        "style_label": style_label,
+        "title": f"{style_label}: {chapter_title}",
+        "target_type": "chapter",
+        "target_id": chapter_path,
+        "chapter_path": chapter_path,
+        "book_id": book_id,
+        "status": "resolved" if applied else "open",
+        "has_markup": True,
+        "applied": applied,
+        "quality_score": lint_after["quality_score"],
+        "quality_score_before": lint_before["quality_score"],
+        "added_words": diff_info["added_words"],
+        "removed_words": diff_info["removed_words"],
+        "created_at": now_iso,
+    }
+    header = (
+        f"# {style_label} — {chapter_title}\n"
+        f"*Chapter:* `{chapter_path}` | *Score:* {lint_before['quality_score']} -> {lint_after['quality_score']}/100 | "
+        f"*Markup Delta:* +{diff_info['added_words']} / -{diff_info['removed_words']} words ({diff_info['changed_paragraphs']} paragraphs)\n\n"
+    )
+    md_file.write_text(dump_frontmatter(ed_meta, header + narrative_md.strip() + "\n"), encoding="utf-8")
+
+    diff_payload = {
+        "chapter_path": chapter_path,
+        "style": style_id,
+        "style_label": style_label,
+        "applied": applied,
+        "created_at": now_iso,
+        "narrative_markup": narrative_markup_md,
+        "before_text": before_text,
+        "after_text": after_text,
+        "markup_html": diff_info["markup_html"],
+        "stats": {
+            "added_words": diff_info["added_words"],
+            "removed_words": diff_info["removed_words"],
+            "changed_paragraphs": diff_info["changed_paragraphs"],
+            "total_paragraphs": diff_info["total_paragraphs"],
+            "identical": diff_info["identical"],
+            "lint_before": lint_before["quality_score"],
+            "lint_after": lint_after["quality_score"],
+        },
+    }
+    diff_file.write_text(json.dumps(diff_payload, indent=2), encoding="utf-8")
+    return {
+        "report_path": md_file.relative_to(BOOKS_DIR).as_posix(),
+        "diff_path": diff_file.relative_to(BOOKS_DIR).as_posix(),
+        "diff_stats": diff_payload["stats"],
+    }
+
+
+@app.get("/api/reviews/detail")
+def get_review_detail(path: str):
+    target = safe_subpath(BOOKS_DIR, path)
+    if not target.exists():
+        raise HTTPException(404, "Review not found")
+    raw = target.read_text(encoding="utf-8", errors="ignore")
+    meta, body = parse_frontmatter(raw)
+    diff_file = target.with_suffix(".diff.json")
+    diff_data = None
+    if diff_file.exists():
+        try:
+            diff_data = json.loads(diff_file.read_text(encoding="utf-8"))
+        except Exception:
+            diff_data = None
+    return {
+        "path": target.relative_to(BOOKS_DIR).as_posix(),
+        "meta": meta,
+        "content": body.strip(),
+        "diff": diff_data,
+    }
+
+
+class ApplyReviewDiffReq(BaseModel):
+    review_path: str
+
+
+@app.post("/api/reviews/apply-diff")
+def apply_review_diff(req: ApplyReviewDiffReq):
+    rev_file = safe_subpath(BOOKS_DIR, req.review_path)
+    diff_file = rev_file.with_suffix(".diff.json")
+    if not diff_file.exists():
+        raise HTTPException(404, "No markup diff saved for this report")
+    diff_data = json.loads(diff_file.read_text(encoding="utf-8"))
+    ch_path = diff_data.get("chapter_path")
+    after_text = diff_data.get("after_text")
+    if not ch_path or not after_text:
+        raise HTTPException(400, "Diff payload missing target chapter or revised text")
+    ch_file = safe_subpath(BOOKS_DIR, ch_path)
+    if not ch_file.exists():
+        raise HTTPException(404, "Target chapter no longer exists")
+    cmeta, _ = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
+    ch_file.write_text(dump_frontmatter(cmeta, after_text), encoding="utf-8")
+
+    diff_data["applied"] = True
+    diff_file.write_text(json.dumps(diff_data, indent=2), encoding="utf-8")
+    if rev_file.exists():
+        rmeta, rbody = parse_frontmatter(rev_file.read_text(encoding="utf-8", errors="ignore"))
+        rmeta["applied"] = True
+        rmeta["status"] = "resolved"
+        rev_file.write_text(dump_frontmatter(rmeta, rbody), encoding="utf-8")
+    series_id = Path(req.review_path).parts[0]
+    _auto_commit_series_git(series_id, f"Apply editorial markup from {rev_file.name}")
+    return {"applied": True, "chapter_path": ch_path, "lint": lint_prose(after_text)}
+
+
+class EditorialReviewJobReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    editor_style: str = "de_ai_line_edit"  # "all" or one of EDITOR_STYLES ids
+    apply_edits: bool = False
+    skill_ids: List[str] = []
+    model: Optional[str] = "chat-large"
+
+
+async def _run_editorial_review_job(job_id: str, req: EditorialReviewJobReq):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        target = safe_subpath(BOOKS_DIR, req.chapter_path)
+        if not target.exists():
+            raise RuntimeError("Chapter not found")
+        cmeta, cbody = parse_frontmatter(target.read_text(encoding="utf-8", errors="ignore"))
+        wc = word_count(cbody)
+        book_id = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
+        ch_title = str(cmeta.get("title") or target.stem)
+        selected_model = req.model if (req.model and req.model != "smart") else "chat-large"
+        cont_win = _build_chapter_continuity_window(target)
+
+        styles = EDITOR_STYLES if req.editor_style == "all" else [s for s in EDITOR_STYLES if s["id"] == req.editor_style]
+        if not styles:
+            styles = [EDITOR_STYLES[0]]
+
+        saved_reports: List[str] = []
+        current_working_body = cbody
+
+        for s_idx, st in enumerate(styles, start=1):
+            if job_id in CANCELLED_JOBS:
+                break
+            sid = st["id"]
+            slabel = st["label"]
+            job["progress"] = f"[{s_idx}/{len(styles)}] {slabel}: Analysing {ch_title}..."
+            job["thoughts"].append(f"🔎 Starting **{slabel}** on *{ch_title}* ({wc:,} words)...")
+
+            # 1. Generate NARRATIVE Editorial Report (editor's thoughts, critique, NOT the edited prose)
+            report_instr = (
+                f"{st['report_prompt']}\n\n"
+                "IMPORTANT: Write a clear, readable narrative critique of your thoughts, findings, and recommendations. "
+                "Do NOT output the rewritten chapter prose here.\n\n"
+                + (f"=== LIVE BOOK & NEIGHBOURING CHAPTERS ===\n{cont_win}" if cont_win else "")
+            )
+            rep_res = await run_ai(
+                AIGenerateReq(
+                    series_id=req.series_id,
+                    mode="continuity",
+                    model=selected_model,
+                    heat_level=int(cmeta.get("heat_level") or 1),
+                    instruction=report_instr,
+                    current_text=current_working_body,
+                    skill_ids=req.skill_ids,
+                    include_kb=True,
+                    include_research=False,
+                )
+            )
+            narrative_md = (rep_res.get("output") or "").strip()
+            first_para = next((p.strip() for p in narrative_md.splitlines() if p.strip() and not p.strip().startswith("#")), narrative_md[:220])
+            job["thoughts"].append(f"💭 **{slabel} Thoughts:** {first_para[:260]}")
+
+            # 2. Generate chunk-safe resultant edits so we can build a persistent Redline Markup View
+            job["progress"] = f"[{s_idx}/{len(styles)}] {slabel}: Preparing redline markup edits..."
+            paras = [p for p in current_working_body.split("\n\n") if p.strip()]
+            chunks: List[str] = []
+            cur_chunk: List[str] = []
+            cur_words = 0
+            for p in paras:
+                pw = len(p.split())
+                if cur_chunk and cur_words + pw > 1500:
+                    chunks.append("\n\n".join(cur_chunk))
+                    cur_chunk = [p]
+                    cur_words = pw
+                else:
+                    cur_chunk.append(p)
+                    cur_words += pw
+            if cur_chunk:
+                chunks.append("\n\n".join(cur_chunk))
+
+            polished_chunks: List[str] = []
+            for ch_i, chunk in enumerate(chunks, 1):
+                if len(chunk.split()) < 60:
+                    polished_chunks.append(chunk)
+                    continue
+                job["progress"] = f"[{s_idx}/{len(styles)}] {slabel}: Editing segment {ch_i}/{len(chunks)} for markup..."
+                try:
+                    p_res = await run_ai(
+                        AIGenerateReq(
+                            series_id=req.series_id,
+                            mode="polish",
+                            model=selected_model,
+                            heat_level=int(cmeta.get("heat_level") or 1),
+                            instruction=st["edit_prompt"],
+                            current_text=chunk,
+                            skill_ids=req.skill_ids,
+                            include_kb=(sid in {"continuity_audit", "reconcile_series", "uk_voice_polish"}),
+                            include_research=False,
+                        )
+                    )
+                    out = (p_res.get("output") or "").strip()
+                    low = out.lower()
+                    bad_prefix = low.startswith(("here is", "here's", "i have", "sure,", "certainly", "note:", "```"))
+                    if out and not bad_prefix and len(out.split()) >= int(len(chunk.split()) * 0.70):
+                        polished_chunks.append(out)
+                    else:
+                        polished_chunks.append(chunk)
+                except Exception:
+                    polished_chunks.append(chunk)
+
+            after_body = "\n\n".join(polished_chunks)
+            if len(after_body.split()) < int(max(wc, 1) * 0.75):
+                after_body = current_working_body
+
+            job["progress"] = f"[{s_idx}/{len(styles)}] {slabel}: Summarising narrative effect of markup..."
+            narrative_markup_md = await _generate_narrative_markup_effect(
+                req.series_id, slabel, current_working_body, after_body, model=selected_model
+            )
+
+            bundle = _save_editorial_bundle(
+                series_id=req.series_id,
+                book_id=book_id,
+                chapter_path=req.chapter_path,
+                chapter_title=ch_title,
+                chapter_stem=target.stem,
+                style_id=sid,
+                style_label=slabel,
+                narrative_md=narrative_md,
+                narrative_markup_md=narrative_markup_md,
+                before_text=current_working_body,
+                after_text=after_body,
+                applied=req.apply_edits,
+            )
+            st_stats = bundle["diff_stats"]
+            job["thoughts"].append(
+                f"🖍️ **{slabel} Markup Saved:** +{st_stats['added_words']} / -{st_stats['removed_words']} words "
+                f"({st_stats['changed_paragraphs']} paragraphs changed, score {st_stats['lint_before']} → {st_stats['lint_after']}/100)"
+            )
+            saved_reports.append(bundle["report_path"])
+            if req.apply_edits and not st_stats["identical"]:
+                target.write_text(dump_frontmatter(cmeta, after_body), encoding="utf-8")
+                current_working_body = after_body
+
+        job.update(
+            status="done",
+            progress="Editorial Review & Markup Saved!",
+            last_report_path=saved_reports[0] if saved_reports else "",
+            saved_reports=saved_reports,
+            summary=f"Saved {len(saved_reports)} persistent editorial report(s) + markup diff(s) to kb/reviews/:\n- " + "\n- ".join(saved_reports),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Editorial error: {e}")
+
+
+@app.post("/api/ai/editorial-review")
+async def start_editorial_review(req: EditorialReviewJobReq):
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Editor Review ({req.editor_style})",
+        "target": "editorial_review",
+        "status": "running",
+        "progress": "Starting editorial review...",
+        "thoughts": [],
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_editorial_review_job(job_id, req))
+    return {"job_id": job_id, "status": "running"}
+
+
+class ReaderReviewJobReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    chapter_path: str
+    persona: str = "all"  # "all" or one of READER_STYLES
+    focus: str = "Evaluate pacing, hooks, dialogue authenticity, tension, and any AI-sounding prose."
+    skill_ids: List[str] = []
+    model: Optional[str] = "chat-large"
+
+
+async def _run_reader_review_job(job_id: str, req: ReaderReviewJobReq):
+    job = AUGMENT_JOBS[job_id]
+    try:
+        personas = READER_STYLES if req.persona == "all" else [req.persona]
+        saved_paths: List[str] = []
+        for idx, p in enumerate(personas, start=1):
+            if job_id in CANCELLED_JOBS:
+                break
+            job["progress"] = f"[{idx}/{len(personas)}] Simulating '{p}'..."
+            job["thoughts"].append(f"👁️ Reading chapter as **{p}**...")
+            res = await run_reader_review(
+                ReaderReviewReq(
+                    series_id=req.series_id,
+                    chapter_path=req.chapter_path,
+                    persona=p,
+                    focus=req.focus,
+                    skill_ids=req.skill_ids,
+                    model=req.model,
+                )
+            )
+            saved_paths.append(res["saved_path"])
+            first_lines = " ".join(l.strip() for l in (res.get("review") or "").splitlines()[:4] if l.strip())[:240]
+            job["thoughts"].append(f"💬 **{p}:** {first_lines}")
+
+        job.update(
+            status="done",
+            progress="Reader Reviews Saved!",
+            last_report_path=saved_paths[0] if saved_paths else "",
+            saved_reports=saved_paths,
+            summary=f"Saved {len(saved_paths)} narrative reader review(s):\n- " + "\n- ".join(saved_paths),
+        )
+    except Exception as e:
+        job.update(status="error", progress="Failed", error=str(e), summary=f"Reader review error: {e}")
+
+
+@app.post("/api/ai/reader-review-job")
+async def start_reader_review_job(req: ReaderReviewJobReq):
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "title": f"Reader Review ({req.persona})",
+        "target": "reader_review",
+        "status": "running",
+        "progress": "Starting reader review...",
+        "thoughts": [],
+        "summary": "",
+        "error": None,
+    }
+    asyncio.create_task(_run_reader_review_job(job_id, req))
+    return {"job_id": job_id, "status": "running"}
 
 
 # ---------------------------------------------------------------------------
@@ -4218,21 +4833,6 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                 include_research=False,
                             )
                         )
-                        rev_dir = safe_subpath(BOOKS_DIR, f"{s_id}/kb/reviews")
-                        rev_dir.mkdir(parents=True, exist_ok=True)
-                        ed_rev_file = rev_dir / f"{b_id}-{cf.stem}-editorial.md"
-                        lint_now = lint_prose(cbody)
-                        ed_meta = {
-                            "type": "editorial_report",
-                            "title": f"Editor Report: {cmeta.get('title') or cf.stem}",
-                            "chapter_path": rel_path,
-                            "book_id": b_id,
-                            "status": "open",
-                            "quality_score": lint_now["quality_score"],
-                            "created_at": datetime.utcnow().isoformat() + "Z",
-                        }
-                        ed_rev_file.write_text(dump_frontmatter(ed_meta, audit_res["output"]), encoding="utf-8")
-
                         # 2. Safe chunk-by-chunk line-edit polish (never truncates or loses prose)
                         paras = [p for p in cbody.split("\n\n") if p.strip()]
                         chunks: List[str] = []
@@ -4285,13 +4885,35 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                 polished_chunks.append(chunk)
 
                         new_body = "\n\n".join(polished_chunks)
+                        did_apply = False
                         if len(new_body.split()) >= int(wc * 0.80):
                             cf.write_text(dump_frontmatter(cmeta, new_body), encoding="utf-8")
-                            final_lint = lint_prose(new_body)
+                            did_apply = True
                         else:
-                            final_lint = lint_now
+                            new_body = cbody
+
+                        ed_style_id = "reconcile_series" if req.action == "reconcile_series" else "de_ai_line_edit"
+                        ed_style_label = "Ghost Editor: Dynamic Structure Reconciliation" if req.action == "reconcile_series" else "De-AI & Line-Edit (Sepia / Humanizer)"
+                        narrative_markup_md = await _generate_narrative_markup_effect(
+                            s_id, ed_style_label, cbody, new_body, model="chat-large"
+                        )
+                        bundle = _save_editorial_bundle(
+                            series_id=s_id,
+                            book_id=b_id,
+                            chapter_path=rel_path,
+                            chapter_title=str(cmeta.get("title") or cf.stem),
+                            chapter_stem=cf.stem,
+                            style_id=ed_style_id,
+                            style_label=ed_style_label,
+                            narrative_md=audit_res["output"],
+                            narrative_markup_md=narrative_markup_md,
+                            before_text=cbody,
+                            after_text=new_body,
+                            applied=did_apply,
+                        )
+                        st_stats = bundle["diff_stats"]
                         completed_items.append(
-                            f"{mode_label} {b_id}/{cf.name} ({chunks_changed}/{len(chunks)} chunks, score {final_lint['quality_score']}/100) -> {ed_rev_file.name}"
+                            f"{mode_label} {b_id}/{cf.name} ({chunks_changed}/{len(chunks)} chunks, score {st_stats['lint_after']}/100) -> {bundle['report_path']}"
                         )
 
                     elif req.action == "reader_review_book":
