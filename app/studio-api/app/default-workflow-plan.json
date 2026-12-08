@@ -1,0 +1,44 @@
+{
+  "series_id": "suburban-secrets",
+  "stage_skills": {
+    "stage_1_idea": [
+      "uk-midlands-realism/SKILL.md",
+      "vendor/story-skills/skills/premise-workshop/SKILL.md",
+      "vendor/story-skills/skills/theme-craft/SKILL.md"
+    ],
+    "stage_2_world": [
+      "uk-midlands-realism/SKILL.md",
+      "crime-vice-research/SKILL.md",
+      "intimacy-erotica-craft/SKILL.md",
+      "vendor/story-skills/skills/worldbuilding/SKILL.md",
+      "vendor/creative-writing-skills/skills/character-sim/SKILL.md"
+    ],
+    "stage_3_plan": [
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/plan-novel/SKILL.md",
+      "vendor/story-skills/skills/plot-structure/SKILL.md",
+      "vendor/story-skills/skills/character-management/SKILL.md"
+    ],
+    "stage_4_author": [
+      "uk-midlands-realism/SKILL.md",
+      "crime-vice-research/SKILL.md",
+      "intimacy-erotica-craft/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/write-chapter/SKILL.md",
+      "vendor/story-skills/skills/scene-craft/SKILL.md",
+      "vendor/story-skills/skills/voice-style/SKILL.md"
+    ],
+    "stage_5_edit": [
+      "uk-midlands-realism/SKILL.md",
+      "vendor/humanizer/SKILL.md",
+      "vendor/sloptrim/SKILL.md",
+      "vendor/story-skills/skills/line-editing/SKILL.md",
+      "vendor/story-skills/skills/series-continuity/SKILL.md",
+      "vendor/sepia/skills/sepia/SKILL.md"
+    ],
+    "stage_6_review": [
+      "vendor/creative-writing-skills/skills/reader-sim/SKILL.md",
+      "vendor/story-skills/skills/reader-panel/SKILL.md",
+      "vendor/story-skills/skills/editorial-review/SKILL.md",
+      "vendor/Claude-Code-Novel-Writer/.agents/skills/revise-chapter/SKILL.md"
+    ]
+  }
+}

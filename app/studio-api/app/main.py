@@ -1004,6 +1004,14 @@ def save_custom_skill(req: SaveSkillReq):
 # Top-Level Workflow Stage Skill Plan (Stages 0 -> 7)
 # ---------------------------------------------------------------------------
 def _default_stage_skills() -> Dict[str, List[str]]:
+    tool_default = Path(__file__).resolve().parent / "default-workflow-plan.json"
+    if tool_default.exists():
+        try:
+            data = json.loads(tool_default.read_text(encoding="utf-8"))
+            if isinstance(data.get("stage_skills"), dict):
+                return data["stage_skills"]
+        except Exception:
+            pass
     skills = discover_skills()
     def match(keywords: List[str], limit: int = 5) -> List[str]:
         out = []
