@@ -2494,18 +2494,23 @@ async function deleteMediaItem(itemId) {
 async function searchResearch() {
   const q = document.getElementById("ragQuery").value.trim();
   if (!q) return;
-  const data = await api(`/api/research/search?q=${encodeURIComponent(q)}&series_id=${encodeURIComponent(currentSeriesId)}`);
   const box = document.getElementById("ragResults");
-  if (!data.hits.length) {
-    box.innerHTML = `<div style="color:var(--muted);padding:12px;">No matching vector excerpts found yet.</div>`;
-    return;
+  box.innerHTML = `<div style="color:var(--muted);padding:12px;">🔎 Searching vector index for "${esc(q)}"...</div>`;
+  try {
+    const data = await api(`/api/research/search?q=${encodeURIComponent(q)}&series_id=${encodeURIComponent(currentSeriesId)}`);
+    if (!data.hits || !data.hits.length) {
+      box.innerHTML = `<div style="color:var(--muted);padding:12px;">No matching vector excerpts found yet.</div>`;
+      return;
+    }
+    box.innerHTML = data.hits.map(h => `
+      <div class="card">
+        <div class="media-row-meta"><strong style="color:var(--text);">${esc(h.title)}</strong> <span class="pill">${h.media_type}</span> <span class="pill pub">${Math.round(h.score * 100)}% match</span></div>
+        <div style="font-size:0.88rem;line-height:1.65;color:var(--text);white-space:pre-wrap;">${esc(h.content)}</div>
+      </div>
+    `).join("");
+  } catch (e) {
+    box.innerHTML = `<div style="color:#f87171;padding:12px;">Vector search error: ${esc(e.message || e)}</div>`;
   }
-  box.innerHTML = data.hits.map(h => `
-    <div class="card">
-      <div class="media-row-meta"><strong style="color:var(--text);">${esc(h.title)}</strong> <span class="pill">${h.media_type}</span> <span class="pill pub">${Math.round(h.score * 100)}% match</span></div>
-      <div style="font-size:0.88rem;line-height:1.65;color:var(--text);white-space:pre-wrap;">${esc(h.content)}</div>
-    </div>
-  `).join("");
 }
 
 // ---------------------------------------------------------------------------

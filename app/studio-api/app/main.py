@@ -3285,6 +3285,7 @@ async def _search_research_chunks(series_id: str, query: str, limit: int = 4) ->
     try:
         with get_conn() as conn:
             if emb is not None:
+                conn.execute("SET LOCAL ivfflat.probes = 12")
                 rows = conn.execute(
                     """
                     SELECT rc.content, mi.title, mi.media_type, mi.source_path,

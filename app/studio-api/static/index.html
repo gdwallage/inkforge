@@ -423,12 +423,12 @@
           <!-- VECTOR SEARCH (RAG) -->
           <div id="r-page-search" class="card">
             <h3>🔎 Vector Search (pgvector RAG)</h3>
-            <div style="display:flex;gap:8px;">
-              <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchResearch();}" />
-              <button class="btn primary" onclick="searchResearch()">Search</button>
-            </div>
+            <form onsubmit="event.preventDefault();searchResearch();return false;" style="display:flex;gap:8px;">
+              <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack (press Enter)..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchResearch();}" />
+              <button type="submit" class="btn primary">Search</button>
+            </form>
             <div id="ragResults" style="display:flex;flex-direction:column;gap:10px;">
-              <div style="color:var(--muted);font-size:0.86rem;">Enter a topic or phrase to search your embedded research collateral.</div>
+              <div style="color:var(--muted);font-size:0.86rem;">Enter a topic or phrase and press Enter to search your embedded research collateral.</div>
             </div>
           </div>
 
