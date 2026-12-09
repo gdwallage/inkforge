@@ -1265,24 +1265,38 @@ async def run_reader_review(req: ReaderReviewReq):
         sys_parts.append("=== ACTIVE REVIEW SKILLS ===\n" + "\n\n".join(skill_blocks))
     sys_parts.append("=== SERIES CONTEXT ===\n" + _load_series_context(req.series_id, compact=True))
 
-    try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
-            resp = await client.post(
-                f"{LITELLM_BASE_URL}/chat/completions",
-                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-                json={
-                    "model": selected_model,
-                    "messages": [
-                        {"role": "system", "content": "\n\n".join(sys_parts)},
-                        {"role": "user", "content": f"Focus: {req.focus}\n\nChapter ({meta.get('title', target.stem)}):\n{body[:10000]}"},
-                    ],
-                    "temperature": 0.5,
-                },
-            )
-            resp.raise_for_status()
-            review_text = resp.json()["choices"][0]["message"]["content"]
-    except Exception as e:
-        raise HTTPException(502, f"Reader review failed: {e}")
+    last_err: Exception | None = None
+    review_text = ""
+    for attempt in range(2):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(360.0, connect=15.0)) as client:
+                resp = await client.post(
+                    f"{LITELLM_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                    json={
+                        "model": selected_model,
+                        "messages": [
+                            {"role": "system", "content": "\n\n".join(sys_parts)},
+                            {"role": "user", "content": f"Focus: {req.focus}\n\nChapter ({meta.get('title', target.stem)}):\n{body[:10000]}"},
+                        ],
+                        "temperature": 0.5,
+                    },
+                )
+                resp.raise_for_status()
+                review_text = resp.json()["choices"][0]["message"]["content"]
+                last_err = None
+                break
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            last_err = e
+            if attempt == 0:
+                await asyncio.sleep(2)
+                continue
+        except Exception as e:
+            last_err = e
+            break
+    if last_err is not None:
+        detail = f"{type(last_err).__name__}: {last_err}" if str(last_err) else repr(last_err)
+        raise HTTPException(502, f"Reader review failed: {detail}")
 
     book_id_guess = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "")
     if not book_id_guess and len(Path(req.chapter_path).parts) >= 2:
@@ -6749,7 +6763,10 @@ def sync_media_library(req: SyncMediaReq):
             if not base.exists() or not base.is_dir():
                 continue
             for item in base.rglob("*"):
-                if not item.is_file() or item.name.startswith("."):
+                if not item.is_file():
+                    continue
+                rel_parts = item.relative_to(base).parts
+                if any(part.startswith(".") or part == "@eaDir" for part in rel_parts):
                     continue
                 mtype = _classify_media(item)
                 if not mtype:
