@@ -245,30 +245,9 @@
       <div class="list-pane">
         <div class="list-header">
           <h2>Series Plan &amp; Rules</h2>
+          <button class="btn primary sm" onclick="promptNewIdeaDoc()">+ Doc</button>
         </div>
-        <div id="ideaDocList" class="list-items">
-          <div class="item-card active" id="idea-tab-bible" onclick="loadIdeaDoc('bible')">
-            <div class="item-main">
-              <div class="item-title">📖 Series Plan</div>
-              <div class="item-sub">series-bible.md · Premise, themes &amp; multi-book arc</div>
-            </div>
-            <span class="item-chev">›</span>
-          </div>
-          <div class="item-card" id="idea-tab-rules" onclick="loadIdeaDoc('rules')">
-            <div class="item-main">
-              <div class="item-title">⚖️ Ground Rules</div>
-              <div class="item-sub">Jurisdiction, UK realism &amp; character boundaries</div>
-            </div>
-            <span class="item-chev">›</span>
-          </div>
-          <div class="item-card" id="idea-tab-voice" onclick="loadIdeaDoc('voice')">
-            <div class="item-main">
-              <div class="item-title">🎭 Voice Guide</div>
-              <div class="item-sub">Tone, British English &amp; prose style directives</div>
-            </div>
-            <span class="item-chev">›</span>
-          </div>
-        </div>
+        <div id="ideaDocList" class="list-items"></div>
       </div>
       <div class="detail-pane">
         <div class="detail-inner">

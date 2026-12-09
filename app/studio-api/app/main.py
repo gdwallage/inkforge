@@ -684,6 +684,52 @@ def get_series_detail(series_id: str):
     }
 
 
+@app.get("/api/series/{series_id}/plan-docs")
+def list_series_plan_docs(series_id: str):
+    """List all Series-level multi-document files (Series Plan, Ground Rules, Voice/Style, Secrets, Timeline)."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+
+    docs: List[Dict[str, Any]] = []
+
+    def _add_doc(fp: Path, group: str, fallback_title: str = ""):
+        if not fp.exists() or not fp.is_file() or fp.name.upper() == "README.MD":
+            return
+        raw = fp.read_text(encoding="utf-8", errors="ignore")
+        meta, body = parse_frontmatter(raw)
+        title = str(meta.get("title") or meta.get("name") or "").strip()
+        if not title:
+            for line in body.splitlines():
+                ls = line.strip()
+                if ls.startswith("# "):
+                    title = ls[2:].strip()
+                    break
+        if not title:
+            title = fallback_title or fp.stem.replace("-", " ").title()
+        rel = fp.relative_to(s_dir).as_posix()
+        docs.append({
+            "path": f"{series_id}/{rel}",
+            "rel": rel,
+            "group": group,
+            "title": title,
+            "words": word_count(body),
+        })
+
+    _add_doc(s_dir / "series-bible.md", "Series Plan", "Series Bible")
+    for sub, grp in [
+        ("kb/ground-rules", "Ground Rules"),
+        ("kb/style", "Voice & Style"),
+        ("kb/secrets", "Ledger & Anchors"),
+        ("kb/timeline", "Ledger & Anchors"),
+    ]:
+        sub_dir = s_dir / sub
+        if sub_dir.exists():
+            for fp in sorted(sub_dir.glob("*.md")):
+                _add_doc(fp, grp)
+    return {"series_id": series_id, "docs": docs}
+
+
 @app.patch("/api/series/{series_id}")
 def update_series(series_id: str, req: UpdateSeriesReq):
     s_dir = safe_subpath(BOOKS_DIR, series_id)

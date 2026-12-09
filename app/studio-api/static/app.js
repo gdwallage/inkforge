@@ -2552,28 +2552,73 @@ async function copySubstackMd() {
 let currentIdeaDocType = "bible";
 let lastEditorialOutput = "";
 
-async function loadIdeaDoc(docType) {
-  if (!["bible", "rules", "voice"].includes(docType)) docType = "bible";
-  currentIdeaDocType = docType;
-  document.getElementById("idea-tab-bible")?.classList.toggle("active", docType === "bible");
-  document.getElementById("idea-tab-rules")?.classList.toggle("active", docType === "rules");
-  document.getElementById("idea-tab-voice")?.classList.toggle("active", docType === "voice");
-  const headings = { bible: "📖 Series Plan", rules: "⚖️ Ground Rules", voice: "🎭 Voice Guide" };
+let currentIdeaDocPath = "";
+
+async function loadIdeaDoc(docTypeOrPath) {
+  const res = await api(`/api/series/${encodeURIComponent(currentSeriesId)}/plan-docs`);
+  const docs = res.docs || [];
+  let chosen = null;
+  if (docTypeOrPath && docTypeOrPath.includes("/")) {
+    chosen = docs.find(d => d.path === docTypeOrPath);
+  } else if (docTypeOrPath === "rules") {
+    chosen = docs.find(d => d.group === "Ground Rules");
+  } else if (docTypeOrPath === "voice") {
+    chosen = docs.find(d => d.group === "Voice & Style");
+  } else if (docTypeOrPath === "bible") {
+    chosen = docs.find(d => d.rel === "series-bible.md");
+  }
+  if (!chosen) {
+    chosen = (currentIdeaDocPath && docs.find(d => d.path === currentIdeaDocPath)) || docs[0] || null;
+  }
+  currentIdeaDocPath = chosen ? chosen.path : `${currentSeriesId}/series-bible.md`;
+  currentIdeaDocType = currentIdeaDocPath.includes("ground-rules") ? "rules" : currentIdeaDocPath.includes("style") ? "voice" : "bible";
+
+  const listEl = document.getElementById("ideaDocList");
+  if (listEl) {
+    const groups = ["Series Plan", "Ground Rules", "Voice & Style", "Ledger & Anchors"];
+    const icons = { "Series Plan": "📖", "Ground Rules": "⚖️", "Voice & Style": "🎭", "Ledger & Anchors": "🔐" };
+    let html = "";
+    for (const grp of groups) {
+      const gDocs = docs.filter(d => d.group === grp);
+      if (!gDocs.length) continue;
+      html += `<div class="rail-section-label" style="padding:8px 6px 2px;">${icons[grp] || "📄"} ${esc(grp)}</div>`;
+      html += gDocs.map(d => `
+        <div class="item-card ${d.path === currentIdeaDocPath ? "active" : ""}" onclick="loadIdeaDoc('${escAttr(d.path)}')">
+          <div class="item-main">
+            <div class="item-title">${esc(d.title)}</div>
+            <div class="item-sub">${esc(d.rel)} · ${(d.words || 0).toLocaleString()}w</div>
+          </div>
+          <span class="item-chev">›</span>
+        </div>
+      `).join("");
+    }
+    listEl.innerHTML = html || `<div style="color:var(--muted);padding:10px;">No series documents found.</div>`;
+  }
+
   const hEl = document.getElementById("ideaDocHeading");
-  if (hEl) hEl.textContent = headings[docType] || "📖 Series Plan";
+  if (hEl) hEl.textContent = chosen ? `${chosen.title} (${chosen.rel})` : "📖 Series Plan";
   mobileShowDetail();
 
-  const rel = docType === "bible"
-    ? `${currentSeriesId}/series-bible.md`
-    : docType === "rules"
-      ? `${currentSeriesId}/kb/ground-rules/01-private-citizens-and-law.md`
-      : `${currentSeriesId}/kb/style/voice-guide.md`;
   try {
-    const d = await api("/api/files?path=" + encodeURIComponent(rel));
+    const d = await api("/api/files?path=" + encodeURIComponent(currentIdeaDocPath));
     document.getElementById("ideaEditor").value = d.raw || "";
   } catch {
     document.getElementById("ideaEditor").value = "";
   }
+}
+
+async function promptNewIdeaDoc() {
+  const folder = prompt("Folder? (ground-rules or style)", "ground-rules");
+  if (!folder) return;
+  const cleanFolder = folder.trim().toLowerCase().includes("style") ? "kb/style" : "kb/ground-rules";
+  const name = prompt("Document filename (e.g. 05-medical-accuracy.md)", "");
+  if (!name || !name.trim()) return;
+  let fname = name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  if (!fname.endsWith(".md")) fname += ".md";
+  const rel = `${currentSeriesId}/${cleanFolder}/${fname}`;
+  await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: `# ${fname.replace(".md", "")}\n\n` }) });
+  await loadIdeaDoc(rel);
+  toast(`Created ${fname}`);
 }
 
 async function loadSelectedBookOutline() {
@@ -2588,17 +2633,9 @@ async function loadSelectedBookOutline() {
 }
 
 async function saveIdeaDoc() {
-  let rel = "";
-  if (currentIdeaDocType === "book") {
-    const bid = document.getElementById("ideaBookSelect")?.value;
-    if (!bid) return toast("Select or create a book first");
-    rel = `${currentSeriesId}/${bid}/outline.md`;
-  } else if (currentIdeaDocType === "rules") {
-    rel = `${currentSeriesId}/kb/ground-rules/01-private-citizens-and-law.md`;
-  } else {
-    rel = currentIdeaDocType === "bible" ? `${currentSeriesId}/series-bible.md` : `${currentSeriesId}/kb/style/voice-guide.md`;
-  }
+  const rel = currentIdeaDocPath || `${currentSeriesId}/series-bible.md`;
   await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: document.getElementById("ideaEditor").value }) });
+  await loadIdeaDoc(rel);
   toast("Saved!");
 }
 
