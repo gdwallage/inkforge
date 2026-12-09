@@ -1671,6 +1671,15 @@ function renderRelationshipGraph() {
     };
   });
 
+  const focusLbl = String(focusNode.label || focusNode.id).slice(0, 24);
+  const focusW = Math.max(160, focusLbl.length * 8 + 44);
+  const focusHH = 30;
+  const _clipBox = (bx, by, hw, hh, px, py, pad = 2) => {
+    const ddx = px - bx, ddy = py - by;
+    const t = 1 / Math.max(Math.abs(ddx) / (hw + pad), Math.abs(ddy) / (hh + pad), 1e-6);
+    return { x: bx + ddx * Math.min(t, 1), y: by + ddy * Math.min(t, 1) };
+  };
+
   const activeRelId = activeEntityId.relationships || "";
   let pathsSvg = "";
   let labelsSvg = "";
@@ -1678,48 +1687,49 @@ function renderRelationshipGraph() {
 
   for (const nb of placedNeighbors) {
     const nCol = _NODE_COLORS[nb.node.type] || _NODE_COLORS.character;
+    const lbl = String(nb.node.label || nb.node.id).slice(0, 20);
+    const boxW = Math.max(124, lbl.length * 7.2 + 34);
+    const boxHH = 22;
     const mCount = nb.edges.length;
     nb.edges.forEach((item, eIdx) => {
       const e = item.edge;
       const isActive = e.id === activeRelId;
-      const strokeCol = isActive ? "#fbbf24" : (item.outgoing ? "#94a3b8" : "#64748b");
-      const strokeW = isActive ? 2.8 : 1.7;
+      const strokeCol = isActive ? "#fbbf24" : (item.outgoing ? "#cbd5e1" : "#94a3b8");
+      const strokeW = isActive ? 3.0 : 2.0;
       // Offset curve if multiple edges exist between the same two nodes
       const dx = nb.x - CX, dy = nb.y - CY;
       const dist = Math.hypot(dx, dy) || 1;
       const nx = -dy / dist, ny = dx / dist;
-      const curveOffset = mCount === 1 ? 0 : (eIdx - (mCount - 1) / 2) * 34;
+      const curveOffset = mCount === 1 ? 0 : (eIdx - (mCount - 1) / 2) * 38;
       const ctrlX = (CX + nb.x) / 2 + nx * curveOffset;
       const ctrlY = (CY + nb.y) / 2 + ny * curveOffset;
 
-      const x1 = item.outgoing ? CX : nb.x;
-      const y1 = item.outgoing ? CY : nb.y;
-      const x2 = item.outgoing ? nb.x : CX;
-      const y2 = item.outgoing ? nb.y : CY;
-      // Pull endpoint back from node box center so arrow is visible
-      const pull = 58;
-      const adx = x2 - ctrlX, ady = y2 - ctrlY;
-      const adist = Math.hypot(adx, ady) || 1;
-      const ex = x2 - (adx / adist) * pull;
-      const ey = y2 - (ady / adist) * pull;
+      const src = item.outgoing
+        ? { x: CX, y: CY, hw: focusW / 2, hh: focusHH }
+        : { x: nb.x, y: nb.y, hw: boxW / 2, hh: boxHH };
+      const dst = item.outgoing
+        ? { x: nb.x, y: nb.y, hw: boxW / 2, hh: boxHH }
+        : { x: CX, y: CY, hw: focusW / 2, hh: focusHH };
 
-      const pathD = `M ${x1} ${y1} Q ${ctrlX} ${ctrlY} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
-      pathsSvg += `<path d="${pathD}" fill="none" stroke="${strokeCol}" stroke-width="${strokeW}" ${e.status === "potential" || e.status === "hidden" ? 'stroke-dasharray="5,4"' : ""} marker-end="url(#${isActive ? "relArrGold" : "relArr"})" style="cursor:pointer" onclick="openRelationshipById('${escAttr(e.id)}')" />`;
+      const pStart = _clipBox(src.x, src.y, src.hw, src.hh, ctrlX, ctrlY, 2);
+      const pEnd = _clipBox(dst.x, dst.y, dst.hw, dst.hh, ctrlX, ctrlY, 6);
 
-      // Label at quadratic bezier midpoint t=0.5: 0.25*P0 + 0.5*C + 0.25*P2
-      const mx = 0.25 * x1 + 0.5 * ctrlX + 0.25 * x2;
-      const my = 0.25 * y1 + 0.5 * ctrlY + 0.25 * y2;
+      const pathD = `M ${pStart.x.toFixed(1)} ${pStart.y.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${pEnd.x.toFixed(1)} ${pEnd.y.toFixed(1)}`;
+      const markId = isActive ? "relArrGold" : (item.outgoing ? "relArrOut" : "relArrIn");
+      pathsSvg += `<path d="${pathD}" fill="none" stroke="${strokeCol}" stroke-width="${strokeW}" ${e.status === "potential" || e.status === "hidden" ? 'stroke-dasharray="5,4"' : ""} marker-end="url(#${markId})" style="cursor:pointer" onclick="openRelationshipById('${escAttr(e.id)}')" />`;
+
+      // Label at quadratic bezier midpoint between the clipped endpoints
+      const mx = 0.25 * pStart.x + 0.5 * ctrlX + 0.25 * pEnd.x;
+      const my = 0.25 * pStart.y + 0.5 * ctrlY + 0.25 * pEnd.y;
       const relTxt = String(e.relation || "linked_to").slice(0, 22);
       const pillW = Math.max(66, relTxt.length * 6.8 + 16);
       labelsSvg += `
         <g style="cursor:pointer" onclick="openRelationshipById('${escAttr(e.id)}')">
-          <rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - 10).toFixed(1)}" width="${pillW}" height="20" rx="10" fill="${isActive ? "#451a03" : "#0f172a"}" stroke="${isActive ? "#fbbf24" : "#334155"}" stroke-width="1.2" />
+          <rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - 10).toFixed(1)}" width="${pillW}" height="20" rx="10" fill="${isActive ? "#451a03" : "#0f172a"}" stroke="${isActive ? "#fbbf24" : "#475569"}" stroke-width="1.2" />
           <text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" fill="${isActive ? "#fde68a" : "#e2e8f0"}" font-size="10" font-weight="600">${esc(relTxt)}</text>
         </g>`;
     });
 
-    const lbl = String(nb.node.label || nb.node.id).slice(0, 20);
-    const boxW = Math.max(124, lbl.length * 7.2 + 34);
     nodesSvg += `
       <g style="cursor:pointer" onclick="focusRelationshipGraph('${escAttr(nb.node.type)}','${escAttr(nb.node.id)}')" filter="url(#relShadow)">
         <rect x="${(nb.x - boxW / 2).toFixed(1)}" y="${nb.y - 22}" width="${boxW}" height="44" rx="11" fill="#0f172a" stroke="${nCol.stroke}" stroke-width="1.8" />
@@ -1729,8 +1739,6 @@ function renderRelationshipGraph() {
       </g>`;
   }
 
-  const focusLbl = String(focusNode.label || focusNode.id).slice(0, 24);
-  const focusW = Math.max(160, focusLbl.length * 8 + 44);
   const typeOpts = ["character", "location", "plotline", "secret", "book"]
     .map(t => `<option value="${t}" ${fType === t ? "selected" : ""}>${_typeIcon(t)} ${t}</option>`).join("");
   const idOpts = nodes.filter(n => n.type === fType)
@@ -1760,7 +1768,10 @@ function renderRelationshipGraph() {
           <filter id="relShadow" x="-15%" y="-15%" width="130%" height="130%">
             <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000" flood-opacity="0.45"/>
           </filter>
-          <marker id="relArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <marker id="relArrOut" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#cbd5e1"/>
+          </marker>
+          <marker id="relArrIn" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
           </marker>
           <marker id="relArrGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
