@@ -197,7 +197,14 @@ function goView(v, pushUrl = true) {
   if (["characters", "locations", "relationships", "plotlines"].includes(v)) {
     loadEntities(v);
     loadOntologyGraph(true).then(() => {
-      if (v === "relationships") renderRelationshipGraph();
+      if (v === "relationships") {
+        renderEntityList("relationships");
+        if (activeEntityId.relationships) {
+          const item = (entityStore.relationships || []).find(i => i.id === activeEntityId.relationships);
+          if (item) renderEntityDetail("relationships", item);
+        }
+        renderRelationshipGraph();
+      }
     });
   }
   if (v === "research") { openResearchPage("hub"); }
@@ -975,7 +982,13 @@ function renderEntityList(kind) {
     if (q) {
       visibleItems = items.filter(it => {
         const m = it.meta || {};
-        const hay = `${it.id} ${m.from_type || ""} ${m.from_id || m.character_a || ""} ${m.relation || ""} ${m.to_type || ""} ${m.to_id || m.character_b || ""} ${m.public_bond || ""}`.toLowerCase();
+        const fType = m.from_type || "character";
+        const tType = m.to_type || "character";
+        const fId = m.from_id || m.character_a || "";
+        const tId = m.to_id || m.character_b || "";
+        const fLbl = _ontologyNodeLabel(fType, fId);
+        const tLbl = _ontologyNodeLabel(tType, tId);
+        const hay = `${it.id} ${fType} ${fId} ${fLbl} ${m.relation || ""} ${tType} ${tId} ${tLbl} ${m.public_bond || ""}`.toLowerCase();
         return hay.includes(q);
       });
     }
@@ -990,8 +1003,10 @@ function renderEntityList(kind) {
       const tType = it.meta.to_type || "character";
       const fId = it.meta.from_id || it.meta.character_a || "?";
       const tId = it.meta.to_id || it.meta.character_b || "?";
+      const fLbl = _ontologyNodeLabel(fType, fId);
+      const tLbl = _ontologyNodeLabel(tType, tId);
       const rel = it.meta.relation || "linked_to";
-      title = `${_typeIcon(fType)} ${fId} → ${_typeIcon(tType)} ${tId}`;
+      title = `${_typeIcon(fType)} ${fLbl} → ${_typeIcon(tType)} ${tLbl}`;
       sub = `${rel}${it.meta.public_bond ? " · " + it.meta.public_bond : ""}`;
     }
     return `<div class="item-card ${active}" onclick="selectEntity('${kind}','${it.id}')">
@@ -1217,7 +1232,9 @@ function paintEntityPage(kind, isNew = false) {
   const curPage = pages.find(p => p.key === st.activePage) || pages[0];
   const heading = isNew
     ? `New ${kind.slice(0, -1)}`
-    : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`);
+    : (kind === "relationships"
+        ? `${_ontologyNodeLabel(m.from_type || "character", m.from_id || m.character_a || "?")} → ${_ontologyNodeLabel(m.to_type || "character", m.to_id || m.character_b || "?")}`
+        : (m.name || m.title || `${m.character_a || ""} ↔ ${m.character_b || ""}`));
 
   const tabsHtml = pages.map(p =>
     `<button class="page-tab ${p.key === curPage.key ? "active" : ""}" onclick="switchEntityPage('${kind}','${p.key}')">${p.label}</button>`
@@ -1369,6 +1386,18 @@ function _typeIcon(t) {
   return { character: "👤", location: "📍", plotline: "🧵", secret: "🔐", book: "📘" }[t] || "🔗";
 }
 
+function _ontologyNodeLabel(type, id) {
+  if (!id) return "?";
+  const node = (ontologyGraphCache?.nodes || []).find(n => n.type === type && n.id === id);
+  if (node && node.label) return node.label;
+  const view = _typeToView(type);
+  if (view && entityStore[view]) {
+    const ent = entityStore[view].find(e => e.id === id);
+    if (ent) return ent.meta?.name || ent.meta?.title || id;
+  }
+  return id;
+}
+
 function _typeToView(t) {
   return { character: "characters", location: "locations", plotline: "plotlines" }[t] || null;
 }
@@ -1409,9 +1438,9 @@ function renderInlineOntologyLinks(nodeType, nodeId) {
     ${matches.map(e => `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.8rem;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.05);">
         <span>
-          <a href="#" onclick="openOntologyNode('${escAttr(e.from_type)}','${escAttr(e.from_id)}');return false;">${_typeIcon(e.from_type)} ${esc(e.from_type)}:${esc(e.from_id)}</a>
+          <a href="#" onclick="openOntologyNode('${escAttr(e.from_type)}','${escAttr(e.from_id)}');return false;">${_typeIcon(e.from_type)} ${_ontologyNodeLabel(e.from_type, e.from_id)}</a>
           <span class="pill" style="margin:0 4px;">${esc(e.relation)}</span>
-          <a href="#" onclick="openOntologyNode('${escAttr(e.to_type)}','${escAttr(e.to_id)}');return false;">${_typeIcon(e.to_type)} ${esc(e.to_type)}:${esc(e.to_id)}</a>
+          <a href="#" onclick="openOntologyNode('${escAttr(e.to_type)}','${escAttr(e.to_id)}');return false;">${_typeIcon(e.to_type)} ${_ontologyNodeLabel(e.to_type, e.to_id)}</a>
         </span>
         <button class="btn sm" onclick="openRelationshipById('${escAttr(e.id)}')">Edit Link</button>
       </div>
@@ -1671,7 +1700,7 @@ function renderRelationshipGraph() {
     };
   });
 
-  const focusLbl = String(focusNode.label || focusNode.id).slice(0, 24);
+  const focusLbl = String(focusNode.label || focusNode.id).slice(0, 32);
   const focusW = Math.max(160, focusLbl.length * 8 + 44);
   const focusHH = 30;
   const _clipBox = (bx, by, hw, hh, px, py, pad = 2) => {
@@ -1687,7 +1716,7 @@ function renderRelationshipGraph() {
 
   for (const nb of placedNeighbors) {
     const nCol = _NODE_COLORS[nb.node.type] || _NODE_COLORS.character;
-    const lbl = String(nb.node.label || nb.node.id).slice(0, 20);
+    const lbl = String(nb.node.label || nb.node.id).slice(0, 28);
     const boxW = Math.max(124, lbl.length * 7.2 + 34);
     const boxHH = 22;
     const mCount = nb.edges.length;
