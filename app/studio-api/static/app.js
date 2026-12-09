@@ -166,7 +166,7 @@ function goView(v, pushUrl = true) {
       window.history.pushState({ view: v }, "", targetUrl);
     }
   }
-  document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v || (["characters","locations","relationships"].includes(v) && b.dataset.view === "world")));
+  document.querySelectorAll(".rail-btn").forEach(b => b.classList.toggle("active", b.dataset.view === v));
   document.querySelectorAll(".bnav-btn").forEach(b => b.classList.toggle("active", b.dataset.bnav === v || (["characters","locations","relationships"].includes(v) && b.dataset.bnav === "world") || (v === "review" && b.dataset.bnav === "editorial")));
   document.querySelectorAll(".view").forEach(vw => vw.classList.remove("active"));
   const target = document.getElementById("view-" + v);
@@ -194,7 +194,12 @@ function goView(v, pushUrl = true) {
   if (v === "pipeline") { renderPipelineView(); loadAutopilotJobsPanel(); }
   if (v === "idea") loadIdeaDoc("bible");
   if (v === "world") loadOntologyGraph();
-  if (["characters", "locations", "relationships", "plotlines"].includes(v)) { loadEntities(v); loadOntologyGraph(true); }
+  if (["characters", "locations", "relationships", "plotlines"].includes(v)) {
+    loadEntities(v);
+    loadOntologyGraph(true).then(() => {
+      if (v === "relationships") renderRelationshipGraph();
+    });
+  }
   if (v === "research") { openResearchPage("hub"); }
   if (v === "authoring") loadSeries();
   if (v === "editorial") loadEditorialChapters();
@@ -965,14 +970,29 @@ function renderEntityList(kind) {
       return !bStr.trim() || bStr.includes(currentBookId);
     });
   }
+  if (kind === "relationships") {
+    const q = (document.getElementById("relListFilter")?.value || "").trim().toLowerCase();
+    if (q) {
+      visibleItems = items.filter(it => {
+        const m = it.meta || {};
+        const hay = `${it.id} ${m.from_type || ""} ${m.from_id || m.character_a || ""} ${m.relation || ""} ${m.to_type || ""} ${m.to_id || m.character_b || ""} ${m.public_bond || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+  }
 
   wrap.innerHTML = visibleItems.map(it => {
     const active = it.id === activeEntityId[kind] ? "active" : "";
     let title = it.meta.name || it.meta.title || it.id;
     let sub = it.meta.role || it.meta.scope || "";
     if (kind === "relationships") {
-      title = `${it.meta.character_a || "?"} ↔ ${it.meta.character_b || "?"}`;
-      sub = it.meta.public_bond || "";
+      const fType = it.meta.from_type || "character";
+      const tType = it.meta.to_type || "character";
+      const fId = it.meta.from_id || it.meta.character_a || "?";
+      const tId = it.meta.to_id || it.meta.character_b || "?";
+      const rel = it.meta.relation || "linked_to";
+      title = `${_typeIcon(fType)} ${fId} → ${_typeIcon(tType)} ${tId}`;
+      sub = `${rel}${it.meta.public_bond ? " · " + it.meta.public_bond : ""}`;
     }
     return `<div class="item-card ${active}" onclick="selectEntity('${kind}','${it.id}')">
       <div class="item-main">
@@ -989,6 +1009,15 @@ function selectEntity(kind, id, showMobile = true) {
   renderEntityList(kind);
   const item = entityStore[kind].find(i => i.id === id) || null;
   renderEntityDetail(kind, item);
+  if (kind === "relationships" && item) {
+    const m = item.meta || {};
+    const fId = m.from_id || m.character_a || "";
+    const fType = m.from_type || "character";
+    if (fId) {
+      relGraphFocus = { type: fType, id: fId };
+      renderRelationshipGraph();
+    }
+  }
   if (showMobile) mobileShowDetail();
 }
 
@@ -1352,6 +1381,14 @@ async function openOntologyNode(type, id) {
 }
 
 async function openRelationshipById(relId) {
+  if (currentActiveView === "relationships" && entityStore.relationships?.length) {
+    activeEntityId.relationships = relId;
+    renderEntityList("relationships");
+    const item = entityStore.relationships.find(i => i.id === relId) || null;
+    renderEntityDetail("relationships", item);
+    renderRelationshipGraph();
+    return;
+  }
   activeEntityId.relationships = relId;
   goView("relationships");
 }
@@ -1525,6 +1562,229 @@ function renderOntologyGraphPanel(filterType = "all") {
   `;
   populateOntologySelect("ogFromId", "character");
   populateOntologySelect("ogToId", "location");
+}
+
+function openOntologyHelp() {
+  const modal = document.getElementById("ontologyHelpModal");
+  if (modal) modal.classList.add("open");
+  loadOntologyGraph(false);
+}
+
+function closeOntologyHelp() {
+  const modal = document.getElementById("ontologyHelpModal");
+  if (modal) modal.classList.remove("open");
+}
+
+let relGraphFocus = { type: "", id: "" };
+
+const _NODE_COLORS = {
+  character: { stroke: "#60a5fa", fill: "rgba(96,165,250,0.14)", text: "#bfdbfe" },
+  location: { stroke: "#34d399", fill: "rgba(52,211,153,0.14)", text: "#a7f3d0" },
+  plotline: { stroke: "#c084fc", fill: "rgba(192,132,252,0.14)", text: "#e9d5ff" },
+  secret: { stroke: "#fbbf24", fill: "rgba(251,191,36,0.14)", text: "#fde68a" },
+  book: { stroke: "#f472b6", fill: "rgba(244,114,182,0.14)", text: "#fbcfe8" },
+};
+
+function focusRelationshipGraph(type, id) {
+  relGraphFocus = { type, id };
+  renderRelationshipGraph();
+}
+
+function onRelFocusTypeChange(newType) {
+  const nodes = (ontologyGraphCache?.nodes || []).filter(n => n.type === newType);
+  relGraphFocus = { type: newType, id: nodes[0]?.id || "" };
+  renderRelationshipGraph();
+}
+
+function onRelFocusIdChange(newId) {
+  relGraphFocus.id = newId;
+  renderRelationshipGraph();
+}
+
+function renderRelationshipGraph() {
+  const wrap = document.getElementById("relationshipGraphPanel");
+  if (!wrap) return;
+  if (!ontologyGraphCache) {
+    wrap.innerHTML = `<div class="card" style="padding:14px;color:var(--muted);">Loading relationship network...</div>`;
+    return;
+  }
+  const nodes = ontologyGraphCache.nodes || [];
+  const edges = ontologyGraphCache.edges || [];
+  const nodeMap = new Map(nodes.map(n => [`${n.type}:${n.id}`, n]));
+
+  // Pick initial focus node if unset or missing
+  if (!relGraphFocus.id || !nodeMap.has(`${relGraphFocus.type}:${relGraphFocus.id}`)) {
+    const activeRel = (entityStore.relationships || []).find(r => r.id === activeEntityId.relationships);
+    if (activeRel && (activeRel.meta?.from_id || activeRel.meta?.character_a)) {
+      relGraphFocus = {
+        type: activeRel.meta.from_type || "character",
+        id: activeRel.meta.from_id || activeRel.meta.character_a,
+      };
+    } else if (edges.length) {
+      relGraphFocus = { type: edges[0].from_type, id: edges[0].from_id };
+    } else if (nodes.length) {
+      relGraphFocus = { type: nodes[0].type, id: nodes[0].id };
+    }
+  }
+
+  const fType = relGraphFocus.type || "character";
+  const fId = relGraphFocus.id || "";
+  const focusKey = `${fType}:${fId}`;
+  const focusNode = nodeMap.get(focusKey) || { type: fType, id: fId, label: fId || "Select an item" };
+  const fCol = _NODE_COLORS[fType] || _NODE_COLORS.character;
+
+  // Gather connected edges
+  const connEdges = edges.filter(e =>
+    (e.from_type === fType && e.from_id === fId) ||
+    (e.to_type === fType && e.to_id === fId)
+  );
+
+  // Group edges by neighbor so multiple edges between the same pair curve cleanly
+  const neighborList = [];
+  const neighborSeen = new Map();
+  for (const e of connEdges) {
+    const outgoing = (e.from_type === fType && e.from_id === fId);
+    const nType = outgoing ? e.to_type : e.from_type;
+    const nId = outgoing ? e.to_id : e.from_id;
+    const nKey = `${nType}:${nId}`;
+    if (!neighborSeen.has(nKey)) {
+      const nObj = nodeMap.get(nKey) || { type: nType, id: nId, label: nId };
+      const entry = { key: nKey, node: nObj, edges: [] };
+      neighborSeen.set(nKey, entry);
+      neighborList.push(entry);
+    }
+    neighborSeen.get(nKey).edges.push({ edge: e, outgoing });
+  }
+
+  // Layout SVG (880 x 400)
+  const W = 880, H = 400, CX = 440, CY = 200;
+  const totalN = neighborList.length;
+  const placedNeighbors = neighborList.map((nb, idx) => {
+    const useOuter = totalN > 10 && idx % 2 === 1;
+    const rx = useOuter ? 355 : (totalN <= 4 ? 265 : 295);
+    const ry = useOuter ? 160 : (totalN <= 4 ? 128 : 138);
+    const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / Math.max(totalN, 1);
+    return {
+      ...nb,
+      x: Math.round(CX + rx * Math.cos(angle)),
+      y: Math.round(CY + ry * Math.sin(angle)),
+    };
+  });
+
+  const activeRelId = activeEntityId.relationships || "";
+  let pathsSvg = "";
+  let labelsSvg = "";
+  let nodesSvg = "";
+
+  for (const nb of placedNeighbors) {
+    const nCol = _NODE_COLORS[nb.node.type] || _NODE_COLORS.character;
+    const mCount = nb.edges.length;
+    nb.edges.forEach((item, eIdx) => {
+      const e = item.edge;
+      const isActive = e.id === activeRelId;
+      const strokeCol = isActive ? "#fbbf24" : (item.outgoing ? "#94a3b8" : "#64748b");
+      const strokeW = isActive ? 2.8 : 1.7;
+      // Offset curve if multiple edges exist between the same two nodes
+      const dx = nb.x - CX, dy = nb.y - CY;
+      const dist = Math.hypot(dx, dy) || 1;
+      const nx = -dy / dist, ny = dx / dist;
+      const curveOffset = mCount === 1 ? 0 : (eIdx - (mCount - 1) / 2) * 34;
+      const ctrlX = (CX + nb.x) / 2 + nx * curveOffset;
+      const ctrlY = (CY + nb.y) / 2 + ny * curveOffset;
+
+      const x1 = item.outgoing ? CX : nb.x;
+      const y1 = item.outgoing ? CY : nb.y;
+      const x2 = item.outgoing ? nb.x : CX;
+      const y2 = item.outgoing ? nb.y : CY;
+      // Pull endpoint back from node box center so arrow is visible
+      const pull = 58;
+      const adx = x2 - ctrlX, ady = y2 - ctrlY;
+      const adist = Math.hypot(adx, ady) || 1;
+      const ex = x2 - (adx / adist) * pull;
+      const ey = y2 - (ady / adist) * pull;
+
+      const pathD = `M ${x1} ${y1} Q ${ctrlX} ${ctrlY} ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+      pathsSvg += `<path d="${pathD}" fill="none" stroke="${strokeCol}" stroke-width="${strokeW}" ${e.status === "potential" || e.status === "hidden" ? 'stroke-dasharray="5,4"' : ""} marker-end="url(#${isActive ? "relArrGold" : "relArr"})" style="cursor:pointer" onclick="openRelationshipById('${escAttr(e.id)}')" />`;
+
+      // Label at quadratic bezier midpoint t=0.5: 0.25*P0 + 0.5*C + 0.25*P2
+      const mx = 0.25 * x1 + 0.5 * ctrlX + 0.25 * x2;
+      const my = 0.25 * y1 + 0.5 * ctrlY + 0.25 * y2;
+      const relTxt = String(e.relation || "linked_to").slice(0, 22);
+      const pillW = Math.max(66, relTxt.length * 6.8 + 16);
+      labelsSvg += `
+        <g style="cursor:pointer" onclick="openRelationshipById('${escAttr(e.id)}')">
+          <rect x="${(mx - pillW / 2).toFixed(1)}" y="${(my - 10).toFixed(1)}" width="${pillW}" height="20" rx="10" fill="${isActive ? "#451a03" : "#0f172a"}" stroke="${isActive ? "#fbbf24" : "#334155"}" stroke-width="1.2" />
+          <text x="${mx.toFixed(1)}" y="${(my + 3.5).toFixed(1)}" text-anchor="middle" fill="${isActive ? "#fde68a" : "#e2e8f0"}" font-size="10" font-weight="600">${esc(relTxt)}</text>
+        </g>`;
+    });
+
+    const lbl = String(nb.node.label || nb.node.id).slice(0, 20);
+    const boxW = Math.max(124, lbl.length * 7.2 + 34);
+    nodesSvg += `
+      <g style="cursor:pointer" onclick="focusRelationshipGraph('${escAttr(nb.node.type)}','${escAttr(nb.node.id)}')" filter="url(#relShadow)">
+        <rect x="${(nb.x - boxW / 2).toFixed(1)}" y="${nb.y - 22}" width="${boxW}" height="44" rx="11" fill="#0f172a" stroke="${nCol.stroke}" stroke-width="1.8" />
+        <rect x="${(nb.x - boxW / 2).toFixed(1)}" y="${nb.y - 22}" width="${boxW}" height="44" rx="11" fill="${nCol.fill}" />
+        <text x="${nb.x}" y="${nb.y - 3}" text-anchor="middle" fill="#f8fafc" font-size="12" font-weight="700">${_typeIcon(nb.node.type)} ${esc(lbl)}</text>
+        <text x="${nb.x}" y="${nb.y + 13}" text-anchor="middle" fill="${nCol.text}" font-size="9.5">${esc(nb.node.type)} · click to focus</text>
+      </g>`;
+  }
+
+  const focusLbl = String(focusNode.label || focusNode.id).slice(0, 24);
+  const focusW = Math.max(160, focusLbl.length * 8 + 44);
+  const typeOpts = ["character", "location", "plotline", "secret", "book"]
+    .map(t => `<option value="${t}" ${fType === t ? "selected" : ""}>${_typeIcon(t)} ${t}</option>`).join("");
+  const idOpts = nodes.filter(n => n.type === fType)
+    .map(n => `<option value="${escAttr(n.id)}" ${n.id === fId ? "selected" : ""}>${esc(n.label)} (${esc(n.id)})</option>`).join("");
+
+  wrap.innerHTML = `
+    <div class="card" style="padding:14px 16px;gap:10px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:0.95rem;">🕸️ Centered Relationship Network</strong>
+          <select onchange="onRelFocusTypeChange(this.value)" style="width:auto;padding:4px 8px;font-size:0.8rem;">${typeOpts}</select>
+          <select onchange="onRelFocusIdChange(this.value)" style="max-width:220px;padding:4px 8px;font-size:0.8rem;">${idOpts || `<option value="${escAttr(fId)}">${esc(fId)}</option>`}</select>
+          ${_typeToView(fType) && fId ? `<button class="btn sm" onclick="openOntologyNode('${escAttr(fType)}','${escAttr(fId)}')">Open ${esc(fType)} ↗</button>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span style="font-size:0.78rem;color:var(--muted);">Click any node to re-center · Click a line label to edit</span>
+          <button class="btn sm" onclick="openOntologyHelp()">🗺️ Ontology Help</button>
+        </div>
+      </div>
+
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:400px;background:radial-gradient(circle at 50% 50%, rgba(56,189,248,0.07), rgba(15,23,42,0.45) 72%);border:1px solid var(--border);border-radius:12px;">
+        <defs>
+          <radialGradient id="focusGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="${fCol.stroke}" stop-opacity="0.28"/>
+            <stop offset="100%" stop-color="${fCol.stroke}" stop-opacity="0"/>
+          </radialGradient>
+          <filter id="relShadow" x="-15%" y="-15%" width="130%" height="130%">
+            <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000" flood-opacity="0.45"/>
+          </filter>
+          <marker id="relArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+          </marker>
+          <marker id="relArrGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+          </marker>
+        </defs>
+
+        <circle cx="${CX}" cy="${CY}" r="130" fill="url(#focusGlow)" />
+        ${pathsSvg}
+        ${labelsSvg}
+        ${nodesSvg}
+
+        <!-- Center Focus Node -->
+        <g filter="url(#relShadow)">
+          <rect x="${(CX - focusW / 2).toFixed(1)}" y="${CY - 30}" width="${focusW}" height="60" rx="14" fill="#0f172a" stroke="${fCol.stroke}" stroke-width="2.6" />
+          <rect x="${(CX - focusW / 2).toFixed(1)}" y="${CY - 30}" width="${focusW}" height="60" rx="14" fill="${fCol.fill}" />
+          <text x="${CX}" y="${CY - 5}" text-anchor="middle" fill="#ffffff" font-size="14" font-weight="700">${_typeIcon(fType)} ${esc(focusLbl)}</text>
+          <text x="${CX}" y="${CY + 14}" text-anchor="middle" fill="${fCol.text}" font-size="10.5" font-weight="600">${esc(fType.toUpperCase())} · ${connEdges.length} connection${connEdges.length === 1 ? "" : "s"}</text>
+        </g>
+
+        ${!connEdges.length ? `<text x="${CX}" y="${CY + 64}" text-anchor="middle" fill="#94a3b8" font-size="12">No connections yet for ${esc(fType)}:${esc(fId)} — click + Add on the left to link it.</text>` : ""}
+      </svg>
+    </div>
+  `;
 }
 
 async function pullSeriesGit() {

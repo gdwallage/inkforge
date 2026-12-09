@@ -57,7 +57,9 @@
         <select id="seriesSelect" class="rail-ctx-select" onchange="onSeriesChange(this.value)"></select>
         <div style="display:flex;flex-direction:column;gap:3px;margin-top:4px;">
           <button class="rail-btn" data-view="idea">1 · Idea &amp; Ground Rules</button>
-          <button class="rail-btn" data-view="world">2 · World &amp; Collateral</button>
+          <button class="rail-btn" data-view="characters">2A · Characters</button>
+          <button class="rail-btn" data-view="locations">2B · Locations</button>
+          <button class="rail-btn" data-view="relationships">2C · Relationships</button>
         </div>
       </div>
 
@@ -86,8 +88,9 @@
 
     <div class="rail-footer">
       <div class="status-row"><span id="llmDot" class="dot"></span> <span id="llmLabel">LiteLLM</span></div>
-      <div class="status-row">
-        <button class="btn sm" style="width:100%;" onclick="openSkillsModal()">🧩 AI Skills (<span id="skillCountBadge">0</span>)</button>
+      <div class="status-row" style="display:flex;gap:6px;">
+        <button class="btn sm" style="flex:1;" onclick="openSkillsModal()">🧩 Skills (<span id="skillCountBadge">0</span>)</button>
+        <button class="btn sm" onclick="openOntologyHelp()" title="Three-Layer World Ontology Map &amp; Help">🗺️ Help</button>
       </div>
       <a id="publicLink" href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);text-decoration:none;">Public Reader ↗</a>
     </div>
@@ -298,7 +301,6 @@
           <div class="hub-desc">Seamlessly weave augmented blocks into clean, human-readable prose across Characters, Locations, Relationships & Plotlines before ghostwriting.</div>
         </div>
       </div>
-      <div id="ontologyGraphPanel" style="padding:0 20px 28px;display:flex;flex-direction:column;gap:14px;"></div>
     </section>
 
     <!-- 2A. CHARACTERS -->
@@ -336,10 +338,14 @@
           <h2>Relationships</h2>
           <button class="btn primary sm" onclick="newEntity('relationships')">+ Add</button>
         </div>
+        <div style="padding:6px 10px 4px;">
+          <input id="relListFilter" placeholder="Filter connections..." oninput="renderEntityList('relationships')" style="width:100%;box-sizing:border-box;padding:6px 10px;border-radius:6px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:0.8rem;" />
+        </div>
         <div id="list-relationships" class="list-items"></div>
       </div>
-      <div class="detail-pane">
-        <div class="detail-inner" id="detail-relationships"></div>
+      <div class="detail-pane" style="display:flex;flex-direction:column;gap:14px;overflow-y:auto;">
+        <div id="relationshipGraphPanel"></div>
+        <div class="detail-inner" id="detail-relationships" style="flex:0 0 auto;"></div>
       </div>
     </section>
 
@@ -1079,6 +1085,19 @@
     <button class="bnav-btn" data-bnav="authoring" onclick="goView('authoring')"><span class="ico">✍️</span><span>Write</span></button>
     <button class="bnav-btn" data-bnav="research" onclick="goView('research')"><span class="ico">⚙️</span><span>Setup</span></button>
   </nav>
+
+  <!-- ONTOLOGY MAP HELP MODAL -->
+  <div id="ontologyHelpModal" class="modal-backdrop" onclick="if(event.target===this) closeOntologyHelp()">
+    <div class="modal" style="width:940px;max-width:96vw;max-height:92dvh;">
+      <div class="modal-head">
+        <strong>🗺️ World Ontology Map &amp; Reference</strong>
+        <button class="btn sm" onclick="closeOntologyHelp()">✕ Close</button>
+      </div>
+      <div class="modal-body" style="overflow-y:auto;">
+        <div id="ontologyGraphPanel" style="display:flex;flex-direction:column;gap:14px;"></div>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>
