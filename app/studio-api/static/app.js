@@ -2298,23 +2298,23 @@ function appendAIOutput() {
 // ---------------------------------------------------------------------------
 let activeMediaItemId = null;
 let workerIsPaused = false;
-const RESEARCH_PAGES = ["hub", "sync", "sources", "browse", "queue", "reader", "search", "substack", "substack-posts"];
+const RESEARCH_PAGES = ["search", "uploads", "sync", "sources", "substack", "queue", "browse", "reader", "substack-posts"];
 
 function openResearchPage(page) {
-  const drillPages = ["browse", "reader", "substack-posts"];
-  const isDrill = drillPages.includes(page);
-  const hub = document.getElementById("r-page-hub");
-  if (hub) hub.style.display = isDrill ? "none" : "flex";
-  drillPages.forEach(p => {
+  const target = (!page || page === "hub") ? "search" : page;
+  RESEARCH_PAGES.forEach(p => {
     const el = document.getElementById("r-page-" + p);
-    if (el) el.style.display = p === page ? "flex" : "none";
+    if (el) el.style.display = p === target ? "flex" : "none";
   });
-  if (!isDrill) {
-    loadMediaStats();
-    loadMediaItems();
-    loadSubstackFeeds();
-    loadInlineUploads();
-  }
+  const navHighlight = target === "browse" ? "sources" : target === "reader" ? "queue" : target === "substack-posts" ? "substack" : target;
+  document.querySelectorAll("#researchNavList .item-card").forEach(c => {
+    c.classList.toggle("active", c.dataset.rpage === navHighlight);
+  });
+  if (target === "sync") loadMediaStats();
+  if (target === "queue") loadMediaItems();
+  if (target === "substack") loadSubstackFeeds();
+  if (target === "uploads") loadInlineUploads();
+  mobileShowDetail();
 }
 
 async function loadInlineUploads() {
