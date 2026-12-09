@@ -911,29 +911,13 @@
       </div>
       <div class="detail-pane">
         <div class="detail-inner" id="publishDetailPane" style="overflow-y:auto;padding-right:4px;">
-          <div class="two-col" style="padding:0;overflow:visible;">
+          <div style="display:flex;flex-direction:column;gap:16px;">
+        <!-- UNIFIED CARD: 1. IMAGE PREPARATION -> 2. FULL-WIDTH PUBLISH ACTIONS -->
         <div class="card">
-          <h3>Public Reader Site & RSS</h3>
-          <p style="font-size:0.86rem;color:var(--muted);margin:0;">
-            Publish books and chapters marked <strong>Public</strong> to
-            <a href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);">books.wallage.org.uk</a>
-            (18+ gate, EPUB downloads, and public RSS at <code>/feed.xml</code>).
-          </p>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;">
-            <button class="btn proc" onclick="publishActiveBook()">🌐 Publish Active Book (Written + Audio)</button>
-            <button class="btn proc" onclick="runAutopilot('audiobook_book')">🎧 Narrate Full Book (Process)</button>
-            <button class="btn proc" onclick="rebuildPublic()">🔄 Rebuild Snapshot & EPUBs</button>
-            <button class="btn proc" onclick="downloadIllustratedPdf()">📕 Export Illustrated PDF</button>
-            <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;">Open Public Site ↗</a>
-          </div>
-          <div id="publishSummary" class="output-box">Click Publish to update the public reader snapshot.</div>
-        </div>
-
-        <div class="card" style="grid-column: 1 / -1;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h3>🎨 Photorealistic Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
+            <h3>🎨 1 · Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn primary sm" onclick="generateVisualPack()">🎨 Generate Cover, Tease &amp; Synopsis</button>
+              <button class="btn sm" onclick="generateVisualPack()">🎨 Generate Cover, Tease &amp; Synopsis</button>
               <button class="btn sm" onclick="loadBookVisuals()">↻ Refresh Gallery</button>
             </div>
           </div>
@@ -947,13 +931,13 @@
               <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Read-Only — driven by Book Outline / README)</label>
               <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;"></div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn primary sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
-                <button class="btn proc sm" onclick="saveBookJacket()">💾 Save Tease</button>
-                <button class="btn primary sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover (AI)</button>
+                <button class="btn sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
+                <button class="btn sm" onclick="saveBookJacket()">💾 Save Tease</button>
+                <button class="btn sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover</button>
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
                 <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
-                <button class="btn primary sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image (AI)</button>
+                <button class="btn sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image</button>
               </div>
               <details style="margin-top:4px;">
                 <summary style="cursor:pointer;font-size:0.76rem;color:var(--muted);">Optional Prompt Override (leave blank to let book/chapter content drive the image)</summary>
@@ -962,23 +946,40 @@
             </div>
           </div>
           <div id="visualGalleryBox" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;"></div>
+
+          <hr style="border:0;border-top:1px solid var(--border);margin:6px 0;" />
+
+          <h3>🌐 2 · Publish Book &amp; Exports (Public Reader)</h3>
+          <p style="font-size:0.85rem;color:var(--muted);margin:0;">
+            Publish books and chapters marked <strong>Public</strong> to
+            <a href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);">books.wallage.org.uk</a>
+            (18+ gate, EPUB/PDF downloads, and RSS at <code>/feed.xml</code>).
+          </p>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;width:100%;">
+            <button class="btn primary" style="width:100%;" onclick="publishActiveBook()">🌐 Publish Active Book</button>
+            <button class="btn" style="width:100%;" onclick="runAutopilot('audiobook_book')">🎧 Narrate Full Book</button>
+            <button class="btn" style="width:100%;" onclick="rebuildPublic()">🔄 Rebuild Snapshot &amp; EPUBs</button>
+            <button class="btn" style="width:100%;" onclick="downloadIllustratedPdf()">📕 Export Illustrated PDF</button>
+            <a href="https://books.wallage.org.uk" target="_blank" class="btn" style="text-decoration:none;text-align:center;box-sizing:border-box;">Open Public Site ↗</a>
+          </div>
+          <div id="publishSummary" class="output-box">Click Publish Active Book to update the public reader snapshot.</div>
         </div>
 
         <div class="card">
-          <h3>Publish Chapter to Substack</h3>
+          <h3>📰 Publish Chapter to Substack</h3>
           <p style="font-size:0.85rem;color:var(--muted);margin:0;">
             Format any chapter into clean rich HTML for Substack, copy to clipboard, and paste straight into your Substack editor (or import via <code>books.wallage.org.uk/feed.xml</code>).
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <select id="substackChapterSelect" style="flex:1;min-width:180px;"></select>
-            <button class="btn primary" onclick="prepareSubstackExport()">Format</button>
+            <button class="btn" onclick="prepareSubstackExport()">Format</button>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;width:100%;">
             <button class="btn" onclick="copySubstackRich()">📋 Copy Rich HTML</button>
             <button class="btn" onclick="copySubstackMd()">Copy Markdown</button>
-            <button class="btn primary" onclick="autoPublishSubstack(false)" title="Push directly to Substack Drafts using Author Persona credentials">🚀 Push Substack Draft</button>
+            <button class="btn" onclick="autoPublishSubstack(false)" title="Push directly to Substack Drafts using Author Persona credentials">🚀 Push Substack Draft</button>
             <button class="btn" onclick="autoPublishSubstack(true)" title="Publish live to Substack using Author Persona credentials">🌐 Publish Live</button>
-            <a href="https://substack.com/publish/post" target="_blank" class="btn" style="text-decoration:none;">Open Substack Editor ↗</a>
+            <a href="https://substack.com/publish/post" target="_blank" class="btn" style="text-decoration:none;text-align:center;box-sizing:border-box;">Open Substack Editor ↗</a>
           </div>
           <div id="substackPreview" class="output-box">Select a chapter and click Format.</div>
         </div>
