@@ -75,8 +75,6 @@ def extract_book_text(path: Path) -> str:
             except Exception:
                 continue
         txt = "\n\n".join(pages_out).strip()
-        if not txt:
-            raise ValueError("PDF contains no extractable text (possibly scanned image-only PDF)")
         return txt
     if ext == ".epub":
         parts = []
@@ -195,7 +193,10 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
             ]
             proc = subprocess.run(cmd_plain, capture_output=True, text=True)
             if proc.returncode != 0:
-                raise RuntimeError(f"ffmpeg failed: {proc.stderr[-500:]}")
+                err_tail = proc.stderr[-500:]
+                if "does not contain any stream" in err_tail.lower() or "no audio" in err_tail.lower():
+                    return "", _probe_duration(path)
+                raise RuntimeError(f"ffmpeg failed: {err_tail}")
 
         with wave.open(str(wav_path), "rb") as wf:
             frames = wf.readframes(wf.getnframes())
@@ -385,19 +386,20 @@ def process_job(item_id: int):
 
         text = text.replace("\x00", "")
         chunks = chunk_text(text)
-        preview = text[:800]
+        preview = text[:800] if chunks else "[No extractable text / speech]"
 
         with get_conn() as conn:
             conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
-            embs = embed_chunks_batch(chunks, batch_size=32)
-            with conn.cursor() as cur:
-                cur.executemany(
-                    """
-                    INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
-                    VALUES (%s, %s, %s, %s, %s)
-                    """,
-                    [(item_id, series_id, idx, ch, emb) for idx, (ch, emb) in enumerate(zip(chunks, embs))],
-                )
+            if chunks:
+                embs = embed_chunks_batch(chunks, batch_size=32)
+                with conn.cursor() as cur:
+                    cur.executemany(
+                        """
+                        INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
+                        VALUES (%s, %s, %s, %s, %s)
+                        """,
+                        [(item_id, series_id, idx, ch, emb) for idx, (ch, emb) in enumerate(zip(chunks, embs))],
+                    )
             conn.execute(
                 """
                 UPDATE media_items
