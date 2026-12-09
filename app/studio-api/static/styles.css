@@ -420,6 +420,20 @@ body.browser-scroll #view-authors .list-pane {
   top: 0;
   max-height: 100dvh;
 }
+#view-relationships .detail-pane {
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+#detail-relationships.detail-inner,
+#detail-relationships .section-page {
+  height: auto;
+  overflow: visible;
+  flex: 0 0 auto;
+}
 #seriesBibleBody,
 #bookOutlineBody {
   min-height: 280px;
