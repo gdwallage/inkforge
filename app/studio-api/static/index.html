@@ -21,9 +21,15 @@
 
   <!-- CLEAN LEFT NAVIGATION RAIL -->
   <aside id="navRail" class="rail">
-    <div class="rail-brand" style="padding-bottom:10px;margin-bottom:10px;">
+    <div class="rail-brand" style="padding-bottom:10px;margin-bottom:8px;">
       <h1>InkForge</h1>
       <small id="seriesNameLabel">Suburban Secrets</small>
+    </div>
+
+    <div class="rail-section-label" style="padding-top:2px;">App-Wide</div>
+    <div style="display:flex;flex-direction:column;gap:3px;padding-bottom:10px;margin-bottom:8px;border-bottom:1px solid var(--border);">
+      <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
+      <button class="rail-btn" data-view="research">🔬 Research &amp; Uploads</button>
     </div>
 
     <!-- ROOT HIERARCHY: AUTHOR -> SERIES -> BOOK -->
@@ -65,18 +71,11 @@
     </div>
 
     <nav class="rail-nav">
-      <div class="rail-section-label">App-Wide &amp; Research</div>
-      <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
-      <button class="rail-btn" data-view="research">0 · Research &amp; Uploads</button>
-      <button class="rail-btn" data-view="authors">🎭 Author Personas</button>
-
-      <div class="rail-section-label">Series &amp; World</div>
-      <button class="rail-btn" data-view="series">🗂️ Series Manager</button>
+      <div class="rail-section-label" style="padding-top:4px;">Series &amp; World</div>
       <button class="rail-btn" data-view="idea">1 · Idea &amp; Ground Rules</button>
       <button class="rail-btn" data-view="world">2 · World &amp; Collateral</button>
 
       <div class="rail-section-label">Active Book (3 → 7)</div>
-      <button class="rail-btn" data-view="books">📖 Book Manager</button>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
       <button class="rail-btn" data-view="plotlines">3 · Plot &amp; Beats</button>
