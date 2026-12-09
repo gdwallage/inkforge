@@ -108,6 +108,7 @@
             <div style="font-size:0.82rem;color:var(--muted);">Single live view of all AI Autopilot, Editorial, Reader Review, Audiobook TTS, Media Transcription, and pgvector Embedding tasks (auto-refreshes every 5s).</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn primary sm" onclick="recoverInterruptedJobs()" title="Resume all Studio jobs interrupted by a Docker/server restart">🔄 Restart / Recover</button>
             <button id="jobsWorkerToggleBtn" class="btn sm" onclick="toggleWorkerFromJobs()">⏸️ Pause Worker</button>
             <button class="btn primary sm" onclick="acknowledgeAllJobs()">✓ Acknowledge All Read</button>
             <button class="btn sm" onclick="loadUnifiedJobs()">🔄 Refresh</button>
@@ -115,6 +116,7 @@
         </div>
 
         <div id="jobsQueueStrip" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;"></div>
+        <div id="jobsSchedulerPanel" class="card" style="padding:14px 16px;gap:10px;">Loading scheduler...</div>
 
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <button class="btn sm primary" data-jfilter="all" onclick="setJobsFilter('all', this)">All Jobs</button>

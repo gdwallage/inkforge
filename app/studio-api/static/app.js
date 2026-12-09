@@ -4156,6 +4156,7 @@ async function loadUnifiedJobs(badgeOnly = false) {
     }
     if (!badgeOnly && currentActiveView === "jobs") {
       renderUnifiedJobs();
+      loadJobsSchedules();
     }
   } catch (e) {
     if (!badgeOnly) {
@@ -4312,4 +4313,103 @@ async function toggleWorkerFromJobs() {
   const paused = lastUnifiedJobsData?.media_summary?.worker_paused;
   await api(paused ? "/api/media/worker/resume" : "/api/media/worker/pause", { method: "POST" });
   loadUnifiedJobs();
+}
+
+async function recoverInterruptedJobs() {
+  const res = await api("/api/jobs/recover", { method: "POST" });
+  if (res.recovered > 0) {
+    toast(`Recovered & restarted ${res.recovered} interrupted job(s)`);
+  } else {
+    toast("No interrupted jobs to recover");
+  }
+  loadUnifiedJobs();
+}
+
+async function loadJobsSchedules() {
+  const wrap = document.getElementById("jobsSchedulerPanel");
+  if (!wrap || currentActiveView !== "jobs") return;
+  try {
+    const data = await api("/api/schedules");
+    const list = data.schedules || [];
+    const actionLabels = {
+      editorial_book: "✍️ Editorial Polish",
+      reader_review_book: "👀 Reader Review",
+      audiobook_book: "🎧 Audiobook TTS",
+      ghostwrite_book: "🖋️ Ghostwrite",
+      master_write_book: "🚀 Master Write",
+    };
+    const rowsHtml = list.map(sc => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);font-size:0.82rem;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="pill" style="font-size:0.72rem;color:${sc.enabled ? "#4ade80" : "#94a3b8"};border-color:${sc.enabled ? "#4ade80" : "#475569"};">${sc.enabled ? "ACTIVE" : "PAUSED"}</span>
+          <strong>${escapeHtml(sc.name)}</strong>
+          <span class="pill" style="font-size:0.72rem;">${escapeHtml(actionLabels[sc.action] || sc.action)}</span>
+          <span style="color:var(--muted);">⏰ ${escapeHtml(sc.time_utc)} UTC · ${escapeHtml(sc.series_id)}${sc.book_id ? " / " + escapeHtml(sc.book_id) : " (All Books)"}</span>
+          ${sc.last_run_at ? `<span style="font-size:0.74rem;color:var(--muted);">Last: ${escapeHtml(sc.last_run_at.slice(0, 16).replace("T", " "))}</span>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn primary sm" onclick="runScheduleNow('${escAttr(sc.id)}')">▶ Run Now</button>
+          <button class="btn sm" onclick="toggleSchedule('${escAttr(sc.id)}', ${!sc.enabled})">${sc.enabled ? "⏸ Pause" : "▶ Enable"}</button>
+          <button class="btn danger sm" onclick="deleteSchedule('${escAttr(sc.id)}')">🗑️</button>
+        </div>
+      </div>
+    `).join("") || `<div style="color:var(--muted);font-size:0.82rem;">No recurring schedules configured.</div>`;
+
+    wrap.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <strong style="font-size:0.95rem;">⏰ Nightly &amp; Recurring Job Scheduler</strong>
+          <span style="font-size:0.78rem;color:var(--muted);margin-left:8px;">Server clock: ${escapeHtml(data.server_utc || "")}</span>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px;">${rowsHtml}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding-top:6px;border-top:1px solid var(--border);font-size:0.8rem;">
+        <input id="schedName" placeholder="Schedule name (e.g. Nightly Review)" style="width:170px;" />
+        <select id="schedAction" style="width:auto;">
+          <option value="editorial_book">✍️ Editorial Polish</option>
+          <option value="reader_review_book" selected>👀 Reader Review</option>
+          <option value="audiobook_book">🎧 Audiobook TTS</option>
+          <option value="ghostwrite_book">🖋️ Ghostwrite</option>
+          <option value="master_write_book">🚀 Master Write</option>
+        </select>
+        <input id="schedTime" value="02:30" placeholder="HH:MM UTC" style="width:82px;" title="Daily UTC time (HH:MM)" />
+        <input id="schedBook" value="" placeholder="Book ID (blank = all books)" style="width:170px;" />
+        <button class="btn primary sm" onclick="createSchedule()">+ Add Daily Schedule</button>
+      </div>
+    `;
+  } catch (e) {
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:0.82rem;">Scheduler unavailable: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function createSchedule() {
+  const name = (document.getElementById("schedName")?.value || "").trim() || "Nightly Job";
+  const action = document.getElementById("schedAction")?.value || "reader_review_book";
+  const time_utc = (document.getElementById("schedTime")?.value || "02:30").trim();
+  const book_id = (document.getElementById("schedBook")?.value || "").trim();
+  await api("/api/schedules", {
+    method: "POST",
+    body: JSON.stringify({ name, action, series_id: currentSeriesId || "suburban-secrets", book_id, time_utc, enabled: true }),
+  });
+  toast(`Scheduled "${name}" daily at ${time_utc} UTC`);
+  loadJobsSchedules();
+}
+
+async function toggleSchedule(id, enabled) {
+  await api(`/api/schedules/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+  loadJobsSchedules();
+}
+
+async function runScheduleNow(id) {
+  const res = await api(`/api/schedules/${encodeURIComponent(id)}/run`, { method: "POST" });
+  toast(`Triggered scheduled job (${res.job_id})`);
+  loadUnifiedJobs();
+}
+
+async function deleteSchedule(id) {
+  await api(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadJobsSchedules();
 }

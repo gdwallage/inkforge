@@ -148,6 +148,8 @@ async def on_startup():
     if GIT_AUTO_PULL_SECONDS > 0:
         asyncio.create_task(_git_auto_pull_loop())
         print(f"[inkforge-git] Scheduled auto-pull every {GIT_AUTO_PULL_SECONDS}s")
+    asyncio.create_task(_scheduler_loop())
+    print("[inkforge-scheduler] Nightly job scheduler started")
 
 
 @app.get("/health")
@@ -5500,6 +5502,214 @@ async def resume_studio_job(job_id: str):
     return await start_autopilot(req)
 
 
+@app.post("/api/jobs/recover")
+async def recover_interrupted_jobs(include_errors: bool = False):
+    """Restart/recover all studio jobs interrupted by a server/Docker restart (and optionally errored jobs)."""
+    target_statuses = {"interrupted", "error"} if include_errors else {"interrupted"}
+    running_keys = {
+        (j.get("action"), j.get("series_id"), j.get("book_id"))
+        for j in AUGMENT_JOBS.values()
+        if j.get("status") == "running"
+    }
+    recovered: List[str] = []
+    for jid, j in list(AUGMENT_JOBS.items()):
+        if j.get("status") not in target_statuses or not j.get("action"):
+            continue
+        key = (j.get("action"), j.get("series_id"), j.get("book_id"))
+        if key in running_keys:
+            j["acknowledged"] = True
+            continue
+        running_keys.add(key)
+        res = await resume_studio_job(jid)
+        recovered.append(res.get("job_id", ""))
+    _save_persisted_jobs()
+    return {"recovered": len(recovered), "job_ids": recovered}
+
+
+_SCHEDULES_FILE = Path(os.getenv("WORKSPACE_DIR", "/workspace")) / ".inkforge_schedules.json"
+STUDIO_SCHEDULES: List[Dict[str, Any]] = []
+
+
+def _default_schedules() -> List[Dict[str, Any]]:
+    return [
+        {
+            "id": "nightly-editorial",
+            "name": "Nightly Editorial Polish",
+            "action": "editorial_book",
+            "series_id": "suburban-secrets",
+            "book_id": "",
+            "time_utc": "02:00",
+            "enabled": True,
+            "last_run_date": "",
+            "last_run_at": None,
+            "last_job_id": "",
+        },
+        {
+            "id": "nightly-reader-review",
+            "name": "Nightly Reader Review",
+            "action": "reader_review_book",
+            "series_id": "suburban-secrets",
+            "book_id": "",
+            "time_utc": "03:00",
+            "enabled": True,
+            "last_run_date": "",
+            "last_run_at": None,
+            "last_job_id": "",
+        },
+    ]
+
+
+def _save_schedules() -> None:
+    try:
+        _SCHEDULES_FILE.write_text(json.dumps(STUDIO_SCHEDULES, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _load_schedules() -> None:
+    global STUDIO_SCHEDULES
+    try:
+        if _SCHEDULES_FILE.exists():
+            data = json.loads(_SCHEDULES_FILE.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, list):
+                STUDIO_SCHEDULES = data
+                return
+    except Exception:
+        pass
+    STUDIO_SCHEDULES = _default_schedules()
+    _save_schedules()
+
+
+_load_schedules()
+
+
+async def _scheduler_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(30)
+            now = datetime.now(timezone.utc)
+            hhmm = now.strftime("%H:%M")
+            today = now.strftime("%Y-%m-%d")
+            changed = False
+            for sc in list(STUDIO_SCHEDULES):
+                if not sc.get("enabled"):
+                    continue
+                if str(sc.get("time_utc") or "").strip() != hhmm:
+                    continue
+                if sc.get("last_run_date") == today:
+                    continue
+                sc["last_run_date"] = today
+                sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
+                try:
+                    res = await start_autopilot(
+                        AutopilotReq(
+                            series_id=sc.get("series_id") or "suburban-secrets",
+                            book_id=sc.get("book_id") or "",
+                            action=sc.get("action") or "reader_review_book",
+                            start_chapter=1,
+                        )
+                    )
+                    sc["last_job_id"] = res.get("job_id", "")
+                except Exception as e:
+                    print(f"[inkforge-scheduler] Failed to trigger {sc.get('id')}: {e}")
+                changed = True
+            if changed:
+                _save_schedules()
+        except Exception as e:
+            print(f"[inkforge-scheduler] Loop error: {e}")
+
+
+class ScheduleCreateReq(BaseModel):
+    name: str
+    action: str = "reader_review_book"
+    series_id: str = "suburban-secrets"
+    book_id: str = ""
+    time_utc: str = "02:00"
+    enabled: bool = True
+
+
+class SchedulePatchReq(BaseModel):
+    name: Optional[str] = None
+    action: Optional[str] = None
+    series_id: Optional[str] = None
+    book_id: Optional[str] = None
+    time_utc: Optional[str] = None
+    enabled: Optional[bool] = None
+
+
+@app.get("/api/schedules")
+def list_schedules():
+    return {
+        "schedules": STUDIO_SCHEDULES,
+        "server_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+    }
+
+
+@app.post("/api/schedules")
+def create_schedule(req: ScheduleCreateReq):
+    sid = f"sched-{uuid.uuid4().hex[:8]}"
+    item = {
+        "id": sid,
+        "name": req.name.strip() or req.action,
+        "action": req.action.strip(),
+        "series_id": req.series_id.strip() or "suburban-secrets",
+        "book_id": req.book_id.strip(),
+        "time_utc": req.time_utc.strip() or "02:00",
+        "enabled": bool(req.enabled),
+        "last_run_date": "",
+        "last_run_at": None,
+        "last_job_id": "",
+    }
+    STUDIO_SCHEDULES.append(item)
+    _save_schedules()
+    return {"ok": True, "schedule": item}
+
+
+@app.patch("/api/schedules/{sched_id}")
+def update_schedule(sched_id: str, req: SchedulePatchReq):
+    sc = next((s for s in STUDIO_SCHEDULES if s.get("id") == sched_id), None)
+    if not sc:
+        raise HTTPException(404, "Schedule not found")
+    for field in ("name", "action", "series_id", "book_id", "time_utc"):
+        val = getattr(req, field)
+        if val is not None:
+            sc[field] = val.strip()
+    if req.enabled is not None:
+        sc["enabled"] = bool(req.enabled)
+    _save_schedules()
+    return {"ok": True, "schedule": sc}
+
+
+@app.post("/api/schedules/{sched_id}/run")
+async def run_schedule_now(sched_id: str):
+    sc = next((s for s in STUDIO_SCHEDULES if s.get("id") == sched_id), None)
+    if not sc:
+        raise HTTPException(404, "Schedule not found")
+    now = datetime.now(timezone.utc)
+    res = await start_autopilot(
+        AutopilotReq(
+            series_id=sc.get("series_id") or "suburban-secrets",
+            book_id=sc.get("book_id") or "",
+            action=sc.get("action") or "reader_review_book",
+            start_chapter=1,
+        )
+    )
+    sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
+    sc["last_job_id"] = res.get("job_id", "")
+    _save_schedules()
+    return {"ok": True, "job_id": res.get("job_id"), "schedule": sc}
+
+
+@app.delete("/api/schedules/{sched_id}")
+def delete_schedule(sched_id: str):
+    before = len(STUDIO_SCHEDULES)
+    STUDIO_SCHEDULES[:] = [s for s in STUDIO_SCHEDULES if s.get("id") != sched_id]
+    if len(STUDIO_SCHEDULES) == before:
+        raise HTTPException(404, "Schedule not found")
+    _save_schedules()
+    return {"deleted": True, "id": sched_id}
+
+
 @app.get("/api/augment/jobs/{job_id}")
 def get_augment_job(job_id: str):
     job = AUGMENT_JOBS.get(job_id)
@@ -6047,16 +6257,32 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                         if wc < 150:
                             continue
                         job["progress"] = f"Reader Review {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
-                        res = await run_reader_review(
-                            ReaderReviewReq(
-                                series_id=s_id,
-                                chapter_path=rel_path,
-                                persona="Crime Thriller & Suburban Noir Fan",
-                                skill_ids=wf_plan.get("stage_6_review", []),
-                                model="planner-deep",
+                        try:
+                            res = await run_reader_review(
+                                ReaderReviewReq(
+                                    series_id=s_id,
+                                    chapter_path=rel_path,
+                                    persona="Crime Thriller & Suburban Noir Fan",
+                                    skill_ids=wf_plan.get("stage_6_review", []),
+                                    model="planner-deep",
+                                )
                             )
-                        )
-                        completed_items.append(f"Reviewed {cf.name} -> {res['saved_path']}")
+                            completed_items.append(f"Reviewed {cf.name} -> {res['saved_path']}")
+                        except Exception as rev_err:
+                            # Fallback to chat-large if planner-deep timed out or errored
+                            try:
+                                res = await run_reader_review(
+                                    ReaderReviewReq(
+                                        series_id=s_id,
+                                        chapter_path=rel_path,
+                                        persona="Crime Thriller & Suburban Noir Fan",
+                                        skill_ids=wf_plan.get("stage_6_review", []),
+                                        model="chat-large",
+                                    )
+                                )
+                                completed_items.append(f"Reviewed {cf.name} (chat-large fallback) -> {res['saved_path']}")
+                            except Exception as fb_err:
+                                completed_items.append(f"Skipped {cf.name} (review error: {fb_err or rev_err})")
 
                     elif req.action == "ensemble_book":
                         if wc < 150:
