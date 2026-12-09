@@ -2575,13 +2575,45 @@ async function loadIdeaDoc(docTypeOrPath) {
 
   const listEl = document.getElementById("ideaDocList");
   if (listEl) {
-    const groups = ["Series Plan", "Ground Rules", "Voice & Style", "Ledger & Anchors"];
-    const icons = { "Series Plan": "📖", "Ground Rules": "⚖️", "Voice & Style": "🎭", "Ledger & Anchors": "🔐" };
+    const groups = [
+      {
+        name: "Series Plan",
+        icon: "📖",
+        actions: [],
+      },
+      {
+        name: "Ground Rules",
+        icon: "⚖️",
+        actions: [{ label: "+ Rule", folder: "kb/ground-rules" }],
+      },
+      {
+        name: "Voice & Style",
+        icon: "🎭",
+        actions: [{ label: "+ Voice", folder: "kb/style" }],
+      },
+      {
+        name: "Ledger & Anchors",
+        icon: "🔐",
+        actions: [
+          { label: "+ Ledger", folder: "kb/timeline" },
+          { label: "+ Anchor", folder: "kb/secrets" },
+        ],
+      },
+    ];
     let html = "";
     for (const grp of groups) {
-      const gDocs = docs.filter(d => d.group === grp);
-      if (!gDocs.length) continue;
-      html += `<div class="rail-section-label" style="padding:8px 6px 2px;">${icons[grp] || "📄"} ${esc(grp)}</div>`;
+      const gDocs = docs.filter(d => d.group === grp.name);
+      const btns = grp.actions
+        .map(a => `<button class="btn sm" style="padding:2px 7px;font-size:0.72rem;" onclick="event.stopPropagation();promptNewIdeaDoc('${escAttr(a.folder)}')">${esc(a.label)}</button>`)
+        .join(" ");
+      html += `<div class="rail-section-label" style="padding:10px 6px 4px;display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span>${grp.icon} ${esc(grp.name)}</span>
+        ${btns ? `<span style="display:flex;gap:4px;">${btns}</span>` : ""}
+      </div>`;
+      if (!gDocs.length) {
+        html += `<div style="color:var(--muted);font-size:0.78rem;padding:4px 10px 8px;">No documents yet.</div>`;
+        continue;
+      }
       html += gDocs.map(d => `
         <div class="item-card ${d.path === currentIdeaDocPath ? "active" : ""}" onclick="loadIdeaDoc('${escAttr(d.path)}')">
           <div class="item-main">
@@ -2607,16 +2639,38 @@ async function loadIdeaDoc(docTypeOrPath) {
   }
 }
 
-async function promptNewIdeaDoc() {
-  const folder = prompt("Folder? (ground-rules or style)", "ground-rules");
-  if (!folder) return;
-  const cleanFolder = folder.trim().toLowerCase().includes("style") ? "kb/style" : "kb/ground-rules";
-  const name = prompt("Document filename (e.g. 05-medical-accuracy.md)", "");
+async function promptNewIdeaDoc(defaultFolder = "") {
+  let cleanFolder = defaultFolder;
+  if (!cleanFolder) {
+    const folder = prompt("Type: ground-rules, style, ledger, or anchor", "ground-rules");
+    if (!folder) return;
+    const f = folder.trim().toLowerCase();
+    if (f.includes("style") || f.includes("voice")) cleanFolder = "kb/style";
+    else if (f.includes("ledger") || f.includes("timeline")) cleanFolder = "kb/timeline";
+    else if (f.includes("anchor") || f.includes("secret")) cleanFolder = "kb/secrets";
+    else cleanFolder = "kb/ground-rules";
+  }
+  const examples = {
+    "kb/ground-rules": "05-medical-accuracy.md",
+    "kb/style": "02-dialogue-voice.md",
+    "kb/timeline": "master-continuity-ledger.md",
+    "kb/secrets": "series-anchors.md",
+  };
+  const labels = {
+    "kb/ground-rules": "Ground Rule",
+    "kb/style": "Voice & Style",
+    "kb/timeline": "Ledger / Timeline",
+    "kb/secrets": "Anchor / Secret",
+  };
+  const name = prompt(`New ${labels[cleanFolder] || "Series"} document title or filename (e.g. ${examples[cleanFolder] || "doc.md"})`, "");
   if (!name || !name.trim()) return;
-  let fname = name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-");
+  const rawName = name.trim();
+  const title = rawName.replace(/\.md$/i, "").replace(/^\d+[-_\s]+/, "").replace(/[-_]+/g, " ").trim() || rawName.replace(/\.md$/i, "");
+  let fname = rawName.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  if (!fname) fname = "document";
   if (!fname.endsWith(".md")) fname += ".md";
   const rel = `${currentSeriesId}/${cleanFolder}/${fname}`;
-  await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: `# ${fname.replace(".md", "")}\n\n` }) });
+  await api("/api/files", { method: "POST", body: JSON.stringify({ path: rel, raw: `# ${title}\n\n` }) });
   await loadIdeaDoc(rel);
   toast(`Created ${fname}`);
 }
