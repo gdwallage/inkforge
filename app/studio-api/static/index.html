@@ -240,41 +240,50 @@
       </div>
     </section>
 
-    <!-- STAGE 1: HIGH-LEVEL SERIES & BOOK PLANNER / SEEDER -->
-    <section id="view-idea" class="view" style="flex-direction:column;">
-      <div class="sub-nav-bar">
-        <button class="page-tab active" id="idea-tab-bible" onclick="loadIdeaDoc('bible')">📖 Series Plan</button>
-        <button class="page-tab" id="idea-tab-book" onclick="loadIdeaDoc('book')">📘 Book Plan</button>
-        <button class="page-tab" id="idea-tab-rules" onclick="loadIdeaDoc('rules')">⚖️ Ground Rules</button>
-        <button class="page-tab" id="idea-tab-voice" onclick="loadIdeaDoc('voice')">🎭 Voice Guide</button>
-        <button class="btn sm" style="margin-left:auto;" onclick="openSkillsModal('stage_1_idea')">🧩 Skills</button>
-        <button class="btn primary sm" onclick="saveIdeaDoc()">Save</button>
-      </div>
-      <div class="research-pane">
-        <div id="ideaBookPickerRow" style="display:none;gap:8px;align-items:center;flex-wrap:wrap;">
-          <select id="ideaBookSelect" style="flex:1;" onchange="loadSelectedBookOutline()"></select>
-          <button class="btn sm" onclick="promptNewBook()">+ New Book</button>
+    <!-- STAGE 1: SERIES PLAN, GROUND RULES & VOICE GUIDE (MASTER / DETAIL) -->
+    <section id="view-idea" class="view">
+      <div class="list-pane">
+        <div class="list-header">
+          <h2>Series Plan &amp; Rules</h2>
         </div>
-
-        <textarea id="ideaEditor" class="big-editor" style="min-height:46vh;" placeholder="Write your high-level Series premise or Book Act I / II / III plan here..."></textarea>
-
-        <!-- Series Seeder & Planner Bar -->
-        <div id="ideaSeriesBar" class="ai-bar">
-          <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ High-Level Series Planner & Seeder (LiteLLM)</div>
-          <div class="ai-bar-row">
-            <input id="ideaAiPrompt" style="flex:1;" value="Sharpen the series hook, multi-book arc, and tonal stakes." onkeydown="if(event.key==='Enter'){event.preventDefault();runIdeaAI();}" />
-            <button id="ideaAiBtn" class="btn sm" onclick="runIdeaAI()">✨ Elaborate</button>
-            <button id="seedSeriesBtn" class="btn primary sm" onclick="seedWholeSeries()">🌱 Seed Full Series Structure</button>
+        <div id="ideaDocList" class="list-items">
+          <div class="item-card active" id="idea-tab-bible" onclick="loadIdeaDoc('bible')">
+            <div class="item-main">
+              <div class="item-title">📖 Series Plan</div>
+              <div class="item-sub">series-bible.md · Premise, themes &amp; multi-book arc</div>
+            </div>
+            <span class="item-chev">›</span>
+          </div>
+          <div class="item-card" id="idea-tab-rules" onclick="loadIdeaDoc('rules')">
+            <div class="item-main">
+              <div class="item-title">⚖️ Ground Rules</div>
+              <div class="item-sub">Jurisdiction, UK realism &amp; character boundaries</div>
+            </div>
+            <span class="item-chev">›</span>
+          </div>
+          <div class="item-card" id="idea-tab-voice" onclick="loadIdeaDoc('voice')">
+            <div class="item-main">
+              <div class="item-title">🎭 Voice Guide</div>
+              <div class="item-sub">Tone, British English &amp; prose style directives</div>
+            </div>
+            <span class="item-chev">›</span>
           </div>
         </div>
-
-        <!-- Book Outline & Chapter Seeder Bar -->
-        <div id="ideaBookBar" class="ai-bar" style="display:none;">
-          <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ High-Level Book Planner & Chapter Seeder (LiteLLM)</div>
-          <div class="ai-bar-row">
-            <input id="bookPlanPrompt" style="flex:1;" value="Expand into a full Act I, Act II, and Act III structural outline weaving in our characters, locations & plotlines." onkeydown="if(event.key==='Enter'){event.preventDefault();seedBookOutline();}" />
-            <button id="seedBookOutlineBtn" class="btn primary sm" onclick="seedBookOutline()">✨ Ghostwrite Outline</button>
-            <button class="btn sm" onclick="seedChaptersFromBookPlan()">📑 Seed Chapters</button>
+      </div>
+      <div class="detail-pane">
+        <div class="detail-inner">
+          <div class="detail-top">
+            <h2 id="ideaDocHeading">📖 Series Plan</h2>
+            <button class="btn primary sm" onclick="saveIdeaDoc()">💾 Save</button>
+          </div>
+          <textarea id="ideaEditor" class="big-editor" style="flex:1;min-height:46vh;" placeholder="Write your Series Plan, Ground Rules, or Voice Guide here..."></textarea>
+          <div id="ideaSeriesBar" class="ai-bar">
+            <div style="font-size:0.8rem;font-weight:600;color:var(--accent);">✨ High-Level Series Planner &amp; Seeder (LiteLLM)</div>
+            <div class="ai-bar-row">
+              <input id="ideaAiPrompt" style="flex:1;" value="Sharpen the series hook, multi-book arc, and tonal stakes." onkeydown="if(event.key==='Enter'){event.preventDefault();runIdeaAI();}" />
+              <button id="ideaAiBtn" class="btn sm" onclick="runIdeaAI()">✨ Elaborate</button>
+              <button id="seedSeriesBtn" class="btn primary sm" onclick="seedWholeSeries()">🌱 Seed Full Series Structure</button>
+            </div>
           </div>
         </div>
       </div>

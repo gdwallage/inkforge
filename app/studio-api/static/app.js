@@ -2553,28 +2553,15 @@ let currentIdeaDocType = "bible";
 let lastEditorialOutput = "";
 
 async function loadIdeaDoc(docType) {
+  if (!["bible", "rules", "voice"].includes(docType)) docType = "bible";
   currentIdeaDocType = docType;
   document.getElementById("idea-tab-bible")?.classList.toggle("active", docType === "bible");
-  document.getElementById("idea-tab-book")?.classList.toggle("active", docType === "book");
   document.getElementById("idea-tab-rules")?.classList.toggle("active", docType === "rules");
   document.getElementById("idea-tab-voice")?.classList.toggle("active", docType === "voice");
-
-  const isBook = docType === "book";
-  document.getElementById("ideaBookPickerRow").style.display = isBook ? "flex" : "none";
-  document.getElementById("ideaSeriesBar").style.display = isBook ? "none" : "flex";
-  document.getElementById("ideaBookBar").style.display = isBook ? "flex" : "none";
-
-  if (isBook) {
-    await refreshSeriesCatalog();
-    const s = getActiveSeriesObj();
-    const sel = document.getElementById("ideaBookSelect");
-    const books = s ? (s.books || []) : [];
-    sel.innerHTML = books.map(b =>
-      `<option value="${escAttr(b.book_id)}" ${b.book_id === currentBookId ? "selected" : ""}>Book ${b.book_number}: ${esc(b.title)}</option>`
-    ).join("") || `<option value="">No books yet — tap + New Book</option>`;
-    await loadSelectedBookOutline();
-    return;
-  }
+  const headings = { bible: "📖 Series Plan", rules: "⚖️ Ground Rules", voice: "🎭 Voice Guide" };
+  const hEl = document.getElementById("ideaDocHeading");
+  if (hEl) hEl.textContent = headings[docType] || "📖 Series Plan";
+  mobileShowDetail();
 
   const rel = docType === "bible"
     ? `${currentSeriesId}/series-bible.md`
