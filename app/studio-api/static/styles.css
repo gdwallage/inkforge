@@ -30,14 +30,31 @@ body {
 
 /* Left Navigation Rail (Desktop) */
 .rail {
-  width: 224px;
+  width: 256px;
   background: var(--rail);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  padding: 20px 12px;
+  padding: 16px 12px;
   flex-shrink: 0;
+  overflow-y: auto;
 }
+.rail-hierarchy {
+  display: flex; flex-direction: column; gap: 8px;
+  padding-bottom: 12px; margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.rail-ctx-group { display: flex; flex-direction: column; gap: 4px; }
+.rail-ctx-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.rail-ctx-actions { display: flex; gap: 3px; align-items: center; }
+.rail-icon-btn {
+  padding: 2px 6px; font-size: 0.74rem; line-height: 1.25;
+  border-radius: 6px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--text); cursor: pointer;
+}
+.rail-icon-btn:hover { border-color: var(--accent); background: var(--surface-2); }
+.rail-icon-btn.danger:hover { border-color: var(--red); color: #fca5a5; }
+.rail-ctx-select { width: 100%; padding: 6px 8px; font-size: 0.82rem; background: var(--surface); border-radius: 8px; }
 .rail-brand {
   padding: 0 10px 16px;
   border-bottom: 1px solid var(--border);
@@ -403,9 +420,9 @@ body.browser-scroll #view-authors .list-pane {
   top: 0;
   max-height: 100dvh;
 }
-#authBody {
-  height: 360px;
-  min-height: 240px;
+#seriesBibleBody,
+#bookOutlineBody {
+  min-height: 280px;
   overflow-y: auto;
   resize: vertical;
 }

@@ -659,6 +659,64 @@ async def create_series(req: CreateSeriesReq):
     return {"created": True, "series_id": slug, "github": git_info}
 
 
+class UpdateSeriesReq(BaseModel):
+    title: Optional[str] = None
+    genre: Optional[str] = None
+    setting: Optional[str] = None
+    status: Optional[str] = None
+    bible_body: Optional[str] = None
+
+
+@app.get("/api/series/{series_id}")
+def get_series_detail(series_id: str):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+    bible_file = s_dir / "series-bible.md"
+    meta, body = parse_frontmatter(bible_file.read_text(encoding="utf-8", errors="ignore")) if bible_file.exists() else ({}, "")
+    return {
+        "series_id": series_id,
+        "title": meta.get("title", series_id),
+        "genre": meta.get("genre", ""),
+        "setting": meta.get("setting", ""),
+        "status": meta.get("status", "active"),
+        "bible_body": body,
+    }
+
+
+@app.patch("/api/series/{series_id}")
+def update_series(series_id: str, req: UpdateSeriesReq):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+    bible_file = s_dir / "series-bible.md"
+    meta, body = parse_frontmatter(bible_file.read_text(encoding="utf-8", errors="ignore")) if bible_file.exists() else ({"series_id": series_id}, "")
+    if req.title is not None:
+        meta["title"] = req.title.strip()
+    if req.genre is not None:
+        meta["genre"] = req.genre.strip()
+    if req.setting is not None:
+        meta["setting"] = req.setting.strip()
+    if req.status is not None:
+        meta["status"] = req.status.strip()
+    new_body = req.bible_body if req.bible_body is not None else body
+    bible_file.write_text(dump_frontmatter(meta, new_body), encoding="utf-8")
+    _auto_commit_series_git(series_id, f"Update series {series_id}")
+    return {"ok": True, "series_id": series_id, "meta": meta}
+
+
+@app.delete("/api/series/{series_id}")
+def delete_series(series_id: str):
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, "Series not found")
+    trash_dir = BOOKS_DIR / ".trash"
+    trash_dir.mkdir(parents=True, exist_ok=True)
+    dest = trash_dir / f"{series_id}-{int(time.time())}"
+    shutil.move(str(s_dir), str(dest))
+    return {"ok": True, "trashed_to": dest.name}
+
+
 class CreateBookReq(BaseModel):
     series_id: str
     book_number: int = 1
@@ -884,9 +942,22 @@ class UpdateBookReq(BaseModel):
     book_number: Optional[int] = None
     title: Optional[str] = None
     blurb: Optional[str] = None
+    jacket_tease: Optional[str] = None
     target_words: Optional[int] = None
     status: Optional[str] = None
+    published: Optional[bool] = None
+    adult_content: Optional[bool] = None
     outline: Optional[str] = None
+
+
+@app.get("/api/books/{series_id}/{book_id}")
+def get_book_detail(series_id: str, book_id: str):
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    outline_f = b_dir / "outline.md"
+    if not outline_f.exists():
+        raise HTTPException(404, "Book not found")
+    meta, body = parse_frontmatter(outline_f.read_text(encoding="utf-8", errors="ignore"))
+    return {"book_id": book_id, "series_id": series_id, "meta": meta, "outline": body}
 
 
 @app.patch("/api/books/{series_id}/{book_id}")
@@ -905,10 +976,16 @@ def update_book(series_id: str, book_id: str, req: UpdateBookReq):
         changes.append(f"title -> {req.title.strip()}")
     if req.blurb is not None:
         meta["blurb"] = req.blurb
+    if req.jacket_tease is not None:
+        meta["jacket_tease"] = req.jacket_tease
     if req.target_words is not None:
         meta["target_words"] = int(req.target_words)
     if req.status is not None:
         meta["status"] = req.status
+    if req.published is not None:
+        meta["published"] = bool(req.published)
+    if req.adult_content is not None:
+        meta["adult_content"] = bool(req.adult_content)
     if req.outline is not None:
         body = req.outline
         changes.append("outline updated")
@@ -8435,7 +8512,7 @@ def export_book_pdf(series_id: str, book_id: str):
 SPA_VIEWS = {
     "dashboard", "jobs", "pipeline", "autopilot", "research", "idea",
     "world", "characters", "locations", "relationships", "plotlines",
-    "authoring", "editorial", "review", "publish", "authors",
+    "authoring", "editorial", "review", "publish", "authors", "series", "books",
 }
 
 

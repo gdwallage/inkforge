@@ -57,6 +57,8 @@ function mobileBackToList() { document.body.classList.remove("mobile-detail"); }
 
 const VIEW_TITLES = {
   authors: "Author Personas (Top-Level)",
+  series: "Series Manager",
+  books: "Book Manager",
   dashboard: "Readiness Dashboard",
   autopilot: "1-Click Factory",
   pipeline: "Workflow Planner",
@@ -183,6 +185,8 @@ function goView(v, pushUrl = true) {
 
   if (isMobile() && v === "authoring") document.getElementById("aiDrawer").classList.add("hidden");
   if (v === "authors") loadAuthors();
+  if (v === "series") loadSeriesManager();
+  if (v === "books") loadBooksManager();
   if (v === "dashboard") loadDashboard();
   if (v === "jobs") loadUnifiedJobs();
   if (v === "autopilot") { loadAutopilotJobsPanel(); renderAutopilotChecklist(); }
@@ -611,14 +615,15 @@ async function refreshSeriesCatalog() {
   document.getElementById("seriesNameLabel").textContent = activeSeries ? activeSeries.title : "InkForge";
 
   const books = activeSeries ? (activeSeries.books || []) : [];
-  if (currentBookId && !books.some(b => b.book_id === currentBookId)) {
-    currentBookId = "";
+  if (!currentBookId || !books.some(b => b.book_id === currentBookId)) {
+    currentBookId = books[0]?.book_id || "";
   }
   const bSel = document.getElementById("bookSelect");
-  bSel.innerHTML = `<option value="">All Books in Series (${books.length})</option>` +
-    books.map(b =>
-      `<option value="${escAttr(b.book_id)}" ${b.book_id === currentBookId ? "selected" : ""}>Book ${b.book_number}: ${esc(b.title)}</option>`
-    ).join("");
+  bSel.innerHTML = books.length
+    ? books.map(b =>
+        `<option value="${escAttr(b.book_id)}" ${b.book_id === currentBookId ? "selected" : ""}>Book ${b.book_number}: ${esc(b.title)}</option>`
+      ).join("")
+    : `<option value="">(No Books Yet)</option>`;
 }
 
 async function onSeriesChange(newSeriesId) {
@@ -643,6 +648,8 @@ async function onBookChange(newBookId) {
 
 async function reloadActiveView() {
   if (currentActiveView === "authors") await loadAuthors();
+  else if (currentActiveView === "series") await loadSeriesManager();
+  else if (currentActiveView === "books") await loadBooksManager();
   else if (currentActiveView === "dashboard") await loadDashboard();
   else if (currentActiveView === "pipeline") renderPipelineView();
   else if (currentActiveView === "idea") loadIdeaDoc(currentIdeaDocType);
@@ -659,6 +666,138 @@ async function reloadActiveView() {
   } else if (currentActiveView === "publish") {
     loadSubstackChapterChoices();
   }
+}
+
+async function loadSeriesManager() {
+  await refreshSeriesCatalog();
+  const listEl = document.getElementById("seriesMgrList");
+  if (listEl) {
+    listEl.innerHTML = (allSeriesData || []).map(s => `
+      <div class="item-card ${s.series_id === currentSeriesId ? "active" : ""}" onclick="selectSeriesManager('${escAttr(s.series_id)}')">
+        <div class="item-main">
+          <div class="item-title">${esc(s.title)}</div>
+          <div class="item-sub">${(s.books || []).length} books · ${esc(s.genre || "Fiction")}</div>
+        </div>
+        <span class="item-chev">›</span>
+      </div>
+    `).join("") || `<div style="color:var(--muted);padding:10px;">Click + Series to create a series.</div>`;
+  }
+  if (currentSeriesId) await selectSeriesManager(currentSeriesId);
+}
+
+async function selectSeriesManager(sid) {
+  if (sid !== currentSeriesId) {
+    currentSeriesId = sid;
+    currentBookId = "";
+    await refreshSeriesCatalog();
+    syncSeriesAuthorVoice();
+  }
+  document.querySelectorAll("#seriesMgrList .item-card").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("onclick")?.includes(`'${sid}'`));
+  });
+  const d = await api(`/api/series/${encodeURIComponent(sid)}`);
+  document.getElementById("seriesDetailHeading").textContent = d.title || sid;
+  document.getElementById("seriesTitleInput").value = d.title || "";
+  document.getElementById("seriesGenreInput").value = d.genre || "";
+  document.getElementById("seriesStatusInput").value = d.status || "active";
+  document.getElementById("seriesSettingInput").value = d.setting || "";
+  document.getElementById("seriesBibleBody").value = d.bible_body || "";
+  mobileShowDetail();
+}
+
+async function saveSeriesDetail() {
+  if (!currentSeriesId) return;
+  await api(`/api/series/${encodeURIComponent(currentSeriesId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      title: document.getElementById("seriesTitleInput").value.trim(),
+      genre: document.getElementById("seriesGenreInput").value.trim(),
+      status: document.getElementById("seriesStatusInput").value.trim(),
+      setting: document.getElementById("seriesSettingInput").value.trim(),
+      bible_body: document.getElementById("seriesBibleBody").value,
+    }),
+  });
+  await refreshSeriesCatalog();
+  await loadSeriesManager();
+  toast("Saved Series!");
+}
+
+async function deleteSeriesDetail() {
+  if (!currentSeriesId) return;
+  if (!confirm(`Move series '${currentSeriesId}' safely to .trash?`)) return;
+  await api(`/api/series/${encodeURIComponent(currentSeriesId)}`, { method: "DELETE" });
+  currentSeriesId = "";
+  currentBookId = "";
+  await refreshSeriesCatalog();
+  await loadSeriesManager();
+  toast("Series moved to .trash");
+}
+
+async function loadBooksManager() {
+  await refreshSeriesCatalog();
+  const s = getActiveSeriesObj();
+  const books = s ? (s.books || []) : [];
+  const listEl = document.getElementById("booksMgrList");
+  if (listEl) {
+    listEl.innerHTML = books.map(b => `
+      <div class="item-card ${b.book_id === currentBookId ? "active" : ""}" onclick="selectBookManager('${escAttr(b.book_id)}')">
+        <div class="item-main">
+          <div class="item-title">Book ${b.book_number}: ${esc(b.title)}</div>
+          <div class="item-sub">${(b.total_words || 0).toLocaleString()}w · ${(b.chapters || []).length} ch ${b.published ? "· 🌐 Public" : ""}</div>
+        </div>
+        <span class="item-chev">›</span>
+      </div>
+    `).join("") || `<div style="color:var(--muted);padding:10px;">Click + Book to add a book.</div>`;
+  }
+  if (currentBookId) await selectBookManager(currentBookId);
+}
+
+async function selectBookManager(bid) {
+  currentBookId = bid;
+  const bSel = document.getElementById("bookSelect");
+  if (bSel) bSel.value = bid;
+  document.querySelectorAll("#booksMgrList .item-card").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("onclick")?.includes(`'${bid}'`));
+  });
+  const d = await api(`/api/books/${encodeURIComponent(currentSeriesId)}/${encodeURIComponent(bid)}`);
+  const m = d.meta || {};
+  document.getElementById("bookDetailHeading").textContent = `Book ${m.book_number || 1}: ${m.title || bid}`;
+  document.getElementById("bookNumInput").value = m.book_number || 1;
+  document.getElementById("bookTitleInput").value = m.title || "";
+  document.getElementById("bookTargetWordsInput").value = m.target_words || 85000;
+  document.getElementById("bookStatusInput").value = m.status || "draft";
+  document.getElementById("bookPublishedInput").checked = !!m.published;
+  document.getElementById("bookAdultInput").checked = m.adult_content !== false;
+  document.getElementById("bookJacketTeaseInput").value = m.jacket_tease || "";
+  document.getElementById("bookBlurbInput").value = m.blurb || "";
+  document.getElementById("bookOutlineBody").value = d.outline || "";
+  mobileShowDetail();
+}
+
+async function saveBookDetail() {
+  if (!currentSeriesId || !currentBookId) return;
+  await api(`/api/books/${encodeURIComponent(currentSeriesId)}/${encodeURIComponent(currentBookId)}`, {
+    method: "PATCH",
+    body: JSON.stringify({
+      book_number: parseInt(document.getElementById("bookNumInput").value || "1", 10),
+      title: document.getElementById("bookTitleInput").value.trim(),
+      target_words: parseInt(document.getElementById("bookTargetWordsInput").value || "85000", 10),
+      status: document.getElementById("bookStatusInput").value.trim(),
+      published: document.getElementById("bookPublishedInput").checked,
+      adult_content: document.getElementById("bookAdultInput").checked,
+      jacket_tease: document.getElementById("bookJacketTeaseInput").value.trim(),
+      blurb: document.getElementById("bookBlurbInput").value.trim(),
+      outline: document.getElementById("bookOutlineBody").value,
+    }),
+  });
+  await refreshSeriesCatalog();
+  await loadBooksManager();
+  toast("Saved Book!");
+}
+
+async function deleteBookDetail() {
+  await promptDeleteBook();
+  await loadBooksManager();
 }
 
 async function promptNewSeries() {

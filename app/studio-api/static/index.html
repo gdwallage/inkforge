@@ -21,26 +21,69 @@
 
   <!-- CLEAN LEFT NAVIGATION RAIL -->
   <aside id="navRail" class="rail">
-    <div class="rail-brand">
+    <div class="rail-brand" style="padding-bottom:10px;margin-bottom:10px;">
       <h1>InkForge</h1>
       <small id="seriesNameLabel">Suburban Secrets</small>
     </div>
 
+    <!-- ROOT HIERARCHY: AUTHOR -> SERIES -> BOOK -->
+    <div class="rail-hierarchy">
+      <div class="rail-ctx-group">
+        <div class="rail-ctx-head">
+          <span class="ctx-label">Author</span>
+          <div class="rail-ctx-actions">
+            <button class="rail-icon-btn" onclick="goView('authors')" title="All Authors (Create / Edit / Delete)">🎭</button>
+            <button class="rail-icon-btn" onclick="promptNewAuthor()" title="New Author Persona">+</button>
+          </div>
+        </div>
+        <select id="authorSelect" class="rail-ctx-select" onchange="onAuthorChange(this.value)"></select>
+      </div>
+
+      <div class="rail-ctx-group">
+        <div class="rail-ctx-head">
+          <span class="ctx-label">Series</span>
+          <div class="rail-ctx-actions">
+            <button class="rail-icon-btn" onclick="goView('series')" title="All Series (Create / Edit / Delete)">🗂️</button>
+            <button class="rail-icon-btn" onclick="promptNewSeries()" title="New Series">+</button>
+          </div>
+        </div>
+        <select id="seriesSelect" class="rail-ctx-select" onchange="onSeriesChange(this.value)"></select>
+      </div>
+
+      <div class="rail-ctx-group">
+        <div class="rail-ctx-head">
+          <span class="ctx-label">Book</span>
+          <div class="rail-ctx-actions">
+            <button class="rail-icon-btn" onclick="goView('books')" title="All Books in Series (Create / Edit / Delete)">📖</button>
+            <button class="rail-icon-btn" onclick="promptNewBook()" title="New Book">+</button>
+            <button class="rail-icon-btn" onclick="promptEditBook()" title="Rename / Renumber Active Book">✏️</button>
+            <button class="rail-icon-btn danger" onclick="promptDeleteBook()" title="Delete Active Book">🗑️</button>
+          </div>
+        </div>
+        <select id="bookSelect" class="rail-ctx-select" onchange="onBookChange(this.value)"></select>
+      </div>
+    </div>
+
     <nav class="rail-nav">
-      <div class="rail-section-label">Top-Level Identity</div>
-      <button class="rail-btn" data-view="authors">🎭 Author Personas</button>
-      <div class="rail-section-label">Book Workflow (0 → 7)</div>
-      <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
+      <div class="rail-section-label">App-Wide &amp; Research</div>
       <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
+      <button class="rail-btn" data-view="research">0 · Research &amp; Uploads</button>
+      <button class="rail-btn" data-view="authors">🎭 Author Personas</button>
+
+      <div class="rail-section-label">Series &amp; World</div>
+      <button class="rail-btn" data-view="series">🗂️ Series Manager</button>
+      <button class="rail-btn" data-view="idea">1 · Idea &amp; Ground Rules</button>
+      <button class="rail-btn" data-view="world">2 · World &amp; Collateral</button>
+
+      <div class="rail-section-label">Active Book (3 → 7)</div>
+      <button class="rail-btn" data-view="books">📖 Book Manager</button>
+      <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
-      <button class="rail-btn" data-view="research">0 · Research & Uploads</button>
-      <button class="rail-btn" data-view="idea">1 · Idea & Ground Rules</button>
-      <button class="rail-btn" data-view="world">2 · World & Collateral</button>
-      <button class="rail-btn" data-view="plotlines">3 · Plot & Beats</button>
+      <button class="rail-btn" data-view="plotlines">3 · Plot &amp; Beats</button>
       <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
-      <button class="rail-btn" data-view="editorial">5 · Editorial & Polish</button>
+      <button class="rail-btn" data-view="editorial">5 · Editorial &amp; Polish</button>
       <button class="rail-btn" data-view="review">6 · Reader Review</button>
-      <button class="rail-btn" data-view="publish">7 · Publish & GitHub</button>
+      <button class="rail-btn" data-view="publish">7 · Publish &amp; GitHub</button>
     </nav>
 
     <div class="rail-footer">
@@ -54,28 +97,6 @@
 
   <!-- MAIN STAGE -->
   <main class="stage">
-    <!-- TOP-DOWN HIERARCHY BAR: AUTHOR -> SERIES -> BOOK -->
-    <div class="context-bar">
-      <div class="ctx-group">
-        <span class="ctx-label">Author</span>
-        <select id="authorSelect" class="ctx-select" onchange="onAuthorChange(this.value)"></select>
-        <button class="btn sm" onclick="goView('authors')" title="Manage Author Personas, Avatars & Media">🎭</button>
-      </div>
-      <span class="ctx-sep">›</span>
-      <div class="ctx-group">
-        <span class="ctx-label">Series</span>
-        <select id="seriesSelect" class="ctx-select" onchange="onSeriesChange(this.value)"></select>
-        <button class="btn sm" onclick="promptNewSeries()" title="Create a new book series">+ Series</button>
-      </div>
-      <span class="ctx-sep">›</span>
-      <div class="ctx-group">
-        <span class="ctx-label">Book</span>
-        <select id="bookSelect" class="ctx-select" onchange="onBookChange(this.value)"></select>
-        <button class="btn sm" onclick="promptNewBook()" title="Create a new book in this series">+ Book</button>
-        <button class="btn sm" onclick="promptEditBook()" title="Rename or renumber active book">✏️</button>
-        <button class="btn danger sm" onclick="promptDeleteBook()" title="Delete active book (archived safely to trash)">🗑️</button>
-      </div>
-    </div>
 
     <!-- SINGLE UNIFIED BACKGROUND JOBS SCREEN -->
     <section id="view-jobs" class="view" style="flex-direction:column;overflow-y:auto;">
@@ -835,6 +856,76 @@
             </div>
             <div id="authorMediaGallery" style="display:flex;gap:12px;flex-wrap:wrap;"></div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SERIES MANAGER (MASTER / DETAIL) -->
+    <section id="view-series" class="view">
+      <div class="list-pane">
+        <div class="list-header">
+          <h2>Series</h2>
+          <button class="btn primary sm" onclick="promptNewSeries()">+ Series</button>
+        </div>
+        <div id="seriesMgrList" class="list-items"></div>
+      </div>
+      <div class="detail-pane">
+        <div class="detail-inner" id="seriesDetailPane" style="overflow-y:auto;padding-right:4px;">
+          <div class="detail-top">
+            <h2 id="seriesDetailHeading">Series Details</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn sm" onclick="goView('world')">🌍 Story World</button>
+              <button class="btn sm" onclick="goView('books')">📖 Books</button>
+              <button class="btn primary sm" onclick="saveSeriesDetail()">💾 Save Series</button>
+              <button class="btn danger sm" onclick="deleteSeriesDetail()">🗑️ Delete</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <input id="seriesTitleInput" style="flex:2;min-width:180px;" placeholder="Series Title" />
+            <input id="seriesGenreInput" style="flex:1;min-width:160px;" placeholder="Genre" />
+            <input id="seriesStatusInput" style="width:120px;" placeholder="Status (active)" />
+          </div>
+          <input id="seriesSettingInput" style="width:100%;box-sizing:border-box;" placeholder="Primary Setting" />
+          <label style="font-size:0.82rem;color:var(--muted);">Series Bible (Markdown)</label>
+          <textarea id="seriesBibleBody" class="prose" style="width:100%;box-sizing:border-box;"></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- BOOK MANAGER (MASTER / DETAIL) -->
+    <section id="view-books" class="view">
+      <div class="list-pane">
+        <div class="list-header">
+          <h2>Books in Series</h2>
+          <button class="btn primary sm" onclick="promptNewBook()">+ Book</button>
+        </div>
+        <div id="booksMgrList" class="list-items"></div>
+      </div>
+      <div class="detail-pane">
+        <div class="detail-inner" id="bookDetailPane" style="overflow-y:auto;padding-right:4px;">
+          <div class="detail-top">
+            <h2 id="bookDetailHeading">Book Details</h2>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn sm" onclick="goView('dashboard')">📊 Dashboard</button>
+              <button class="btn sm" onclick="goView('authoring')">✍️ Chapters</button>
+              <button class="btn primary sm" onclick="saveBookDetail()">💾 Save Book</button>
+              <button class="btn danger sm" onclick="deleteBookDetail()">🗑️ Delete</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <input id="bookNumInput" type="number" min="1" style="width:80px;" placeholder="#" />
+            <input id="bookTitleInput" style="flex:2;min-width:200px;" placeholder="Book Title" />
+            <input id="bookTargetWordsInput" type="number" min="5000" step="1000" style="width:130px;" placeholder="Target Words" />
+            <input id="bookStatusInput" style="width:110px;" placeholder="Status" />
+          </div>
+          <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:0.84rem;">
+            <label style="display:flex;gap:6px;align-items:center;"><input id="bookPublishedInput" type="checkbox" /> Published on Reader</label>
+            <label style="display:flex;gap:6px;align-items:center;"><input id="bookAdultInput" type="checkbox" /> 18+ Adult Content</label>
+          </div>
+          <input id="bookJacketTeaseInput" style="width:100%;box-sizing:border-box;" placeholder="Book Jacket Tease (1–2 punchy hook sentences)" />
+          <textarea id="bookBlurbInput" rows="3" style="width:100%;box-sizing:border-box;" placeholder="Book Blurb / Synopsis"></textarea>
+          <label style="font-size:0.82rem;color:var(--muted);">Book Outline (outline.md Markdown)</label>
+          <textarea id="bookOutlineBody" class="prose" style="width:100%;box-sizing:border-box;"></textarea>
         </div>
       </div>
     </section>
