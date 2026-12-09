@@ -13,7 +13,7 @@
   <div class="mobile-topbar">
     <button class="btn sm" onclick="toggleMobileRail()">☰</button>
     <div class="mobile-brand">
-      <strong id="mobileSectionTitle">Readiness Dashboard</strong>
+      <strong id="mobileSectionTitle">Background Jobs</strong>
     </div>
     <button class="btn sm mobile-back-btn" onclick="mobileBackToList()">← Back</button>
   </div>
@@ -28,7 +28,7 @@
 
     <div class="rail-section-label" style="padding-top:2px;">App-Wide</div>
     <div style="display:flex;flex-direction:column;gap:3px;padding-bottom:10px;margin-bottom:8px;border-bottom:1px solid var(--border);">
-      <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
+      <button class="rail-btn active" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
       <button class="rail-btn" data-view="research">🔬 Research &amp; Uploads</button>
       <button class="rail-btn" data-view="publish">🌐 Publish &amp; GitHub</button>
     </div>
@@ -76,7 +76,7 @@
     </div>
 
     <nav class="rail-nav">
-      <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
+      <button class="rail-btn" data-view="dashboard">📊 Readiness Dashboard</button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
       <button class="rail-btn" data-view="plotlines">3 · Plot &amp; Beats</button>
       <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
@@ -97,7 +97,7 @@
   <main class="stage">
 
     <!-- SINGLE UNIFIED BACKGROUND JOBS SCREEN -->
-    <section id="view-jobs" class="view" style="flex-direction:column;overflow-y:auto;">
+    <section id="view-jobs" class="view active" style="flex-direction:column;overflow-y:auto;">
       <div style="padding:18px 24px;width:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
           <div>
@@ -131,7 +131,7 @@
     </section>
 
     <!-- READINESS & BUILD DASHBOARD (% + RAG) -->
-    <section id="view-dashboard" class="view active" style="flex-direction:column;overflow-y:auto;">
+    <section id="view-dashboard" class="view" style="flex-direction:column;overflow-y:auto;">
       <div id="dashboardContent" class="stage-list">
         <div style="color:var(--muted);padding:20px;">Loading book readiness dashboard...</div>
       </div>
@@ -371,112 +371,108 @@
 
     <!-- 5. EXTERNAL RESEARCH (Clean Segmented Hub -> Single-Purpose Pages) -->
     <section id="view-research" class="view" style="flex-direction:column;overflow-y:auto;">
-      <!-- 5.0 RESEARCH HUB -->
-      <div id="r-page-hub" class="hub-grid">
-        <div class="hub-card" onclick="openAugmentModal('library')">
-          <div class="hub-ico">📄</div>
-          <div class="hub-title">My Uploads & Articles</div>
-          <div class="hub-desc">Upload & store your own TXT, PDF, DOCX & EPUB articles or character biographies, then feed them into the ontology or RAG.</div>
+      <div id="r-page-hub" style="padding:20px 24px;display:flex;flex-direction:column;gap:18px;width:100%;box-sizing:border-box;">
+        <!-- VECTOR SEARCH (RAG) -->
+        <div id="r-page-search" class="card">
+          <h3>🔎 Vector Search (pgvector RAG)</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchResearch();}" />
+            <button class="btn primary" onclick="searchResearch()">Search</button>
+          </div>
+          <div id="ragResults" style="display:flex;flex-direction:column;gap:10px;">
+            <div style="color:var(--muted);font-size:0.86rem;">Enter a topic or phrase to search your embedded research collateral.</div>
+          </div>
         </div>
-        <div class="hub-card" onclick="openResearchPage('sync')">
-          <div class="hub-ico">⚡</div>
-          <div class="hub-title">Full Library Sync</div>
-          <div class="hub-desc">Ingest all books & external media, catch missed files, pause/resume & restart safely.</div>
-        </div>
-        <div class="hub-card" onclick="openResearchPage('sources')">
-          <div class="hub-ico">📁</div>
-          <div class="hub-title">Media Library (/srv/media)</div>
-          <div class="hub-desc">Browse Books, Audiobooks, XXX Movies & AdultTube to extract text or transcribe audio.</div>
-        </div>
-        <div class="hub-card" onclick="openResearchPage('queue')">
-          <div class="hub-ico">🎙️</div>
-          <div class="hub-title">Transcripts & Embeddings</div>
-          <div class="hub-desc">Track Whisper jobs, check pgvector embeddings, read full transcripts & distill to AI collateral.</div>
-        </div>
-        <div class="hub-card" onclick="openResearchPage('search')">
-          <div class="hub-ico">🔎</div>
-          <div class="hub-title">Vector Search (RAG)</div>
-          <div class="hub-desc">Semantic search across all embedded books, audio/video transcripts & Substack posts.</div>
-        </div>
-        <div class="hub-card" onclick="openResearchPage('substack')">
-          <div class="hub-ico">📰</div>
-          <div class="hub-title">Substack Inspiration</div>
-          <div class="hub-desc">Follow Substack writers, read posts & embed inspiration directly into your Research RAG.</div>
-        </div>
-      </div>
 
-      <!-- 5.0B FULL LIBRARY SYNC (RESTARTABLE) -->
-      <div id="r-page-sync" class="research-pane" style="display:none;">
-        <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
-          <h3>Full Library Sync</h3>
-          <button class="btn sm" onclick="loadMediaStats()">↻</button>
+        <!-- MY UPLOADS & ARTICLES (EXPANDED INLINE) -->
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3>📄 My Uploads &amp; Articles</h3>
+            <div style="display:flex;gap:8px;">
+              <button class="btn primary sm" onclick="openAugmentModal('upload')">+ Upload / Paste Text</button>
+              <button class="btn sm" onclick="loadInlineUploads()">↻ Refresh</button>
+            </div>
+          </div>
+          <div id="inlineUploadsList" style="display:flex;flex-direction:column;gap:8px;">
+            <div style="color:var(--muted);font-size:0.84rem;">Loading uploaded articles &amp; files...</div>
+          </div>
         </div>
-        <div id="syncStatsCard" class="card" style="gap:8px;">
+
+        <!-- FULL LIBRARY SYNC -->
+        <div id="r-page-sync" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h3>⚡ Full Library Sync</h3>
+            <button class="btn sm" onclick="loadMediaStats()">↻</button>
+          </div>
           <div id="syncStatsSummary" style="font-size:0.9rem;font-weight:600;">Loading live stats...</div>
           <div id="syncVectorSummary" style="font-size:0.8rem;color:var(--muted);"></div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button id="workerPauseBtn" class="btn sm" onclick="toggleWorkerPause()">⏸ Pause Worker</button>
             <button class="btn sm" onclick="retryFailedMedia()">🔄 Retry Failed / Stuck</button>
           </div>
+          <div class="media-row">
+            <div class="media-row-info"><div class="media-row-title">📚 All Books</div><div class="media-row-meta">Scans /srv/media/books, adds missed files, skips completed</div></div>
+            <button class="btn primary sm" onclick="runLibrarySync('books')">Sync Books</button>
+          </div>
+          <div class="media-row">
+            <div class="media-row-info"><div class="media-row-title">🎧 All Audiobooks</div><div class="media-row-meta">Queues missed audiobooks for Whisper transcription & vectors</div></div>
+            <button class="btn primary sm" onclick="runLibrarySync('audiobooks')">Sync Audio</button>
+          </div>
+          <div class="media-row">
+            <div class="media-row-info"><div class="media-row-title">🔞 All XXX &amp; AdultTube</div><div class="media-row-meta">Queues missed adult videos for ffmpeg + Whisper transcription</div></div>
+            <button class="btn primary sm" onclick="runLibrarySync('xxx')">Sync Adult</button>
+          </div>
+          <div class="media-row">
+            <div class="media-row-info"><div class="media-row-title">🌐 ALL External Research</div><div class="media-row-meta">Books + Audiobooks + XXX + AdultTube + TV NSFW (restartable)</div></div>
+            <button class="btn primary sm" onclick="runLibrarySync('all')">Sync All</button>
+          </div>
         </div>
-        <div class="media-row">
-          <div class="media-row-info"><div class="media-row-title">📚 All Books</div><div class="media-row-meta">Scans /srv/media/books, adds missed files, skips completed</div></div>
-          <button class="btn primary sm" onclick="runLibrarySync('books')">Sync Books</button>
+
+        <!-- MEDIA LIBRARY (/srv/media) -->
+        <div id="r-page-sources" class="card">
+          <h3>📁 Media Library (/srv/media)</h3>
+          <div class="media-row clickable" onclick="openMediaFolder('books')"><div class="media-row-info"><div class="media-row-title">📚 Books</div><div class="media-row-meta">EPUB, PDF, TXT, Markdown</div></div><span class="item-chev">›</span></div>
+          <div class="media-row clickable" onclick="openMediaFolder('audiobooks')"><div class="media-row-info"><div class="media-row-title">🎧 Audiobooks</div><div class="media-row-meta">Extract audio &amp; transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+          <div class="media-row clickable" onclick="openMediaFolder('xxx')"><div class="media-row-info"><div class="media-row-title">🔞 XXX Movies</div><div class="media-row-meta">Extract audio via ffmpeg &amp; transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+          <div class="media-row clickable" onclick="openMediaFolder('AdultTube')"><div class="media-row-info"><div class="media-row-title">🎬 AdultTube</div><div class="media-row-meta">Extract audio &amp; transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+          <div class="media-row clickable" onclick="openMediaFolder('tvshows-nsfw')"><div class="media-row-info"><div class="media-row-title">📺 TV Shows (NSFW)</div><div class="media-row-meta">Extract audio &amp; transcribe with Whisper</div></div><span class="item-chev">›</span></div>
+          <div class="media-row clickable" onclick="openMediaFolder('')"><div class="media-row-info"><div class="media-row-title">🏠 All /srv/media</div><div class="media-row-meta">Browse root directory</div></div><span class="item-chev">›</span></div>
         </div>
-        <div class="media-row">
-          <div class="media-row-info"><div class="media-row-title">🎧 All Audiobooks</div><div class="media-row-meta">Queues missed audiobooks for Whisper transcription & vectors</div></div>
-          <button class="btn primary sm" onclick="runLibrarySync('audiobooks')">Sync Audio</button>
+
+        <!-- SUBSTACK INSPIRATION -->
+        <div id="r-page-substack" class="card">
+          <h3>📰 Substack Inspiration</h3>
+          <div style="display:flex;gap:8px;">
+            <input id="substackUrlInput" style="flex:1;" placeholder="Substack URL or handle..." onkeydown="if(event.key==='Enter'){event.preventDefault();addSubstackFeed();}" />
+            <button class="btn primary" onclick="addSubstackFeed()">Add</button>
+          </div>
+          <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
-        <div class="media-row">
-          <div class="media-row-info"><div class="media-row-title">🔞 All XXX & AdultTube</div><div class="media-row-meta">Queues missed adult videos for ffmpeg + Whisper transcription</div></div>
-          <button class="btn primary sm" onclick="runLibrarySync('xxx')">Sync Adult</button>
-        </div>
-        <div class="media-row">
-          <div class="media-row-info"><div class="media-row-title">🌐 ALL External Research</div><div class="media-row-meta">Books + Audiobooks + XXX + AdultTube + TV NSFW (restartable)</div></div>
-          <button class="btn primary sm" onclick="runLibrarySync('all')">Sync All</button>
+
+        <!-- TRANSCRIPTS & EMBEDDINGS QUEUE -->
+        <div id="r-page-queue" class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <h3>🎙️ Transcripts &amp; Embeddings</h3>
+            <button class="btn sm" onclick="loadMediaItems()">↻</button>
+          </div>
+          <div id="mediaQueue" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
       </div>
 
-      <!-- 5.1 PICK MEDIA CATEGORY -->
-      <div id="r-page-sources" class="research-pane" style="display:none;">
-        <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
-          <h3>Choose Media Source</h3>
-        </div>
-        <div class="media-row clickable" onclick="openMediaFolder('books')"><div class="media-row-info"><div class="media-row-title">📚 Books</div><div class="media-row-meta">EPUB, PDF, TXT, Markdown</div></div><span class="item-chev">›</span></div>
-        <div class="media-row clickable" onclick="openMediaFolder('audiobooks')"><div class="media-row-info"><div class="media-row-title">🎧 Audiobooks</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
-        <div class="media-row clickable" onclick="openMediaFolder('xxx')"><div class="media-row-info"><div class="media-row-title">🔞 XXX Movies</div><div class="media-row-meta">Extract audio via ffmpeg & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
-        <div class="media-row clickable" onclick="openMediaFolder('AdultTube')"><div class="media-row-info"><div class="media-row-title">🎬 AdultTube</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
-        <div class="media-row clickable" onclick="openMediaFolder('tvshows-nsfw')"><div class="media-row-info"><div class="media-row-title">📺 TV Shows (NSFW)</div><div class="media-row-meta">Extract audio & transcribe with Whisper</div></div><span class="item-chev">›</span></div>
-        <div class="media-row clickable" onclick="openMediaFolder('')"><div class="media-row-info"><div class="media-row-title">🏠 All /srv/media</div><div class="media-row-meta">Browse root directory</div></div><span class="item-chev">›</span></div>
-      </div>
-
-      <!-- 5.2 BROWSE FOLDER (Clean Card List, Zero Tables) -->
+      <!-- DRILL-DOWN SUB-VIEWS (FOLDER, TRANSCRIPT READER, SUBSTACK POSTS) -->
       <div id="r-page-browse" class="research-pane" style="display:none;">
         <div class="r-header">
-          <button class="btn sm" onclick="mediaBackOrSources()">← Back</button>
+          <button class="btn sm" onclick="mediaBackOrSources()">← Back to Research</button>
           <h3 id="mediaFolderHeading">/srv/media</h3>
           <button class="btn primary sm" onclick="ingestCurrentFolder()">⚡ Ingest All</button>
         </div>
         <input id="mediaFilter" placeholder="Filter files in this folder..." oninput="browseMedia(currentMediaPath)" />
-        <div id="mediaList" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
+        <div id="mediaList" style="display:flex;flex-direction:column;gap:8px;"></div>
       </div>
 
-      <!-- 5.3 TRANSCRIPTS & EMBEDDINGS QUEUE (Clean Card List) -->
-      <div id="r-page-queue" class="research-pane" style="display:none;">
-        <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
-          <h3>Transcripts & Embeddings</h3>
-          <button class="btn sm" onclick="loadMediaItems()">↻</button>
-        </div>
-        <div id="mediaQueue" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
-      </div>
-
-      <!-- 5.4 DEDICATED FULL-SCREEN TRANSCRIPT READER -->
       <div id="r-page-reader" class="research-pane" style="display:none;">
         <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('queue')">← Queue</button>
+          <button class="btn sm" onclick="openResearchPage('hub')">← Back to Research</button>
           <h3 id="tvTitle">Transcript</h3>
           <button class="btn primary sm" id="tvDistillBtn" onclick="distillActiveMedia()">🧠 Distill</button>
         </div>
@@ -484,41 +480,12 @@
         <div id="tvBody" class="transcript-box"></div>
       </div>
 
-      <!-- 5.5 VECTOR SEARCH (RAG) -->
-      <div id="r-page-search" class="research-pane" style="display:none;">
-        <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
-          <h3>Vector Search (pgvector)</h3>
-        </div>
-        <div style="display:flex;gap:8px;">
-          <input id="ragQuery" style="flex:1;" placeholder="Search embedded books, transcripts & Substack..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchResearch();}" />
-          <button class="btn primary" onclick="searchResearch()">Search</button>
-        </div>
-        <div id="ragResults" style="display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto;">
-          <div style="color:var(--muted);font-size:0.86rem;">Enter a topic or phrase to search your embedded research collateral.</div>
-        </div>
-      </div>
-
-      <!-- 5.6 SUBSTACK PUBLICATIONS -->
-      <div id="r-page-substack" class="research-pane" style="display:none;">
-        <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('hub')">← Research</button>
-          <h3>Substack Inspiration</h3>
-        </div>
-        <div style="display:flex;gap:8px;">
-          <input id="substackUrlInput" style="flex:1;" placeholder="Substack URL or handle..." onkeydown="if(event.key==='Enter'){event.preventDefault();addSubstackFeed();}" />
-          <button class="btn primary" onclick="addSubstackFeed()">Add</button>
-        </div>
-        <div id="substackFeedsList" style="display:flex;flex-direction:column;gap:8px;flex:1;overflow-y:auto;"></div>
-      </div>
-
-      <!-- 5.7 SUBSTACK POSTS READER -->
       <div id="r-page-substack-posts" class="research-pane" style="display:none;">
         <div class="r-header">
-          <button class="btn sm" onclick="openResearchPage('substack')">← Substacks</button>
+          <button class="btn sm" onclick="openResearchPage('hub')">← Back to Research</button>
           <h3 id="substackFeedTitle">Posts</h3>
         </div>
-        <div id="substackPostsList" style="display:flex;flex-direction:column;gap:10px;flex:1;overflow-y:auto;"></div>
+        <div id="substackPostsList" style="display:flex;flex-direction:column;gap:10px;"></div>
       </div>
     </section>
 

@@ -1,7 +1,7 @@
 let allSeriesData = [];
 let currentSeriesId = "suburban-secrets";
 let currentBookId = ""; // "" = All Books in Series, or specific book_id
-let currentActiveView = "dashboard";
+let currentActiveView = "jobs";
 let currentFilePath = null;
 let workflowStageSkills = {};
 let editingStageKey = null; // When Skills modal is configuring a specific workflow stage
@@ -161,7 +161,7 @@ function goView(v, pushUrl = true) {
   currentActiveView = v;
   document.body.classList.toggle("browser-scroll", v === "authors");
   if (pushUrl) {
-    const targetUrl = v === "dashboard" ? "/" : `/${v}`;
+    const targetUrl = v === "jobs" ? "/" : `/${v}`;
     if (window.location.pathname !== targetUrl) {
       window.history.pushState({ view: v }, "", targetUrl);
     }
@@ -231,10 +231,12 @@ async function init() {
   const initialPathView = window.location.pathname.replace(/^\/+|\/+$/g, "");
   if (initialPathView && VIEW_TITLES[initialPathView]) {
     goView(initialPathView, false);
+  } else {
+    loadUnifiedJobs(false);
   }
   window.addEventListener("popstate", () => {
-    const pv = window.location.pathname.replace(/^\/+|\/+$/g, "") || "dashboard";
-    goView(VIEW_TITLES[pv] ? pv : "dashboard", false);
+    const pv = window.location.pathname.replace(/^\/+|\/+$/g, "") || "jobs";
+    goView(VIEW_TITLES[pv] ? pv : "jobs", false);
   });
   loadUnifiedJobs(true);
   setInterval(() => {
@@ -1999,13 +2001,40 @@ let workerIsPaused = false;
 const RESEARCH_PAGES = ["hub", "sync", "sources", "browse", "queue", "reader", "search", "substack", "substack-posts"];
 
 function openResearchPage(page) {
-  RESEARCH_PAGES.forEach(p => {
+  const drillPages = ["browse", "reader", "substack-posts"];
+  const isDrill = drillPages.includes(page);
+  const hub = document.getElementById("r-page-hub");
+  if (hub) hub.style.display = isDrill ? "none" : "flex";
+  drillPages.forEach(p => {
     const el = document.getElementById("r-page-" + p);
-    if (el) el.style.display = p === page ? (p === "hub" ? "grid" : "flex") : "none";
+    if (el) el.style.display = p === page ? "flex" : "none";
   });
-  if (page === "sync") loadMediaStats();
-  if (page === "queue") loadMediaItems();
-  if (page === "substack") loadSubstackFeeds();
+  if (!isDrill) {
+    loadMediaStats();
+    loadMediaItems();
+    loadSubstackFeeds();
+    loadInlineUploads();
+  }
+}
+
+async function loadInlineUploads() {
+  const el = document.getElementById("inlineUploadsList");
+  if (!el) return;
+  try {
+    const data = await api("/api/uploads");
+    const items = data.uploads || [];
+    el.innerHTML = items.length ? items.map(u => `
+      <div class="media-row">
+        <div class="media-row-info">
+          <div class="media-row-title">${esc(u.title || u.id)}</div>
+          <div class="media-row-meta">${(u.words || 0).toLocaleString()} words · ${esc(u.created_at || "")}</div>
+        </div>
+        <button class="btn sm" onclick="openAugmentModal('library')">Manage</button>
+      </div>
+    `).join("") : `<div style="color:var(--muted);font-size:0.84rem;">No uploads yet — click + Upload / Paste Text above.</div>`;
+  } catch (e) {
+    el.innerHTML = `<div style="color:var(--muted);font-size:0.84rem;">Could not load uploads.</div>`;
+  }
 }
 
 async function loadMediaStats() {
