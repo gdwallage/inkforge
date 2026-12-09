@@ -30,9 +30,10 @@
     <div style="display:flex;flex-direction:column;gap:3px;padding-bottom:10px;margin-bottom:8px;border-bottom:1px solid var(--border);">
       <button class="rail-btn" data-view="jobs">⚡ Jobs <span id="jobsUnreadBadge" class="pill" style="display:none;margin-left:auto;background:#dc2626;color:#fff;font-size:0.7rem;padding:1px 6px;">0</span></button>
       <button class="rail-btn" data-view="research">🔬 Research &amp; Uploads</button>
+      <button class="rail-btn" data-view="publish">🌐 Publish &amp; GitHub</button>
     </div>
 
-    <!-- ROOT HIERARCHY: AUTHOR -> SERIES -> BOOK -->
+    <!-- ROOT HIERARCHY: AUTHOR -> SERIES (+ WORLD) -> BOOK -->
     <div class="rail-hierarchy">
       <div class="rail-ctx-group">
         <div class="rail-ctx-head">
@@ -45,7 +46,7 @@
         <select id="authorSelect" class="rail-ctx-select" onchange="onAuthorChange(this.value)"></select>
       </div>
 
-      <div class="rail-ctx-group">
+      <div class="rail-ctx-group" style="padding-top:4px;border-top:1px solid var(--border);">
         <div class="rail-ctx-head">
           <span class="ctx-label">Series</span>
           <div class="rail-ctx-actions">
@@ -54,9 +55,13 @@
           </div>
         </div>
         <select id="seriesSelect" class="rail-ctx-select" onchange="onSeriesChange(this.value)"></select>
+        <div style="display:flex;flex-direction:column;gap:3px;margin-top:4px;">
+          <button class="rail-btn" data-view="idea">1 · Idea &amp; Ground Rules</button>
+          <button class="rail-btn" data-view="world">2 · World &amp; Collateral</button>
+        </div>
       </div>
 
-      <div class="rail-ctx-group">
+      <div class="rail-ctx-group" style="padding-top:4px;border-top:1px solid var(--border);">
         <div class="rail-ctx-head">
           <span class="ctx-label">Book</span>
           <div class="rail-ctx-actions">
@@ -71,18 +76,12 @@
     </div>
 
     <nav class="rail-nav">
-      <div class="rail-section-label" style="padding-top:4px;">Series &amp; World</div>
-      <button class="rail-btn" data-view="idea">1 · Idea &amp; Ground Rules</button>
-      <button class="rail-btn" data-view="world">2 · World &amp; Collateral</button>
-
-      <div class="rail-section-label">Active Book (3 → 7)</div>
       <button class="rail-btn active" data-view="dashboard">📊 Readiness Dashboard</button>
       <button class="rail-btn" data-view="pipeline">🗺️ Workflow &amp; Factory</button>
       <button class="rail-btn" data-view="plotlines">3 · Plot &amp; Beats</button>
       <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
       <button class="rail-btn" data-view="editorial">5 · Editorial &amp; Polish</button>
       <button class="rail-btn" data-view="review">6 · Reader Review</button>
-      <button class="rail-btn" data-view="publish">7 · Publish &amp; GitHub</button>
     </nav>
 
     <div class="rail-footer">
@@ -929,9 +928,23 @@
       </div>
     </section>
 
-    <!-- STAGE 7: PUBLISH, SUBSTACK & PRIVATE GITHUB -->
+    <!-- APP-WIDE: PUBLISH, SUBSTACK & PRIVATE GITHUB -->
     <section id="view-publish" class="view">
-      <div class="two-col">
+      <div class="list-pane">
+        <div class="list-header">
+          <h2>Publish &amp; GitHub</h2>
+        </div>
+        <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;border-bottom:1px solid var(--border);">
+          <label class="ctx-label">Author</label>
+          <select id="pubAuthorSelect" onchange="onPubAuthorChange(this.value)"></select>
+          <label class="ctx-label">Series</label>
+          <select id="pubSeriesSelect" onchange="onPubSeriesChange(this.value)"></select>
+        </div>
+        <div id="pubBooksList" class="list-items"></div>
+      </div>
+      <div class="detail-pane">
+        <div class="detail-inner" id="publishDetailPane" style="overflow-y:auto;padding-right:4px;">
+          <div class="two-col" style="padding:0;overflow:visible;">
         <div class="card">
           <h3>Public Reader Site & RSS</h3>
           <p style="font-size:0.86rem;color:var(--muted);margin:0;">
@@ -1019,6 +1032,8 @@
             <button class="btn" onclick="loadGitStatus()">Refresh</button>
           </div>
           <div id="gitStatusBox" class="output-box">Loading series git status...</div>
+        </div>
+          </div>
         </div>
       </div>
     </section>

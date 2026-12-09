@@ -187,6 +187,7 @@ function goView(v, pushUrl = true) {
   if (v === "authors") loadAuthors();
   if (v === "series") loadSeriesManager();
   if (v === "books") loadBooksManager();
+  if (v === "publish") loadPublishView();
   if (v === "dashboard") loadDashboard();
   if (v === "jobs") loadUnifiedJobs();
   if (v === "autopilot") { loadAutopilotJobsPanel(); renderAutopilotChecklist(); }
@@ -664,8 +665,70 @@ async function reloadActiveView() {
   } else if (currentActiveView === "research") {
     loadMediaItems(); loadSubstackFeeds();
   } else if (currentActiveView === "publish") {
-    loadSubstackChapterChoices();
+    loadPublishView();
   }
+}
+
+async function loadPublishView() {
+  const aSel = document.getElementById("pubAuthorSelect");
+  if (aSel) {
+    aSel.innerHTML = (authorsList || []).map(a =>
+      `<option value="${escAttr(a.id)}" ${a.id === currentAuthorId ? "selected" : ""}>${esc(a.pen_name || a.id)}</option>`
+    ).join("");
+  }
+  const activeAuthor = (authorsList || []).find(a => a.id === currentAuthorId);
+  const linked = activeAuthor?.linked_series || [];
+  const seriesPool = (linked.length && allSeriesData.some(s => linked.includes(s.series_id)))
+    ? allSeriesData.filter(s => linked.includes(s.series_id))
+    : allSeriesData;
+  const sSel = document.getElementById("pubSeriesSelect");
+  if (sSel) {
+    if (!seriesPool.some(s => s.series_id === currentSeriesId) && seriesPool.length) {
+      await onSeriesChange(seriesPool[0].series_id);
+    }
+    sSel.innerHTML = seriesPool.map(s =>
+      `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}</option>`
+    ).join("");
+  }
+  const activeSeries = getActiveSeriesObj();
+  const books = activeSeries ? (activeSeries.books || []) : [];
+  const listEl = document.getElementById("pubBooksList");
+  if (listEl) {
+    listEl.innerHTML = books.map(b => `
+      <div class="item-card ${b.book_id === currentBookId ? "active" : ""}" onclick="selectPubBook('${escAttr(b.book_id)}')">
+        <div class="item-main">
+          <div class="item-title">Book ${b.book_number}: ${esc(b.title)}</div>
+          <div class="item-sub">${(b.total_words || 0).toLocaleString()}w · ${(b.chapters || []).length} ch ${b.published ? "· 🌐 Public" : "· Draft"}</div>
+        </div>
+        <span class="item-chev">›</span>
+      </div>
+    `).join("") || `<div style="color:var(--muted);padding:10px;">No books in this series yet.</div>`;
+  }
+  loadSubstackChapterChoices();
+  if (typeof loadBookVisuals === "function") loadBookVisuals();
+  if (typeof loadGitStatus === "function") loadGitStatus();
+}
+
+async function onPubAuthorChange(aid) {
+  await onAuthorChange(aid);
+  await loadPublishView();
+}
+
+async function onPubSeriesChange(sid) {
+  await onSeriesChange(sid);
+  await loadPublishView();
+}
+
+async function selectPubBook(bid) {
+  currentBookId = bid;
+  const bSel = document.getElementById("bookSelect");
+  if (bSel) bSel.value = bid;
+  document.querySelectorAll("#pubBooksList .item-card").forEach(el => {
+    el.classList.toggle("active", el.getAttribute("onclick")?.includes(`'${bid}'`));
+  });
+  loadSubstackChapterChoices();
+  if (typeof loadBookVisuals === "function") loadBookVisuals();
+  mobileShowDetail();
 }
 
 async function loadSeriesManager() {
