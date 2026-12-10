@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -3872,6 +3873,7 @@ async def _prepare_ghostwrite_context(
 
     rag_sources: List[Dict[str, Any]] = []
     rag_pending: List[Dict[str, str]] = []
+    rag_stats = {"scene_raw": 0, "scene_kept": 0, "char_kept": 0, "pending": 0, "scene_query": ""}
     if include_research:
         beat_m = re.search(r"<!--\s*Scene Beat Sheet[^:]*:([\s\S]*?)-->", body, flags=re.IGNORECASE)
         beat_txt = beat_m.group(1).strip() if beat_m else ""
@@ -3886,6 +3888,9 @@ async def _prepare_ghostwrite_context(
         q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
         raw_hits = await _search_research_chunks(series_id, q, limit=5)
         hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.50]
+        rag_stats["scene_raw"] = len(raw_hits)
+        rag_stats["scene_kept"] = len(hits)
+        rag_stats["scene_query"] = q[:180]
         if hits:
             rag_sources = [
                 {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
@@ -3895,6 +3900,8 @@ async def _prepare_ghostwrite_context(
 
         haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
         char_hits, rag_pending = await _collect_character_rag_hits(series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
+        rag_stats["char_kept"] = len(char_hits)
+        rag_stats["pending"] = len(rag_pending)
         if char_hits:
             existing_titles = {s["title"] for s in rag_sources}
             for h in char_hits:
@@ -3918,7 +3925,56 @@ async def _prepare_ghostwrite_context(
 
     body_exp, _ = await _expand_rag_placeholders(series_id, body)
     dir_exp, _ = await _expand_rag_placeholders(series_id, direction)
-    return sys_parts, rag_sources, rag_pending, linked_reviews, body_exp, dir_exp
+    return sys_parts, rag_sources, rag_pending, linked_reviews, body_exp, dir_exp, rag_stats
+
+
+_GHOSTWRITE_AUDIT_FILE = Path(os.getenv("WORKSPACE_DIR", "/workspace")) / ".inkforge_ghostwrite_audit.jsonl"
+
+
+def _record_ghostwrite_audit(entry: Dict[str, Any]) -> None:
+    try:
+        entry.setdefault("ts", datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
+        with _GHOSTWRITE_AUDIT_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, default=str) + "\n")
+    except Exception:
+        pass
+
+
+@app.get("/api/audit/ghostwriter")
+def get_ghostwriter_audit(limit: int = 100):
+    entries: List[Dict[str, Any]] = []
+    if _GHOSTWRITE_AUDIT_FILE.exists():
+        for line in _GHOSTWRITE_AUDIT_FILE.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                entries.append(json.loads(line))
+            except Exception:
+                pass
+    entries.reverse()
+    sliced = entries[: max(1, min(limit, 500))]
+    n = len(entries)
+    avg_words = round(sum(int(e.get("output_words") or 0) for e in entries) / n) if n else 0
+    avg_comp_toks = round(sum(int(e.get("completion_tokens") or 0) for e in entries) / n) if n else 0
+    avg_rag = round(sum(len(e.get("rag_sources") or []) for e in entries) / n, 1) if n else 0.0
+    zero_rag = sum(1 for e in entries if not (e.get("rag_sources") or []))
+    return {
+        "entries": sliced,
+        "summary": {
+            "total_runs": n,
+            "avg_output_words": avg_words,
+            "avg_completion_tokens": avg_comp_toks,
+            "avg_rag_chunks": avg_rag,
+            "zero_rag_runs": zero_rag,
+        },
+    }
+
+
+@app.delete("/api/audit/ghostwriter")
+def clear_ghostwriter_audit():
+    if _GHOSTWRITE_AUDIT_FILE.exists():
+        _GHOSTWRITE_AUDIT_FILE.unlink()
+    return {"cleared": True}
 
 
 @app.post("/api/ai/ghostwrite")
@@ -3967,9 +4023,11 @@ async def ai_ghostwrite(req: GhostwriteReq):
         ),
     }
 
-    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp = await _prepare_ghostwrite_context(
+    t_start = time.time()
+    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp, rag_stats = await _prepare_ghostwrite_context(
         req.series_id, req.chapter_path, meta, body, req.direction, req.heat_level, req.skill_ids, req.include_research
     )
+    sys_blob = "\n\n".join(sys_parts)
 
     # Scene-by-scene rewrite prevents output truncation and naturally expands chapters to ~3,300-3,800 words
     if req.action == "rewrite_chapter":
@@ -3980,6 +4038,8 @@ async def ai_ghostwrite(req: GhostwriteReq):
         rewritten_scenes: List[str] = []
         model_used_name = selected_model
         prev_tail = ""
+        tot_prompt_toks = 0
+        tot_comp_toks = 0
         try:
             async with httpx.AsyncClient(timeout=240.0) as client:
                 for s_idx, scene_txt in enumerate(raw_scenes, start=1):
@@ -3999,7 +4059,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
                         json={
                             "model": selected_model,
                             "messages": [
-                                {"role": "system", "content": "\n\n".join(sys_parts)},
+                                {"role": "system", "content": sys_blob},
                                 {"role": "user", "content": scene_prompt},
                             ],
                             "temperature": 0.75,
@@ -4007,6 +4067,9 @@ async def ai_ghostwrite(req: GhostwriteReq):
                     )
                     resp.raise_for_status()
                     data = resp.json()
+                    usage = data.get("usage") or {}
+                    tot_prompt_toks += int(usage.get("prompt_tokens") or 0)
+                    tot_comp_toks += int(usage.get("completion_tokens") or 0)
                     model_used_name = data.get("model", selected_model)
                     s_out = data["choices"][0]["message"]["content"].strip()
                     # Strip any accidental chapter heading echoed by the model
@@ -4019,6 +4082,23 @@ async def ai_ghostwrite(req: GhostwriteReq):
             joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
             header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
             prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(rewritten_scenes)
+            _record_ghostwrite_audit({
+                "series_id": req.series_id,
+                "chapter_path": req.chapter_path,
+                "action": req.action,
+                "model_requested": selected_model,
+                "model_used": model_used_name,
+                "duration_s": round(time.time() - t_start, 2),
+                "sys_chars": len(sys_blob),
+                "prompt_tokens": tot_prompt_toks,
+                "completion_tokens": tot_comp_toks,
+                "total_tokens": tot_prompt_toks + tot_comp_toks,
+                "output_words": word_count(prose),
+                "scenes_rewritten": len(rewritten_scenes),
+                "rag_stats": rag_stats,
+                "rag_sources": rag_sources,
+                "rag_pending": rag_pending,
+            })
             return {
                 "model_used": model_used_name,
                 "prose": prose,
@@ -4054,8 +4134,27 @@ async def ai_ghostwrite(req: GhostwriteReq):
             resp.raise_for_status()
             data = resp.json()
             prose = data["choices"][0]["message"]["content"].strip()
+            usage = data.get("usage") or {}
+            model_used_name = data.get("model", selected_model)
+            _record_ghostwrite_audit({
+                "series_id": req.series_id,
+                "chapter_path": req.chapter_path,
+                "action": req.action,
+                "model_requested": selected_model,
+                "model_used": model_used_name,
+                "duration_s": round(time.time() - t_start, 2),
+                "sys_chars": len(sys_blob),
+                "prompt_chars": len(user_msg),
+                "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "total_tokens": int(usage.get("total_tokens") or 0),
+                "output_words": word_count(prose),
+                "rag_stats": rag_stats,
+                "rag_sources": rag_sources,
+                "rag_pending": rag_pending,
+            })
             return {
-                "model_used": data.get("model", selected_model),
+                "model_used": model_used_name,
                 "prose": prose,
                 "lint": lint_prose(prose),
                 "rag_sources": rag_sources,
@@ -4075,7 +4174,8 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
     raw = target.read_text(encoding="utf-8", errors="ignore")
     meta, body = parse_frontmatter(raw)
 
-    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp = await _prepare_ghostwrite_context(
+    t_ens = time.time()
+    sys_parts, rag_sources, rag_pending, linked_reviews, body, direction_exp, rag_stats = await _prepare_ghostwrite_context(
         req.series_id, req.chapter_path, meta, body, req.direction, req.heat_level, req.skill_ids, req.include_research
     )
     heading_line, beat_comment, raw_scenes, had_explicit_breaks = _split_chapter_into_scenes(
@@ -4205,6 +4305,23 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
     joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
     header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
     prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(merged_scenes)
+    _record_ghostwrite_audit({
+        "series_id": req.series_id,
+        "chapter_path": req.chapter_path,
+        "action": "ensemble_rewrite",
+        "model_requested": f"{','.join(writers)} -> {judge}",
+        "model_used": judge,
+        "duration_s": round(time.time() - t_ens, 2),
+        "sys_chars": len(sys_blob),
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "output_words": word_count(prose),
+        "scenes_rewritten": len(merged_scenes),
+        "rag_stats": rag_stats,
+        "rag_sources": rag_sources,
+        "rag_pending": rag_pending,
+    })
 
     compare_path = ""
     if req.save_compare_report:
@@ -8811,3 +8928,226 @@ def spa_view_route(spa_view: str):
     if spa_view in SPA_VIEWS:
         return index()
     raise HTTPException(404, "Not found")
+
+
+# ---------------------------------------------------------------------------
+# General-purpose InkForge Assistant (model-selectable agent that drives the app's own API)
+# ---------------------------------------------------------------------------
+class ChatMsg(BaseModel):
+    role: str
+    content: str
+
+
+class ChatReq(BaseModel):
+    model: str = "chat-large"
+    messages: List[ChatMsg]
+    context: Dict[str, Any] = {}
+    max_steps: int = 8
+
+
+class ChatConfirmReq(BaseModel):
+    method: str = "DELETE"
+    path: str
+    body: Optional[Dict[str, Any]] = None
+
+
+_CHAT_SELF_BASE = "http://127.0.0.1:8000"
+_CHAT_ALLOWED_METHODS = {"GET", "POST", "PATCH", "PUT", "DELETE"}
+
+
+def _chat_valid_path(path: str) -> bool:
+    p = (path or "").split("?", 1)[0]
+    return p.startswith("/api/") and ".." not in p and not p.startswith("/api/chat")
+
+
+def _chat_body_fields(schema: Dict[str, Any], comps: Dict[str, Any]) -> str:
+    ref = (schema or {}).get("$ref", "")
+    sch = comps.get(ref.split("/")[-1], {}) if ref else (schema or {})
+    props = sch.get("properties") or {}
+    required = set(sch.get("required") or [])
+    parts = []
+    for name, p in list(props.items())[:30]:
+        typ = p.get("type") or ("ref" if "$ref" in p else "any")
+        dflt = f"={p['default']!r}" if "default" in p and p["default"] not in ("", None, [], {}) else ""
+        parts.append(f"{name}:{typ}{dflt}{'*' if name in required else ''}")
+    return ", ".join(parts)
+
+
+def _chat_search_endpoints(query: str, limit: int = 25) -> str:
+    schema = app.openapi()
+    comps = schema.get("components", {}).get("schemas", {})
+    tokens = [t for t in re.split(r"[^a-z0-9]+", (query or "").lower()) if t]
+    scored: List[Tuple[int, str]] = []
+    for path, ops in schema.get("paths", {}).items():
+        if not _chat_valid_path(path):
+            continue
+        for method, op in ops.items():
+            if method.upper() not in _CHAT_ALLOWED_METHODS:
+                continue
+            hay = f"{method} {path} {op.get('summary', '')} {op.get('operationId', '')}".lower()
+            score = sum(1 for t in tokens if t in hay) if tokens else 1
+            if score <= 0:
+                continue
+            body = ""
+            rb = (op.get("requestBody") or {}).get("content", {}).get("application/json", {}).get("schema")
+            if rb:
+                body = " BODY{" + _chat_body_fields(rb, comps) + "}"
+            qparams = [p["name"] for p in op.get("parameters", []) if p.get("in") == "query"]
+            qtxt = f" QUERY[{', '.join(qparams)}]" if qparams else ""
+            scored.append((score, f"{method.upper()} {path}{qtxt}{body}"))
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    lines = [s for _, s in scored[:limit]]
+    return "\n".join(lines) or "No matching endpoints."
+
+
+def _chat_extract_json(text: str) -> Optional[Dict[str, Any]]:
+    start = text.find("{")
+    while start != -1:
+        depth, in_str, esc_next = 0, False, False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_str:
+                if esc_next:
+                    esc_next = False
+                elif ch == "\\":
+                    esc_next = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        obj = json.loads(text[start:i + 1])
+                        if isinstance(obj, dict):
+                            return obj
+                    except Exception:
+                        pass
+                    break
+        start = text.find("{", start + 1)
+    return None
+
+
+async def _chat_call_api(method: str, path: str, body: Optional[Dict[str, Any]]) -> Tuple[bool, str]:
+    method = method.upper()
+    if method not in _CHAT_ALLOWED_METHODS or not _chat_valid_path(path):
+        return False, f"Refused: {method} {path} is not an allowed /api/ call."
+    try:
+        async with httpx.AsyncClient(timeout=600.0, base_url=_CHAT_SELF_BASE) as client:
+            resp = await client.request(method, path, json=body if method != "GET" and body is not None else None)
+        txt = resp.text
+        ok = resp.status_code < 400
+        if len(txt) > 6000:
+            txt = txt[:6000] + f"\n...[truncated {len(resp.text) - 6000} chars]"
+        return ok, f"HTTP {resp.status_code}: {txt}"
+    except Exception as e:
+        return False, f"Call failed: {type(e).__name__}: {e}"
+
+
+_CHAT_SYSTEM = """You are the InkForge Assistant, an agent embedded in the InkForge authoring studio. You can perform ANY action in the app by calling its own HTTP API.
+
+PROTOCOL - every reply must be exactly ONE JSON object and nothing else:
+  {"tool":"endpoints","query":"keywords"}            -> search the API catalogue (method, path, query params, BODY{field:type*required})
+  {"tool":"api","method":"POST","path":"/api/...","body":{...}}   -> call an endpoint (path may include ?query=string)
+  {"final":"message to the user (markdown allowed)"}  -> finish and answer the user
+You will receive each result as "TOOL_RESULT: ...". Make one tool call at a time, then continue until you can give a {"final": ...} answer.
+
+RULES
+- Never guess request fields: search "endpoints" first unless the endpoint is listed below.
+- Use ids/slugs exactly as returned by GET calls (e.g. GET /api/authors, GET /api/series, GET /api/entities/characters?series_id=...).
+- DELETE calls are NOT executed directly: they are queued for the user to confirm with a button. Say so in your final answer.
+- Be concise. Report exactly what you did and any ids created. If a call fails, read the error, fix the request and retry once or twice before asking the user.
+- Character and place names use "Surname, Forename" in the `name` field; use British English.
+
+KNOWN ENDPOINTS
+- POST /api/authors {pen_name,...}; GET /api/authors
+- POST /api/series {title,genre,setting}; GET /api/series
+- POST /api/entities/{characters|locations|relationships|plotlines} {series_id, meta:{...}, body:"markdown"}; GET /api/entities/{kind}?series_id=
+- GET /api/jobs ; POST /api/jobs/recover ; POST /api/jobs/studio/{job_id}/resume ; GET/POST /api/schedules
+- GET /api/research/search?q=...&series_id=...
+"""
+
+
+@app.post("/api/chat")
+async def chat_agent(req: ChatReq):
+    ctx = req.context or {}
+    ctx_txt = "CURRENT UI CONTEXT: " + json.dumps({k: v for k, v in ctx.items() if v}, default=str)
+    msgs: List[Dict[str, str]] = [{"role": "system", "content": _CHAT_SYSTEM + "\n" + ctx_txt}]
+    for m in req.messages[-20:]:
+        role = m.role if m.role in {"user", "assistant"} else "user"
+        msgs.append({"role": role, "content": m.content})
+
+    steps: List[Dict[str, Any]] = []
+    pending: List[Dict[str, Any]] = []
+    changed = False
+    final_text = ""
+    model_used = req.model
+
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        for _ in range(max(1, min(req.max_steps, 15))):
+            try:
+                resp = await client.post(
+                    f"{LITELLM_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                    json={"model": req.model, "messages": msgs, "temperature": 0.2},
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                model_used = data.get("model", req.model)
+                out = data["choices"][0]["message"]["content"].strip()
+            except Exception as e:
+                raise HTTPException(502, f"Model call failed ({req.model}): {type(e).__name__}: {e}")
+
+            obj = _chat_extract_json(out)
+            if not obj or ("final" not in obj and "tool" not in obj):
+                final_text = out
+                break
+            if "final" in obj:
+                final_text = str(obj["final"])
+                break
+
+            tool = str(obj.get("tool") or "")
+            msgs.append({"role": "assistant", "content": json.dumps(obj)})
+            if tool == "endpoints":
+                found = _chat_search_endpoints(str(obj.get("query") or ""))
+                steps.append({"tool": "endpoints", "summary": f"search: {obj.get('query', '')}", "ok": True})
+                msgs.append({"role": "user", "content": "TOOL_RESULT:\n" + found})
+            elif tool == "api":
+                method = str(obj.get("method") or "GET").upper()
+                path = str(obj.get("path") or "")
+                body = obj.get("body") if isinstance(obj.get("body"), dict) else None
+                if method == "DELETE":
+                    if _chat_valid_path(path):
+                        pending.append({"method": "DELETE", "path": path, "body": body})
+                        steps.append({"tool": "api", "summary": f"DELETE {path} (awaiting your confirmation)", "ok": True})
+                        msgs.append({"role": "user", "content": "TOOL_RESULT: DELETE queued for user confirmation; it has NOT been executed yet."})
+                    else:
+                        msgs.append({"role": "user", "content": "TOOL_RESULT: Refused invalid path."})
+                    continue
+                ok, result = await _chat_call_api(method, path, body)
+                if ok and method != "GET":
+                    changed = True
+                steps.append({"tool": "api", "summary": f"{method} {path}", "ok": ok})
+                msgs.append({"role": "user", "content": "TOOL_RESULT:\n" + result})
+            else:
+                msgs.append({"role": "user", "content": f"TOOL_RESULT: Unknown tool '{tool}'. Use endpoints, api or final."})
+        else:
+            final_text = "I reached my step limit before finishing. Here's what I did so far - tell me to continue if you'd like me to carry on."
+
+    return {
+        "reply": final_text or "(no response)",
+        "steps": steps,
+        "pending_confirmations": pending,
+        "changed": changed,
+        "model_used": model_used,
+    }
+
+
+@app.post("/api/chat/confirm")
+async def chat_confirm(req: ChatConfirmReq):
+    ok, result = await _chat_call_api(req.method, req.path, req.body)
+    return {"ok": ok, "result": result}

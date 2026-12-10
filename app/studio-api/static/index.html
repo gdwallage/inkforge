@@ -1154,6 +1154,24 @@
     </div>
   </div>
 
+  <!-- INKFORGE ASSISTANT (general-purpose agent chat) -->
+  <button id="chatFab" class="chat-fab" onclick="toggleChat()" title="InkForge Assistant">💬</button>
+  <div id="chatPanel" class="chat-panel">
+    <div class="chat-head">
+      <strong>🤖 InkForge Assistant</strong>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <select id="chatModel" onchange="saveChatModel()" title="AI model"></select>
+        <button class="btn sm" onclick="clearChat()" title="Clear conversation">🧹</button>
+        <button class="btn sm" onclick="toggleChat()">✕</button>
+      </div>
+    </div>
+    <div id="chatLog" class="chat-log"></div>
+    <form class="chat-input" onsubmit="event.preventDefault();sendChat();return false;">
+      <textarea id="chatInput" rows="2" placeholder="Ask me to create an author, series or character, check or resume jobs... (Enter to send, Shift+Enter for newline)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChat();}"></textarea>
+      <button id="chatSendBtn" type="submit" class="btn primary">Send</button>
+    </form>
+  </div>
+
   <div id="toast" class="toast"></div>
   <script src="/static/app.js"></script>
 </body>

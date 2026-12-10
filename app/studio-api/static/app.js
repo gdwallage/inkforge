@@ -4418,3 +4418,121 @@ async function deleteSchedule(id) {
   await api(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
   loadJobsSchedules();
 }
+
+// ---------------------------------------------------------------------------
+// InkForge Assistant (general-purpose agent chat)
+// ---------------------------------------------------------------------------
+let chatHistory = [];
+let chatBusy = false;
+
+function toggleChat(forceOpen) {
+  const panel = document.getElementById("chatPanel");
+  if (!panel) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : !panel.classList.contains("open");
+  panel.classList.toggle("open", open);
+  if (open) {
+    initChat();
+    setTimeout(() => document.getElementById("chatInput")?.focus(), 50);
+  }
+}
+
+async function initChat() {
+  if (!chatHistory.length) {
+    try { chatHistory = JSON.parse(localStorage.getItem("inkforgeChat") || "[]"); } catch { chatHistory = []; }
+  }
+  const sel = document.getElementById("chatModel");
+  if (sel && !sel.options.length) {
+    let models = ["chat-large", "planner-deep", "author-deep", "chat-medium", "chat-small"];
+    try {
+      const res = await api("/api/llm/models");
+      if (res.models?.length) models = res.models.filter(m => !/embed|classifier/i.test(m));
+    } catch {}
+    const saved = localStorage.getItem("inkforgeChatModel") || "chat-large";
+    sel.innerHTML = models.map(m => `<option value="${escAttr(m)}" ${m === saved ? "selected" : ""}>${esc(m)}</option>`).join("");
+  }
+  renderChat();
+}
+
+function saveChatModel() {
+  localStorage.setItem("inkforgeChatModel", document.getElementById("chatModel")?.value || "chat-large");
+}
+
+function clearChat() {
+  chatHistory = [];
+  localStorage.removeItem("inkforgeChat");
+  renderChat();
+}
+
+function renderChat(extraHtml = "") {
+  const log = document.getElementById("chatLog");
+  if (!log) return;
+  if (!chatHistory.length && !extraHtml) {
+    log.innerHTML = `<div class="chat-msg assistant">Hi! I can drive the whole studio for you. Try:<br>• <em>Create a new author called Helena Drake</em><br>• <em>Add a character "Smith, Jane" to the active series</em><br>• <em>What jobs are failing? Restart them.</em><br>• <em>Search research for "coercive control"</em></div>`;
+    return;
+  }
+  log.innerHTML = chatHistory.map(m => {
+    if (m.role === "user") return `<div class="chat-msg user">${esc(m.content)}</div>`;
+    const steps = (m.steps || []).map(s => `<div>${s.ok ? "✓" : "✗"} ${esc(s.summary)}</div>`).join("");
+    const pend = (m.pending || []).map((p, i) => `<button class="btn danger sm" onclick="confirmChatAction(${chatHistory.indexOf(m)},${i})">Confirm ${esc(p.method)} ${esc(p.path)}</button>`).join(" ");
+    return `<div class="chat-msg assistant">${renderMarkdown(m.content)}${steps ? `<div class="chat-steps">${steps}</div>` : ""}${pend ? `<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">${pend}</div>` : ""}</div>`;
+  }).join("") + extraHtml;
+  log.scrollTop = log.scrollHeight;
+}
+
+async function sendChat() {
+  if (chatBusy) return;
+  const input = document.getElementById("chatInput");
+  const text = (input?.value || "").trim();
+  if (!text) return;
+  input.value = "";
+  chatHistory.push({ role: "user", content: text });
+  chatBusy = true;
+  const btn = document.getElementById("chatSendBtn");
+  if (btn) btn.disabled = true;
+  renderChat(`<div class="chat-msg assistant" style="color:var(--muted);">⏳ Working...</div>`);
+  const ctx = {
+    view: currentActiveView,
+    author_id: document.getElementById("authorSelect")?.value || "",
+    series_id: currentSeriesId,
+    book_id: currentBookId,
+  };
+  try {
+    const res = await api("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({
+        model: document.getElementById("chatModel")?.value || "chat-large",
+        messages: chatHistory.map(m => ({ role: m.role, content: m.content })),
+        context: ctx,
+      }),
+    });
+    chatHistory.push({ role: "assistant", content: res.reply, steps: res.steps, pending: res.pending_confirmations });
+    if (res.changed) {
+      try { await refreshSeriesCatalog(); } catch {}
+      try { await reloadActiveView(); } catch {}
+    }
+  } catch (e) {
+    chatHistory.push({ role: "assistant", content: `⚠️ ${e.message || e}` });
+  }
+  chatBusy = false;
+  if (btn) btn.disabled = false;
+  localStorage.setItem("inkforgeChat", JSON.stringify(chatHistory.slice(-40)));
+  renderChat();
+}
+
+async function confirmChatAction(msgIdx, pendIdx) {
+  const m = chatHistory[msgIdx];
+  const p = m?.pending?.[pendIdx];
+  if (!p) return;
+  if (!confirm(`Really run ${p.method} ${p.path}?`)) return;
+  try {
+    const res = await api("/api/chat/confirm", { method: "POST", body: JSON.stringify(p) });
+    m.pending.splice(pendIdx, 1);
+    chatHistory.push({ role: "assistant", content: (res.ok ? "✅ Done: " : "⚠️ Failed: ") + "`" + p.method + " " + p.path + "`\n\n" + String(res.result || "").slice(0, 400) });
+    try { await refreshSeriesCatalog(); } catch {}
+    try { await reloadActiveView(); } catch {}
+  } catch (e) {
+    chatHistory.push({ role: "assistant", content: `⚠️ ${e.message || e}` });
+  }
+  localStorage.setItem("inkforgeChat", JSON.stringify(chatHistory.slice(-40)));
+  renderChat();
+}
