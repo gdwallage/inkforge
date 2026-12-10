@@ -2,34 +2,36 @@ services:
   studio:
     image: inkforge-studio:latest
     environment:
-      - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-inkforge}
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
-      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
-      - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
-      - GITHUB_REPO=${GITHUB_REPO:-gdwallage/inkforge}
-      - GITHUB_TOKEN=${GITHUB_TOKEN}
-      - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-Gary Wallage}
-      - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-gary@garywallage.uk}
-      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://books.wallage.org.uk}
-      - WORKSPACE_DIR=/workspace
-      - MEDIA_DIR=/srv/media
-      - TTS_BASE_URL=${TTS_BASE_URL:-http://tts:8880/v1}
-      - VIBEVOICE_BASE_URL=${VIBEVOICE_BASE_URL:-http://vibevoice:8881/v1}
-      - VIBEVOICE_GPU_URL=${VIBEVOICE_GPU_URL:-http://192.168.1.5:8881/v1}
-      - AUDIOBOOKS_DIR=${AUDIOBOOKS_DIR:-/srv/audiobooks}
+    - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
+    - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+    - POSTGRES_DB=${POSTGRES_DB:-inkforge}
+    - POSTGRES_USER=${POSTGRES_USER:-postgres}
+    - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
+    - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
+    - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
+    - GITHUB_REPO=${GITHUB_REPO:-gdwallage/inkforge}
+    - GITHUB_TOKEN=${GITHUB_TOKEN}
+    - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-Gary Wallage}
+    - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-gary@garywallage.uk}
+    - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://books.wallage.org.uk}
+    - WORKSPACE_DIR=/workspace
+    - MEDIA_DIR=/srv/media
+    - TTS_BASE_URL=${TTS_BASE_URL:-http://tts:8880/v1}
+    - VIBEVOICE_BASE_URL=${VIBEVOICE_BASE_URL:-http://vibevoice:8881/v1}
+    - VIBEVOICE_GPU_URL=${VIBEVOICE_GPU_URL:-http://192.168.1.5:8881/v1}
+    - AUDIOBOOKS_DIR=${AUDIOBOOKS_DIR:-/srv/audiobooks}
     volumes:
-      - /opt/docker-stacks/inkforge:/workspace
-      - /srv/media:/srv/media:ro
-      - /srv/media/audiobooks:/srv/audiobooks
+    - /opt/docker-stacks/inkforge:/workspace
+    - /srv/media:/srv/media:ro
+    - /srv/media/audiobooks:/srv/audiobooks
     networks:
-      - zone_internal
-      - zone_dmz
+    - zone_internal
+    - zone_dmz
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/health || exit 1"]
+      test:
+      - CMD-SHELL
+      - curl -sf http://127.0.0.1:8000/health || exit 1
       interval: 30s
       timeout: 5s
       retries: 3
@@ -38,55 +40,59 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ubuntu-server
+        - node.hostname == ubuntu-server
       update_config:
         order: stop-first
+        parallelism: 1
+        delay: 15s
       restart_policy:
         condition: any
         delay: 5s
-
   worker:
     image: inkforge-worker:latest
     environment:
-      - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
-      - POSTGRES_PORT=${POSTGRES_PORT:-5432}
-      - POSTGRES_DB=${POSTGRES_DB:-inkforge}
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
-      - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
-      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
-      - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
-      - WHISPER_MODEL=${WHISPER_MODEL:-medium}
-      - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
-      - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
-      - MEDIA_DIR=/srv/media
+    - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
+    - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+    - POSTGRES_DB=${POSTGRES_DB:-inkforge}
+    - POSTGRES_USER=${POSTGRES_USER:-postgres}
+    - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
+    - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
+    - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
+    - WHISPER_MODEL=${WHISPER_MODEL:-medium}
+    - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
+    - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+    - MEDIA_DIR=/srv/media
     volumes:
-      - /srv/media:/srv/media:ro
-      - whisper_cache:/root/.cache/huggingface
+    - /srv/media:/srv/media:ro
+    - whisper_cache:/root/.cache/huggingface
     networks:
-      - zone_internal
+    - zone_internal
     deploy:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ubuntu-server
+        - node.hostname == ubuntu-server
       update_config:
         order: stop-first
+        parallelism: 1
+        delay: 15s
       restart_policy:
         condition: any
         delay: 5s
-
   reader:
     image: inkforge-reader:latest
     environment:
-      - PUBLIC_SITE_TITLE=${PUBLIC_SITE_TITLE:-InkForge Books}
-      - PUBLISHED_DIR=/published
+    - PUBLIC_SITE_TITLE=${PUBLIC_SITE_TITLE:-InkForge Books}
+    - PUBLISHED_DIR=/published
     volumes:
-      - /opt/docker-stacks/inkforge/published:/published:ro
+    - /opt/docker-stacks/inkforge/published:/published:ro
     networks:
-      - zone_dmz
+    - zone_dmz
     healthcheck:
-      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')\" || exit 1"]
+      test:
+      - CMD-SHELL
+      - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')" || exit 1
       interval: 30s
       timeout: 5s
       retries: 3
@@ -95,19 +101,22 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ubuntu-server
+        - node.hostname == ubuntu-server
       update_config:
         order: stop-first
+        parallelism: 1
+        delay: 15s
       restart_policy:
         condition: any
         delay: 5s
-
   tts:
     image: ghcr.io/remsky/kokoro-fastapi-cpu:latest
     networks:
-      - zone_internal
+    - zone_internal
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8880/health')\" || exit 1"]
+      test:
+      - CMD-SHELL
+      - python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8880/health')" || exit 1
       interval: 60s
       timeout: 30s
       retries: 5
@@ -115,23 +124,34 @@ services:
     deploy:
       replicas: 1
       placement:
+        preferences:
+        - spread: node.id
         constraints:
-          - node.hostname == ubuntu-server
+        - node.hostname != deb1
+      resources:
+        reservations:
+          cpus: '0.5'
+          memory: 1G
+      update_config:
+        parallelism: 1
+        delay: 15s
+        order: stop-first
       restart_policy:
         condition: any
-        delay: 5s
-
+        delay: 10s
   vibevoice:
     image: inkforge-vibevoice:latest
     networks:
-      - zone_internal
+    - zone_internal
     volumes:
-      - vibevoice_cache:/root/.cache/huggingface
+    - vibevoice_cache:/root/.cache/huggingface
     environment:
-      - VIBEVOICE_MODEL=microsoft/VibeVoice-Realtime-0.5B
-      - VIBEVOICE_DDPM_STEPS=5
+    - VIBEVOICE_MODEL=microsoft/VibeVoice-Realtime-0.5B
+    - VIBEVOICE_DDPM_STEPS=5
     healthcheck:
-      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8881/health')\" || exit 1"]
+      test:
+      - CMD-SHELL
+      - python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8881/health')" || exit 1
       interval: 60s
       timeout: 15s
       retries: 5
@@ -140,15 +160,21 @@ services:
       replicas: 1
       placement:
         constraints:
-          - node.hostname == ubuntu-server
+        - node.hostname == media-server
+      resources:
+        reservations:
+          cpus: '0.5'
+          memory: 2G
+      update_config:
+        parallelism: 1
+        delay: 15s
+        order: stop-first
       restart_policy:
         condition: any
-        delay: 5s
-
+        delay: 10s
 volumes:
-  whisper_cache:
-  vibevoice_cache:
-
+  whisper_cache: null
+  vibevoice_cache: null
 networks:
   zone_internal:
     external: true

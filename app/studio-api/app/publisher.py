@@ -77,7 +77,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                 if cover_src:
                     cov_dest = covers_dir / f"{book_id}{cover_src.suffix.lower()}"
                     shutil.copy2(cover_src, cov_dest)
-                    cover_url = f"/covers/{cov_dest.name}"
+                    cover_url = f"/covers/{cov_dest.name}?v={int(cover_src.stat().st_mtime)}"
 
                 book_img_dir = images_root / book_id
                 book_img_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +96,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         for cand_dir in (book_dir.name, book_id):
                             audio_candidate = PUBLISHED_DIR / "audio" / series_id / cand_dir / f"{ch_file.stem}.mp3"
                             if audio_candidate.exists() and audio_candidate.is_file():
-                                audio_url = f"/audio/{series_id}/{cand_dir}/{ch_file.stem}.mp3"
+                                audio_url = f"/audio/{series_id}/{cand_dir}/{ch_file.stem}.mp3?v={int(audio_candidate.stat().st_mtime)}"
                                 break
 
                         ch_img_src = _find_chapter_image(book_dir, ch_file.stem)
@@ -104,7 +104,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         if ch_img_src:
                             img_dest = book_img_dir / ch_img_src.name
                             shutil.copy2(ch_img_src, img_dest)
-                            image_url = f"/images/{book_id}/{img_dest.name}"
+                            image_url = f"/images/{book_id}/{img_dest.name}?v={int(ch_img_src.stat().st_mtime)}"
 
                         pub_chapters.append({
                             "slug": ch_file.stem,

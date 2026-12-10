@@ -1,0 +1,26 @@
+[
+  {
+    "id": "nightly-editorial",
+    "name": "Nightly Editorial Polish",
+    "action": "editorial_book",
+    "series_id": "suburban-secrets",
+    "book_id": "",
+    "time_utc": "02:00",
+    "enabled": true,
+    "last_run_date": "2026-12-10",
+    "last_run_at": "2026-12-10T02:00:29.748780Z",
+    "last_job_id": "a7f3a4aea8af"
+  },
+  {
+    "id": "nightly-reader-review",
+    "name": "Nightly Reader Review",
+    "action": "reader_review_book",
+    "series_id": "suburban-secrets",
+    "book_id": "",
+    "time_utc": "03:00",
+    "enabled": true,
+    "last_run_date": "2026-12-10",
+    "last_run_at": "2026-12-10T03:00:29.910736Z",
+    "last_job_id": "541e5ab108ed"
+  }
+]
