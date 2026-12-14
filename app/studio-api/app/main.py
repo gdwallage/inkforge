@@ -7039,9 +7039,10 @@ def enqueue_media_folder(req: IngestFolderReq):
 
 SYNC_CATEGORY_FOLDERS = {
     "books": ["books"],
-    "audiobooks": ["audiobooks"],
+    "audiobooks": ["audiobooks", "podcasts"],
+    "podcasts": ["podcasts"],
     "xxx": ["xxx", "AdultTube", "tvshows-nsfw"],
-    "all": ["books", "audiobooks", "xxx", "AdultTube", "tvshows-nsfw"],
+    "all": ["books", "audiobooks", "podcasts", "xxx", "AdultTube", "tvshows-nsfw"],
 }
 
 
@@ -7097,6 +7098,8 @@ def sync_media_library(req: SyncMediaReq):
     added = 0
     requeued = 0
     skipped = 0
+    pruned = 0
+    seen_on_disk: set[str] = set()
     with get_conn() as conn:
         existing = {
             r[0]: (r[1], r[2])
@@ -7116,6 +7119,7 @@ def sync_media_library(req: SyncMediaReq):
                 if not mtype:
                     continue
                 rel = item.relative_to(MEDIA_DIR).as_posix()
+                seen_on_disk.add(rel)
                 if rel in existing:
                     eid, st = existing[rel]
                     if st == "ready" or st in ("queued", "processing"):
@@ -7139,10 +7143,17 @@ def sync_media_library(req: SyncMediaReq):
                     )
                     existing[rel] = (-1, "queued")
                     added += 1
+        # Prune moved/deleted files in scanned folders (missing is not an error)
+        folder_prefixes = tuple(f"{f}/" for f in folders)
+        for rel, (eid, _st) in list(existing.items()):
+            if eid > 0 and rel.startswith(folder_prefixes) and rel not in seen_on_disk:
+                conn.execute("DELETE FROM media_items WHERE id = %s", (eid,))
+                pruned += 1
     return {
         "category": req.category,
         "added": added,
         "requeued_errors": requeued,
+        "pruned_missing": pruned,
         "skipped_existing": skipped,
     }
 

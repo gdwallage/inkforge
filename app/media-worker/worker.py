@@ -191,7 +191,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
                 str(wav_path),
             ]
-            proc = subprocess.run(cmd_plain, capture_output=True, text=True)
+            proc = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=600)
             if proc.returncode != 0:
                 err_tail = proc.stderr[-500:]
                 if "does not contain any stream" in err_tail.lower() or "no audio" in err_tail.lower():
@@ -206,7 +206,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
         model = get_whisper()
         segments, info = model.transcribe(
             audio,
-            beam_size=5,
+            beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "1")),
             condition_on_previous_text=False,
             repetition_penalty=1.15,
             no_repeat_ngram_size=3,
@@ -371,10 +371,8 @@ def process_job(item_id: int):
     full_path = (MEDIA_DIR / rel_path).resolve()
     if MEDIA_DIR.resolve() not in full_path.parents or not full_path.exists():
         with get_conn() as conn:
-            conn.execute(
-                "UPDATE media_items SET status = 'error', error_message = %s, updated_at = NOW() WHERE id = %s",
-                ("File not found in /srv/media", item_id),
-            )
+            conn.execute("DELETE FROM media_items WHERE id = %s", (item_id,))
+        print(f"[worker] Pruned missing file ({rel_path}) — not treated as error.")
         return
 
     try:
@@ -391,14 +389,13 @@ def process_job(item_id: int):
         with get_conn() as conn:
             conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
             if chunks:
-                embs = embed_chunks_batch(chunks, batch_size=32)
                 with conn.cursor() as cur:
                     cur.executemany(
                         """
                         INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
-                        VALUES (%s, %s, %s, %s, %s)
+                        VALUES (%s, %s, %s, %s, NULL)
                         """,
-                        [(item_id, series_id, idx, ch, emb) for idx, (ch, emb) in enumerate(zip(chunks, embs))],
+                        [(item_id, series_id, idx, ch) for idx, ch in enumerate(chunks)],
                     )
             conn.execute(
                 """
@@ -443,12 +440,24 @@ def _book_worker_loop(worker_idx: int, r: redis.Redis):
             time.sleep(5)
 
 
+def _has_pending_media(media_types: Optional[tuple] = None) -> bool:
+    with get_conn() as conn:
+        if media_types:
+            return bool(conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM media_items WHERE status IN ('queued', 'processing') AND media_type = ANY(%s))",
+                (list(media_types),),
+            ).fetchone()[0])
+        return bool(conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM media_items WHERE status IN ('queued', 'processing'))"
+        ).fetchone()[0])
+
+
 def _backfill_loop(r: redis.Redis):
-    print("[worker] Background pgvector backfill loop started.")
+    print("[worker] Background pgvector backfill loop started (waits until all transcribing finishes).")
     while True:
         try:
-            if _is_paused(r):
-                time.sleep(4)
+            if _is_paused(r) or _has_pending_media():
+                time.sleep(5)
                 continue
             filled = backfill_missing_embeddings(batch_size=96)
             time.sleep(0.5 if filled else 5)
@@ -458,7 +467,7 @@ def _backfill_loop(r: redis.Redis):
 
 
 def main():
-    print("[worker] InkForge Durable Media & Whisper Worker started (3x parallel books + subtitle fast-path + continuous backfill).")
+    print("[worker] InkForge Durable Media & Whisper Worker started (Books -> Audiobooks/Podcasts -> Video -> Vector Embed).")
     time.sleep(2)
     recover_interrupted_jobs()
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
@@ -472,8 +481,13 @@ def main():
             if _is_paused(r):
                 time.sleep(3)
                 continue
+            if _has_pending_media(("book",)):
+                time.sleep(3)
+                continue
 
-            item_id = claim_next_job(("video", "audiobook"))
+            item_id = claim_next_job(("audiobook",))
+            if item_id is None:
+                item_id = claim_next_job(("video",))
             if item_id is not None:
                 process_job(item_id)
             else:
