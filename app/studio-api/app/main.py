@@ -5364,31 +5364,41 @@ def list_all_unified_jobs(series_id: str = ""):
             for st_name, cnt in conn.execute(f"SELECT status, COUNT(*) FROM media_items m {where} GROUP BY status", params).fetchall():
                 if st_name in media_summary:
                     media_summary[st_name] = int(cnt)
-            vr = conn.execute(
-                f"SELECT COUNT(*), COUNT(embedding) FROM research_chunks m {where}", params
+            tot_row = conn.execute(
+                f"SELECT COALESCE(SUM(chunk_count), 0) FROM media_items m {where}", params
             ).fetchone()
-            if vr:
-                media_summary["total_chunks"] = int(vr[0] or 0)
-                media_summary["embedded_chunks"] = int(vr[1] or 0)
+            total_chunks = int((tot_row[0] if tot_row else 0) or 0)
+            unemb_row = conn.execute(
+                f"SELECT COUNT(*) FROM research_chunks m {where + ' AND ' if where else 'WHERE '}m.embedding IS NULL",
+                params,
+            ).fetchone()
+            unembedded = int((unemb_row[0] if unemb_row else 0) or 0)
+            media_summary["total_chunks"] = max(total_chunks, unembedded)
+            media_summary["embedded_chunks"] = max(0, media_summary["total_chunks"] - unembedded)
 
             rows = conn.execute(
                 f"""
+                WITH top_media AS (
+                    SELECT m.id, m.series_id, m.title, m.source_path, m.media_type, m.status,
+                           m.chunk_count, m.duration_seconds, m.error_message, m.updated_at
+                    FROM media_items m
+                    {where}
+                    ORDER BY
+                        CASE m.status WHEN 'processing' THEN 0 WHEN 'error' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,
+                        CASE WHEN m.status = 'queued' THEN (CASE m.media_type WHEN 'book' THEN 0 WHEN 'audiobook' THEN 1 ELSE 2 END) ELSE 0 END,
+                        CASE WHEN m.status = 'queued' THEN m.id ELSE 0 END ASC,
+                        m.updated_at DESC
+                    LIMIT 80
+                )
                 SELECT m.id, m.series_id, m.title, m.source_path, m.media_type, m.status,
                        m.chunk_count, m.duration_seconds, m.error_message, m.updated_at,
                        COALESCE(c.total_c, 0), COALESCE(c.emb_c, 0)
-                FROM media_items m
-                LEFT JOIN (
-                    SELECT media_item_id, COUNT(*) AS total_c, COUNT(embedding) AS emb_c
-                    FROM research_chunks
-                    GROUP BY media_item_id
-                ) c ON c.media_item_id = m.id
-                {where}
-                ORDER BY
-                    CASE m.status WHEN 'processing' THEN 0 WHEN 'error' THEN 1 WHEN 'queued' THEN 2 ELSE 3 END,
-                    CASE WHEN m.status = 'queued' THEN (CASE m.media_type WHEN 'book' THEN 0 ELSE 1 END) ELSE 0 END,
-                    CASE WHEN m.status = 'queued' THEN m.id ELSE 0 END ASC,
-                    m.updated_at DESC
-                LIMIT 80
+                FROM top_media m
+                LEFT JOIN LATERAL (
+                    SELECT COUNT(*) AS total_c, COUNT(embedding) AS emb_c
+                    FROM research_chunks rc
+                    WHERE rc.media_item_id = m.id
+                ) c ON TRUE
                 """,
                 params,
             ).fetchall()
