@@ -6591,8 +6591,16 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             pass
                         author_voice = _resolve_series_author_voice(s_id)
                         use_voice = author_voice if (not author_voice.startswith("vv_") or vv_ready) else "bf_emma"
+                        if idx == 1:
+                            try:
+                                intro_res = await generate_book_intro_audio(
+                                    BookIntroReq(series_id=s_id, book_id=b_id, voice=use_voice, soundtrack="auto", include_tease=True)
+                                )
+                                completed_items.append(f"Audible Intro -> {intro_res['audio_url']}")
+                            except Exception:
+                                pass
                         ares = await generate_chapter_audio(
-                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice=use_voice, speed=1.0, soundtrack="noir_ambient")
+                            ChapterAudioReq(series_id=s_id, chapter_path=rel_path, voice=use_voice, speed=1.0, soundtrack="auto", cast_mode=True)
                         )
                         completed_items.append(f"Narrated {cf.name} -> {ares['audio_url']} (~{ares['duration_est_min']} min)")
 
@@ -7775,6 +7783,17 @@ UK_NARRATOR_VOICES = [
     {"id": "bm_fable", "label": "Fable (British Male — Characterful)"},
 ]
 
+US_NARRATOR_VOICES = [
+    {"id": "af_heart", "label": "Heart (American Female — Warm Expressive)"},
+    {"id": "af_bella", "label": "Bella (American Female — Smooth Fiction)"},
+    {"id": "af_sarah", "label": "Sarah (American Female — Clear Crisp)"},
+    {"id": "af_nova", "label": "Nova (American Female — Modern Bright)"},
+    {"id": "am_adam", "label": "Adam (American Male — Deep Authoritative)"},
+    {"id": "am_michael", "label": "Michael (American Male — Warm Baritone)"},
+    {"id": "am_onyx", "label": "Onyx (American Male — Dark Noir)"},
+    {"id": "am_echo", "label": "Echo (American Male — Youthful)"},
+]
+
 
 def _markdown_to_spoken_prose(md_text: str) -> str:
     """Strip HTML comments, markdown syntax, and scene dividers into clean spoken audiobook text."""
@@ -7823,7 +7842,16 @@ class ChapterAudioReq(BaseModel):
     chapter_path: str
     voice: Optional[str] = None
     speed: float = 1.0
-    soundtrack: str = "noir_ambient"
+    soundtrack: str = "auto"
+    cast_mode: bool = True
+
+
+class BookIntroReq(BaseModel):
+    series_id: str = "suburban-secrets"
+    book_id: str
+    voice: Optional[str] = None
+    soundtrack: str = "auto"
+    include_tease: bool = True
 
 
 class VoicePreviewReq(BaseModel):
@@ -7853,11 +7881,41 @@ def _resolve_series_author_voice(series_id: str) -> str:
 
 
 SOUNDTRACK_PRESETS = [
+    {"id": "auto", "name": "Auto-Match Book Genre & Mood"},
     {"id": "noir_ambient", "name": "Noir Ambient & Rain (-25dB)"},
     {"id": "tension_pulse", "name": "Thriller Tension Drone (-26dB)"},
     {"id": "warm_acoustic", "name": "Warm Late-Night Room (-26dB)"},
     {"id": "none", "name": "Voice Only (No Soundtrack)"},
 ]
+
+
+def _pick_book_soundtrack(series_id: str, book_id: str, requested: str) -> str:
+    """Resolve 'auto' soundtrack to a book-relevant /srv/media/music track or ambient preset."""
+    req_st = (requested or "auto").strip()
+    if req_st not in ("auto", "book_auto"):
+        return req_st
+    text_blob = ""
+    try:
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        for p in (s_dir / "series-bible.md", s_dir / book_id / "outline.md"):
+            if p.exists():
+                text_blob += " " + p.read_text(encoding="utf-8", errors="ignore")[:2500].lower()
+    except Exception:
+        pass
+    music_dir = Path("/srv/media/music")
+    if music_dir.exists():
+        mood_kw = ["noir", "thriller", "suspense", "piano", "ambient", "dark", "cello", "acoustic", "romance"]
+        active_kw = [k for k in mood_kw if k in text_blob]
+        if active_kw:
+            for mp3 in music_dir.rglob("*.mp3"):
+                low = f"{mp3.parent.name} {mp3.stem}".lower()
+                if any(k in low for k in active_kw):
+                    return str(mp3)
+    if any(w in text_blob for w in ("thriller", "extort", "crime", "murder", "police", "blackmail")):
+        return "tension_pulse"
+    if any(w in text_blob for w in ("romance", "intimate", "warm", "family", "domestic")):
+        return "warm_acoustic"
+    return "noir_ambient"
 
 
 @app.get("/api/audio/soundtracks")
@@ -7993,7 +8051,7 @@ async def list_audio_voices():
         "vibevoice_loaded": vv_loaded,
         "vibevoice_on_demand": True,
         "vibevoice_backend": vv_backend,
-        "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES,
+        "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES + US_NARRATOR_VOICES,
         "tts_url": TTS_BASE_URL,
         "vibevoice_url": vv_url,
     }
@@ -8051,6 +8109,211 @@ async def preview_narrator_voice(req: VoicePreviewReq):
 _VIBEVOICE_CLIENT_LOCK = asyncio.Lock()
 
 
+def _load_character_voice_map(series_id: str) -> Dict[str, str]:
+    """Return {lowercase name/first_name/id: voice_tts_id} for characters with an assigned voice."""
+    out: Dict[str, str] = {}
+    c_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/characters")
+    if not c_dir.exists():
+        return out
+    for f in sorted(c_dir.rglob("*.md")):
+        if f.name.upper() in ("README.MD", "CAST.MD"):
+            continue
+        meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        vid = str(meta.get("voice_tts_id") or "").strip()
+        if not vid:
+            continue
+        for k in (meta.get("id"), meta.get("name"), meta.get("first_name"), f.stem):
+            ks = str(k or "").strip().lower()
+            if ks:
+                out[ks] = vid
+        # Also map "First Last" if name is "Last, First"
+        nm = str(meta.get("name") or "")
+        if "," in nm:
+            parts = [p.strip() for p in nm.split(",", 1)]
+            if len(parts) == 2 and parts[0] and parts[1]:
+                out[f"{parts[1]} {parts[0]}".lower()] = vid
+    return out
+
+
+def _resolve_pov_voice(series_id: str, pov_name: str, fallback_voice: str) -> str:
+    if not pov_name:
+        return fallback_voice
+    cmap = _load_character_voice_map(series_id)
+    low = pov_name.strip().lower()
+    if low in cmap:
+        return cmap[low]
+    first = low.split()[0] if low.split() else ""
+    return cmap.get(first, fallback_voice)
+
+
+async def _segment_cast_dialogue(spoken: str, narrator_voice: str, char_voice_map: Dict[str, str]) -> List[tuple[str, str]]:
+    """Split chapter text into [(voice_id, segment_text)] so character dialogue switches accent/gender."""
+    if not char_voice_map:
+        return [(narrator_voice, spoken)]
+    cast_lines = ", ".join(f"{k}={v}" for k, v in list(char_voice_map.items())[:24])
+    prompt = (
+        "Split the story text below into an ordered JSON array of spoken segments so quoted character dialogue uses that character's voice_id, "
+        "and all narration / unattributed prose uses the narrator voice_id.\n"
+        f"Narrator voice_id: {narrator_voice}\n"
+        f"Character voices: {cast_lines}\n"
+        "Rules: Preserve EVERY word in exact order (do NOT rewrite or drop text). Return ONLY valid JSON: [{\"voice\":\"...\",\"text\":\"...\"}].\n\n"
+        f"TEXT:\n{spoken[:14000]}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=75.0) as client:
+            r = await client.post(
+                f"{LITELLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                json={
+                    "model": "chat-large",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.1,
+                },
+            )
+            r.raise_for_status()
+            raw = r.json()["choices"][0]["message"]["content"].strip()
+            m = re.search(r"\[[\s\S]*\]", raw)
+            if m:
+                arr = json.loads(m.group(0))
+                segs: List[tuple[str, str]] = []
+                valid_voices = {v["id"] for v in (VIBEVOICE_VOICES + UK_NARRATOR_VOICES + US_NARRATOR_VOICES)}
+                for item in arr:
+                    if not isinstance(item, dict):
+                        continue
+                    txt = str(item.get("text") or "").strip()
+                    if not txt:
+                        continue
+                    v = str(item.get("voice") or narrator_voice).strip()
+                    if v not in valid_voices:
+                        v = narrator_voice
+                    if segs and segs[-1][0] == v:
+                        segs[-1] = (v, segs[-1][1] + " " + txt)
+                    else:
+                        segs.append((v, txt))
+                if segs and sum(len(t) for _, t in segs) >= len(spoken[:14000]) * 0.7:
+                    if len(spoken) > 14000:
+                        segs.append((narrator_voice, spoken[14000:]))
+                    return segs
+    except Exception:
+        pass
+    return [(narrator_voice, spoken)]
+
+
+async def _synth_tts_segment(client: httpx.AsyncClient, text: str, voice_id: str, speed: float, vv_endpoint: tuple[str, Dict[str, str], str]) -> bytes:
+    use_vv = voice_id.startswith("vv_")
+    base_url, vv_headers, _ = vv_endpoint if use_vv else (TTS_BASE_URL, {}, "kokoro")
+    model_name = "vibevoice" if use_vv else "kokoro"
+    chunks = _chunk_spoken_text(text, max_chars=(450 if use_vv else 1500))
+    parts: List[bytes] = []
+    for ch in chunks:
+        payload = {
+            "model": model_name,
+            "input": ch,
+            "voice": voice_id,
+            "response_format": "mp3",
+            "speed": max(0.75, min(float(speed or 1.0), 1.35)),
+        }
+        if use_vv:
+            async with _VIBEVOICE_CLIENT_LOCK:
+                r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
+        else:
+            r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
+        r.raise_for_status()
+        parts.append(r.content)
+    return b"".join(parts)
+
+
+def _concat_mp3_parts_ffmpeg(mp3_parts: List[bytes]) -> bytes:
+    if len(mp3_parts) == 1:
+        return mp3_parts[0]
+    if not shutil.which("ffmpeg"):
+        return b"".join(mp3_parts)
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="ink_cat_") as tmp:
+        tmp_dir = Path(tmp)
+        list_file = tmp_dir / "parts.txt"
+        lines = []
+        for idx, data in enumerate(mp3_parts):
+            p = tmp_dir / f"p{idx:04d}.mp3"
+            p.write_bytes(data)
+            lines.append(f"file '{p}'")
+        list_file.write_text("\n".join(lines), encoding="utf-8")
+        out_p = tmp_dir / "joined.mp3"
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:a", "libmp3lame", "-b:a", "128k", str(out_p)],
+            capture_output=True, text=True, timeout=180,
+        )
+        if proc.returncode == 0 and out_p.exists() and out_p.stat().st_size > 500:
+            return out_p.read_bytes()
+    return b"".join(mp3_parts)
+
+
+@app.post("/api/audio/book-intro")
+async def generate_book_intro_audio(req: BookIntroReq):
+    """Generate an Audible-style spoken opening intro (00-intro.mp3) with a 3s music swell."""
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, "Book not found")
+    outline = b_dir / "outline.md"
+    om, _ = parse_frontmatter(outline.read_text(encoding="utf-8", errors="ignore")) if outline.exists() else ({}, "")
+    bible = s_dir / "series-bible.md"
+    sm, _ = parse_frontmatter(bible.read_text(encoding="utf-8", errors="ignore")) if bible.exists() else ({}, "")
+
+    book_title = str(om.get("title") or req.book_id)
+    book_num = om.get("book_number") or ""
+    series_title = str(sm.get("title") or req.series_id.replace("-", " ").title())
+    author = _resolve_series_author(req.series_id, om)
+    voice_id = (req.voice or "").strip()
+    if not voice_id or voice_id == "auto":
+        voice_id = _resolve_series_author_voice(req.series_id)
+    v_label = next((v["label"].split("—")[0].strip() for v in (VIBEVOICE_VOICES + UK_NARRATOR_VOICES + US_NARRATOR_VOICES) if v["id"] == voice_id), voice_id)
+
+    intro_parts = [
+        f"This is {book_title}.",
+        f"Book {book_num} of {series_title}." if book_num else f"Part of {series_title}.",
+        f"Written by {author}. Narrated by {v_label}.",
+    ]
+    tease = str(om.get("jacket_tease") or "").strip()
+    if req.include_tease and tease:
+        intro_parts.append(tease)
+    intro_text = " ".join(intro_parts)
+
+    vv_ep = await _resolve_vibevoice_endpoint()
+    async with httpx.AsyncClient(timeout=240.0) as client:
+        voice_mp3 = await _synth_tts_segment(client, intro_text, voice_id, 1.0, vv_ep)
+
+    st_resolved = _pick_book_soundtrack(req.series_id, req.book_id, req.soundtrack)
+    # Add 2.5s lead-in delay on speech so music swells cleanly before narration starts
+    if shutil.which("ffmpeg") and st_resolved != "none":
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="ink_intro_") as tmp:
+            td = Path(tmp)
+            vp = td / "voice.mp3"
+            dp = td / "delayed.mp3"
+            vp.write_bytes(voice_mp3)
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(vp), "-af", "adelay=2200|2200,apad=pad_dur=1.5", "-c:a", "libmp3lame", "-b:a", "128k", str(dp)],
+                capture_output=True, text=True, timeout=60,
+            )
+            if dp.exists() and dp.stat().st_size > 1000:
+                voice_mp3 = dp.read_bytes()
+    final_mp3 = _mix_soundtrack_ffmpeg(voice_mp3, st_resolved)
+
+    rel_audio = Path(req.series_id) / req.book_id / "00-intro.mp3"
+    pub_out = PUBLISHED_AUDIO_DIR / rel_audio
+    pub_out.parent.mkdir(parents=True, exist_ok=True)
+    pub_out.write_bytes(final_mp3)
+    try:
+        if AUDIOBOOKS_DIR.exists():
+            abs_out = AUDIOBOOKS_DIR / "InkForge" / rel_audio
+            abs_out.parent.mkdir(parents=True, exist_ok=True)
+            abs_out.write_bytes(final_mp3)
+    except Exception:
+        pass
+    return {"ok": True, "audio_url": f"/api/audio/file/{rel_audio.as_posix()}", "voice": voice_id, "soundtrack": st_resolved, "bytes": len(final_mp3)}
+
+
 @app.post("/api/audio/chapter")
 async def generate_chapter_audio(req: ChapterAudioReq):
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
@@ -8065,41 +8328,30 @@ async def generate_chapter_audio(req: ChapterAudioReq):
     voice_id = (req.voice or "").strip()
     if not voice_id or voice_id == "auto":
         voice_id = _resolve_series_author_voice(req.series_id)
-    use_vibevoice = voice_id.startswith("vv_")
-    vv_headers: Dict[str, str] = {}
-    if use_vibevoice:
-        base_url, vv_headers, _ = await _resolve_vibevoice_endpoint()
-    else:
-        base_url = TTS_BASE_URL
-    model_name = "vibevoice" if use_vibevoice else "kokoro"
-    chunks = _chunk_spoken_text(spoken, max_chars=(450 if use_vibevoice else 1500))
-    mp3_parts: List[bytes] = []
-    try:
-        async with httpx.AsyncClient(timeout=(900.0 if use_vibevoice else 180.0)) as client:
-            for ch in chunks:
-                payload = {
-                    "model": model_name,
-                    "input": ch,
-                    "voice": voice_id,
-                    "response_format": "mp3",
-                    "speed": max(0.75, min(float(req.speed or 1.0), 1.35)),
-                }
-                if use_vibevoice:
-                    async with _VIBEVOICE_CLIENT_LOCK:
-                        r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
-                else:
-                    r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
-                r.raise_for_status()
-                mp3_parts.append(r.content)
-    except Exception as e:
-        err_txt = str(e) or repr(e)
-        raise HTTPException(502, f"{'VibeVoice' if use_vibevoice else 'Kokoro'} TTS synthesis failed ({base_url}): {err_txt}")
+    # Switch narrator voice automatically if chapter POV has a dedicated voice_tts_id
+    voice_id = _resolve_pov_voice(req.series_id, str(meta.get("pov") or ""), voice_id)
 
     book_id = next((p for p in Path(req.chapter_path).parts if p.startswith("book-")), "book-1")
+    st_resolved = _pick_book_soundtrack(req.series_id, book_id, req.soundtrack)
+
+    char_voice_map = _load_character_voice_map(req.series_id) if req.cast_mode else {}
+    segments = await _segment_cast_dialogue(spoken, voice_id, char_voice_map) if char_voice_map else [(voice_id, spoken)]
+
+    vv_ep = await _resolve_vibevoice_endpoint()
+    mp3_parts: List[bytes] = []
+    try:
+        async with httpx.AsyncClient(timeout=900.0) as client:
+            for seg_voice, seg_txt in segments:
+                mp3_parts.append(await _synth_tts_segment(client, seg_txt, seg_voice, req.speed, vv_ep))
+    except Exception as e:
+        err_txt = str(e) or repr(e)
+        raise HTTPException(502, f"TTS synthesis failed: {err_txt}")
+
     rel_audio = Path(req.series_id) / book_id / f"{target.stem}.mp3"
     pub_out = PUBLISHED_AUDIO_DIR / rel_audio
     pub_out.parent.mkdir(parents=True, exist_ok=True)
-    audio_bytes = _mix_soundtrack_ffmpeg(b"".join(mp3_parts), req.soundtrack)
+    joined = _concat_mp3_parts_ffmpeg(mp3_parts)
+    audio_bytes = _mix_soundtrack_ffmpeg(joined, st_resolved)
     pub_out.write_bytes(audio_bytes)
 
     abs_path_str = ""
@@ -8113,13 +8365,16 @@ async def generate_chapter_audio(req: ChapterAudioReq):
         pass
 
     words = len(spoken.split())
+    voices_used = sorted({v for v, _ in segments})
     return {
         "ok": True,
         "audio_url": f"/api/audio/file/{rel_audio.as_posix()}",
         "published_path": pub_out.relative_to(PUBLISHED_DIR).as_posix(),
         "audiobookshelf_path": abs_path_str,
-        "voice": req.voice,
-        "chunks": len(chunks),
+        "voice": voice_id,
+        "voices_used": voices_used,
+        "soundtrack": st_resolved,
+        "chunks": len(segments),
         "bytes": len(audio_bytes),
         "duration_est_min": round(words / 150.0, 1),
     }

@@ -587,8 +587,12 @@
             <button id="gwRewriteBtn" class="btn sm" onclick="ghostwriteChapter('rewrite_chapter')" title="Rewrite full chapter in place applying open editor/reader reviews & RAG">🔄 Rewrite Chapter</button>
             <button id="gwEnsembleBtn" class="btn sm" onclick="ensembleMergeChapter()" title="Run chat-large, prose-12b & author-deep in parallel, then compare/contrast & merge via planner-24b">⚖️ Multi-Model Merge</button>
             <button id="gwAudioBtn" class="btn sm" onclick="generateChapterAudio()" title="Generate studio audiobook MP3 via VibeVoice / Kokoro TTS">🎧 Narrate</button>
-            <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:210px;" title="Narrator Voice (VibeVoice & Kokoro)">
-              <optgroup label="VibeVoice (High-Quality Studio)">
+            <button id="gwIntroBtn" class="btn sm" onclick="generateBookIntroAudio()" title="Generate Audible-style 00-intro.mp3 with music swell">🎬 Book Intro</button>
+            <label style="font-size:0.76rem;color:var(--muted);display:flex;align-items:center;gap:4px;" title="Switch accents &amp; genders automatically for character dialogue">
+              <input type="checkbox" id="ttsCastMode" checked /> 🎭 Cast
+            </label>
+            <select id="ttsVoiceSelect" style="padding:5px 8px;font-size:0.78rem;max-width:210px;" title="Narrator Voice (VibeVoice &amp; Kokoro)">
+              <optgroup label="VibeVoice Studio">
                 <option value="vv_emma">VibeVoice Emma (Expressive F)</option>
                 <option value="vv_grace">VibeVoice Grace (Warm F)</option>
                 <option value="vv_carter">VibeVoice Carter (Thriller M)</option>
@@ -596,17 +600,33 @@
                 <option value="vv_frank">VibeVoice Frank (Grounded M)</option>
                 <option value="vv_mike">VibeVoice Mike (Natural M)</option>
               </optgroup>
-              <optgroup label="Kokoro (Fast British CPU)">
-                <option value="bf_emma">Emma (UK F · Gemma)</option>
-                <option value="bf_isabella">Isabella (UK F · Croft)</option>
+              <optgroup label="Kokoro — British Female">
+                <option value="bf_emma">Emma (UK F)</option>
+                <option value="bf_isabella">Isabella (UK F · Deep)</option>
                 <option value="bf_alice">Alice (UK F · Literary)</option>
-                <option value="bf_lily">Lily (UK F · Intimate)</option>
-                <option value="bm_george">George (UK M · Vance)</option>
+                <option value="bf_lily">Lily (UK F · Soft)</option>
+              </optgroup>
+              <optgroup label="Kokoro — British Male">
+                <option value="bm_george">George (UK M · Refined)</option>
                 <option value="bm_lewis">Lewis (UK M · Midlands)</option>
                 <option value="bm_daniel">Daniel (UK M · Thriller)</option>
+                <option value="bm_fable">Fable (UK M · Characterful)</option>
+              </optgroup>
+              <optgroup label="Kokoro — American Female">
+                <option value="af_heart">Heart (US F · Warm)</option>
+                <option value="af_bella">Bella (US F · Smooth)</option>
+                <option value="af_sarah">Sarah (US F · Clear)</option>
+                <option value="af_nova">Nova (US F · Bright)</option>
+              </optgroup>
+              <optgroup label="Kokoro — American Male">
+                <option value="am_adam">Adam (US M · Deep)</option>
+                <option value="am_michael">Michael (US M · Baritone)</option>
+                <option value="am_onyx">Onyx (US M · Noir)</option>
+                <option value="am_echo">Echo (US M · Youthful)</option>
               </optgroup>
             </select>
             <select id="ttsSoundtrackSelect" style="padding:5px 8px;font-size:0.78rem;max-width:190px;" title="Background Audiobook Soundtrack">
+              <option value="auto">🎵 Auto-Match Book Mood</option>
               <option value="noir_ambient">🌧️ Noir Ambient Underscore</option>
               <option value="tension_pulse">🎻 Thriller Tension Drone</option>
               <option value="warm_acoustic">🕯️ Warm Late-Night Room</option>

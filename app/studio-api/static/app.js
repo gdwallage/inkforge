@@ -1205,7 +1205,7 @@ function captureCurrentPageInput(kind) {
       if (el) st.meta[f] = el.value;
     });
   } else if (page.type === "overview") {
-    ["name", "age", "role", "parent_id", "location_type", "lighting_kelvin", "where_it_is", "from_type", "from_id", "relation", "to_type", "to_id", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
+    ["name", "age", "role", "voice_tts_id", "parent_id", "location_type", "lighting_kelvin", "where_it_is", "from_type", "from_id", "relation", "to_type", "to_id", "character_a", "character_b", "title", "scope", "status"].forEach(f => {
       const el = container.querySelector(`[data-field="${f}"]`) || container.querySelector(`#f_${f}`);
       if (el) st.meta[f] = el.value.trim();
     });
@@ -1243,10 +1243,41 @@ function paintEntityPage(kind, isNew = false) {
   let pageHtml = "";
   if (curPage.type === "overview") {
     if (kind === "characters") {
+      const charVoices = [
+        ["", "Default (Follow Book / Author Narrator)"],
+        ["vv_emma", "VibeVoice Emma (Expressive F)"],
+        ["vv_grace", "VibeVoice Grace (Warm F)"],
+        ["vv_carter", "VibeVoice Carter (Thriller M)"],
+        ["vv_davis", "VibeVoice Davis (Noir M)"],
+        ["vv_frank", "VibeVoice Frank (Grounded M)"],
+        ["vv_mike", "VibeVoice Mike (Natural M)"],
+        ["bf_emma", "Kokoro Emma (British F)"],
+        ["bf_isabella", "Kokoro Isabella (British F · Deep)"],
+        ["bf_alice", "Kokoro Alice (British F · Literary)"],
+        ["bf_lily", "Kokoro Lily (British F · Soft)"],
+        ["bm_george", "Kokoro George (British M · Refined)"],
+        ["bm_lewis", "Kokoro Lewis (British M · Midlands)"],
+        ["bm_daniel", "Kokoro Daniel (British M · Thriller)"],
+        ["bm_fable", "Kokoro Fable (British M)"],
+        ["af_heart", "Kokoro Heart (American F)"],
+        ["af_bella", "Kokoro Bella (American F)"],
+        ["af_sarah", "Kokoro Sarah (American F)"],
+        ["am_adam", "Kokoro Adam (American M)"],
+        ["am_michael", "Kokoro Michael (American M)"],
+        ["am_onyx", "Kokoro Onyx (American M · Noir)"],
+      ];
+      const vOpts = charVoices.map(([id, lbl]) => `<option value="${id}" ${(m.voice_tts_id || "") === id ? "selected" : ""}>${esc(lbl)}</option>`).join("");
       pageHtml = `<div class="form-grid">
         <div class="field full"><label>Character Name</label><input id="f_name" value="${escAttr(m.name)}" /></div>
         <div class="field"><label>Age</label><input id="f_age" value="${escAttr(m.age)}" /></div>
         <div class="field"><label>Role in Series</label><input id="f_role" value="${escAttr(m.role)}" /></div>
+        <div class="field full">
+          <label>Audiobook Cast Voice (Accent &amp; Gender for Dialogue / POV)</label>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="charVoiceSelect" data-field="voice_tts_id" style="flex:1;">${vOpts}</select>
+            <button class="btn sm" type="button" onclick="auditionCharacterVoice()">🔊 Audition</button>
+          </div>
+        </div>
       </div>
       <div style="color:var(--muted);font-size:0.86rem;margin-top:8px;">Use the tabs above (<strong>Public Face</strong>, <strong>Secret Life & Desires</strong>, <strong>Voice</strong>, <strong>Arc</strong>, <strong>Backstory</strong>) to write full-page collateral for your AI author.</div>`;
     } else if (kind === "locations") {
@@ -2220,21 +2251,59 @@ async function ensembleMergeChapter() {
   }
 }
 
+async function auditionCharacterVoice() {
+  const vid = document.getElementById("charVoiceSelect")?.value;
+  if (!vid) return toast("Pick a character voice first");
+  toast(`Generating audition for ${vid}...`);
+  const res = await api("/api/audio/preview", { method: "POST", body: JSON.stringify({ voice: vid }) });
+  if (res.url) {
+    const a = new Audio(res.url + "?t=" + Date.now());
+    a.play().catch(() => toast("Click again to allow audio playback"));
+  }
+}
+
+async function generateBookIntroAudio() {
+  if (!currentBookId) return toast("Select a specific Book first (not All Books)");
+  const btn = document.getElementById("gwIntroBtn");
+  const orig = btn ? btn.textContent : "";
+  const voice = document.getElementById("ttsVoiceSelect")?.value || "vv_emma";
+  const soundtrack = document.getElementById("ttsSoundtrackSelect")?.value || "auto";
+  if (btn) { btn.disabled = true; btn.textContent = "🎬 Building..."; }
+  try {
+    const res = await api("/api/audio/book-intro", {
+      method: "POST",
+      body: JSON.stringify({ series_id: currentSeriesId, book_id: currentBookId, voice, soundtrack, include_tease: true }),
+    });
+    toast(`Audible Book Intro created (${res.soundtrack})!`);
+    const player = document.getElementById("chapterAudioPlayer");
+    if (player && res.audio_url) {
+      player.src = res.audio_url + "?t=" + Date.now();
+      player.style.display = "block";
+      player.play().catch(() => {});
+    }
+  } catch (e) {
+    toast("Book Intro error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = orig; }
+  }
+}
+
 async function generateChapterAudio() {
   if (!currentFilePath) return toast("Select a chapter first");
   const btn = document.getElementById("gwAudioBtn");
   const origLabel = btn ? btn.textContent : "";
   const voice = document.getElementById("ttsVoiceSelect")?.value || "vv_emma";
-  const soundtrack = document.getElementById("ttsSoundtrackSelect")?.value || "noir_ambient";
+  const soundtrack = document.getElementById("ttsSoundtrackSelect")?.value || "auto";
+  const cast_mode = !!document.getElementById("ttsCastMode")?.checked;
   if (btn) { btn.disabled = true; btn.textContent = "🎧 Queuing..."; }
   try {
     await saveCurrentFile();
     const res = await api("/api/audio/chapter-job", {
       method: "POST",
-      body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0, soundtrack }),
+      body: JSON.stringify({ series_id: currentSeriesId, chapter_path: currentFilePath, voice, speed: 1.0, soundtrack, cast_mode }),
     });
     const engine = voice.startsWith("vv_") ? "VibeVoice" : "Kokoro";
-    toast(`${engine} narration (${voice}) queued (no timeout)! Watch Background Jobs.`);
+    toast(`${engine} narration (${voice}${cast_mode ? " + Cast" : ""}) queued! Watch Background Jobs.`);
     if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
   } catch (e) {
     toast("Audiobook TTS error: " + e.message);
