@@ -191,46 +191,54 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
                 str(wav_path),
             ]
-            proc = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=600)
+            proc = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=900)
             if proc.returncode != 0:
                 err_tail = proc.stderr[-500:]
                 if "does not contain any stream" in err_tail.lower() or "no audio" in err_tail.lower():
                     return "", _probe_duration(path)
                 raise RuntimeError(f"ffmpeg failed: {err_tail}")
 
-        with wave.open(str(wav_path), "rb") as wf:
-            frames = wf.readframes(wf.getnframes())
-            audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
-            duration = wf.getnframes() / float(wf.getframerate() or 16000)
-
         model = get_whisper()
-        segments, info = model.transcribe(
-            audio,
-            beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "1")),
-            condition_on_previous_text=False,
-            repetition_penalty=1.15,
-            no_repeat_ngram_size=3,
-            no_speech_threshold=0.75,
-            log_prob_threshold=-1.2,
-            compression_ratio_threshold=2.2,
-            vad_filter=True,
-            vad_parameters={
-                "threshold": 0.28,
-                "min_speech_duration_ms": 200,
-                "min_silence_duration_ms": 600,
-                "speech_pad_ms": 400,
-            },
-        )
         lines = []
         last_txt = ""
-        for seg in segments:
-            txt = seg.text.strip()
-            if not txt or txt.lower() == last_txt.lower():
-                continue
-            last_txt = txt
-            m1, s1 = divmod(int(seg.start), 60)
-            lines.append(f"[{m1:02d}:{s1:02d}] {txt}")
-        return "\n".join(lines), float(getattr(info, "duration", duration) or duration)
+        with wave.open(str(wav_path), "rb") as wf:
+            sr = int(wf.getframerate() or 16000)
+            total_frames = wf.getnframes()
+            duration = total_frames / float(sr)
+            chunk_frames = sr * 600  # 10-minute slices (~38 MB peak RAM per slice)
+            processed_frames = 0
+            while processed_frames < total_frames:
+                frames = wf.readframes(chunk_frames)
+                if not frames:
+                    break
+                audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+                offset_sec = processed_frames / float(sr)
+                processed_frames += len(audio)
+                segments, _info = model.transcribe(
+                    audio,
+                    beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "1")),
+                    condition_on_previous_text=False,
+                    repetition_penalty=1.15,
+                    no_repeat_ngram_size=3,
+                    no_speech_threshold=0.75,
+                    log_prob_threshold=-1.2,
+                    compression_ratio_threshold=2.2,
+                    vad_filter=True,
+                    vad_parameters={
+                        "threshold": 0.28,
+                        "min_speech_duration_ms": 200,
+                        "min_silence_duration_ms": 600,
+                        "speech_pad_ms": 400,
+                    },
+                )
+                for seg in segments:
+                    txt = seg.text.strip()
+                    if not txt or txt.lower() == last_txt.lower():
+                        continue
+                    last_txt = txt
+                    m1, s1 = divmod(int(offset_sec + seg.start), 60)
+                    lines.append(f"[{m1:02d}:{s1:02d}] {txt}")
+        return "\n".join(lines), float(duration)
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> List[str]:

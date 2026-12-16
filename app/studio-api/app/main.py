@@ -7250,7 +7250,9 @@ def sync_media_library(req: SyncMediaReq):
     requeued = 0
     skipped = 0
     pruned = 0
+    deduped_hardlinks = 0
     seen_on_disk: set[str] = set()
+    seen_inodes: set[tuple[int, int]] = set()
     with get_conn() as conn:
         existing = {
             r[0]: (r[1], r[2])
@@ -7260,7 +7262,12 @@ def sync_media_library(req: SyncMediaReq):
             base = MEDIA_DIR / folder
             if not base.exists() or not base.is_dir():
                 continue
-            for item in base.rglob("*"):
+            # Visit canonical folders before GoogleDrive_Export so Calibre paths win hard-link dedup
+            candidates = sorted(
+                base.rglob("*"),
+                key=lambda p: (1 if "GoogleDrive_Export" in p.parts else 0, p.as_posix()),
+            )
+            for item in candidates:
                 if not item.is_file():
                     continue
                 rel_parts = item.relative_to(base).parts
@@ -7268,6 +7275,15 @@ def sync_media_library(req: SyncMediaReq):
                     continue
                 mtype = _classify_media(item)
                 if not mtype:
+                    continue
+                try:
+                    st_stat = item.stat()
+                    ino_key = (st_stat.st_dev, st_stat.st_ino)
+                    if ino_key in seen_inodes:
+                        deduped_hardlinks += 1
+                        continue
+                    seen_inodes.add(ino_key)
+                except OSError:
                     continue
                 rel = item.relative_to(MEDIA_DIR).as_posix()
                 seen_on_disk.add(rel)
@@ -7305,6 +7321,7 @@ def sync_media_library(req: SyncMediaReq):
         "added": added,
         "requeued_errors": requeued,
         "pruned_missing": pruned,
+        "deduped_hardlinks": deduped_hardlinks,
         "skipped_existing": skipped,
     }
 
