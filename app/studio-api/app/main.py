@@ -551,7 +551,7 @@ def _run_git_in(repo_dir: Path, args: List[str]) -> str:
     env["GIT_COMMITTER_NAME"] = GIT_AUTHOR_NAME
     env["GIT_COMMITTER_EMAIL"] = GIT_AUTHOR_EMAIL
     proc = subprocess.run(
-        ["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir)] + args,
+        ["git", "-c", "gc.auto=0", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir)] + args,
         capture_output=True,
         text=True,
         env=env,
@@ -3832,6 +3832,88 @@ def _split_chapter_into_scenes(body: str, fallback_title: str = "", chapter_num:
     return heading_line, beat_comment, raw_scenes, had_explicit_breaks
 
 
+def _load_rolling_summaries(book_dir: Path, current_stem: str, limit: int = 2) -> str:
+    """Return the last `limit` chapter summaries preceding `current_stem` from summaries.json."""
+    sum_file = book_dir / "summaries.json"
+    if not sum_file.exists():
+        return ""
+    try:
+        data = json.loads(sum_file.read_text(encoding="utf-8", errors="ignore"))
+        items = data.get("summaries") or []
+    except Exception:
+        return ""
+    prior = [s for s in items if s.get("chapter") and s.get("chapter") < current_stem]
+    if not prior:
+        return ""
+    return "\n".join(f"- **{s.get('chapter')} ({s.get('title', '')})**: {s.get('summary', '')}" for s in prior[-limit:])
+
+
+def _upsert_chapter_summary(book_dir: Path, ch_stem: str, title: str, prose: str) -> None:
+    """Persist a compact ~150-word rolling summary for `ch_stem` in summaries.json."""
+    try:
+        clean = re.sub(r"<!--[\s\S]*?-->", " ", prose)
+        clean = re.sub(r"^#+\s+.*$", "", clean, flags=re.MULTILINE)
+        words = clean.split()
+        if len(words) < 40:
+            return
+        head = " ".join(words[:75])
+        tail = " ".join(words[-75:]) if len(words) > 150 else ""
+        snippet = f"{head} ... {tail}".strip() if tail else head
+        sum_file = book_dir / "summaries.json"
+        data = {"summaries": []}
+        if sum_file.exists():
+            try:
+                loaded = json.loads(sum_file.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("summaries"), list):
+                    data = loaded
+            except Exception:
+                pass
+        existing = [s for s in data["summaries"] if s.get("chapter") != ch_stem]
+        existing.append({"chapter": ch_stem, "title": title, "words": len(words), "summary": snippet})
+        existing.sort(key=lambda x: x.get("chapter", ""))
+        data["summaries"] = existing
+        sum_file.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _collect_active_character_dossiers(series_id: str, haystack: str, pov_name: str = "", max_chars: int = 6) -> str:
+    """Load full voice, secrets & current_state ONLY for characters mentioned in this chapter/beats."""
+    c_dir = safe_subpath(BOOKS_DIR, f"{series_id}/kb/characters")
+    if not c_dir.exists():
+        return ""
+    pov_low = (pov_name or "").lower()
+    matched = []
+    for f in sorted(c_dir.rglob("*.md")):
+        if f.name.upper() in ("README.MD", "CAST.MD"):
+            continue
+        meta, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+        cid = str(meta.get("id") or f.stem)
+        display = str(meta.get("name") or cid)
+        tokens = [
+            str(meta.get("first_name") or "").strip(),
+            str(meta.get("surname") or "").strip(),
+            str(meta.get("nickname") or "").strip(),
+            display,
+        ]
+        tokens = [t for t in tokens if len(t) >= 4]
+        if not any(re.search(rf"\b{re.escape(t)}\b", haystack, flags=re.IGNORECASE) for t in tokens):
+            continue
+        is_pov = 0 if (pov_low and any(t.lower() in pov_low for t in tokens)) else 1
+        parts = [f"### {display} ({meta.get('role', '')})"]
+        if meta.get("voice"):
+            parts.append(f"- Voice: {str(meta['voice']).strip()[:300]}")
+        if meta.get("public_face"):
+            parts.append(f"- Public: {str(meta['public_face']).strip()[:260]}")
+        if meta.get("secret_life"):
+            parts.append(f"- Secrets: {str(meta['secret_life']).strip()[:280]}")
+        if meta.get("current_state"):
+            parts.append(f"- Current State: {json.dumps(meta['current_state'], default=str)[:260]}")
+        matched.append((is_pov, display, "\n".join(parts)))
+    matched.sort(key=lambda x: (x[0], x[1]))
+    return "\n\n".join(txt for _, _, txt in matched[:max_chars])
+
+
 async def _prepare_ghostwrite_context(
     series_id: str,
     chapter_path: str,
@@ -3857,6 +3939,13 @@ async def _prepare_ghostwrite_context(
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
     sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(series_id, compact=True))
     target = safe_subpath(BOOKS_DIR, chapter_path)
+    active_haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), direction or "", body[-3500:]])
+    active_dossiers = _collect_active_character_dossiers(series_id, active_haystack, pov_name=str(meta.get("pov") or ""))
+    if active_dossiers:
+        sys_parts.append("=== ACTIVE CHARACTER DOSSIERS (IN THIS CHAPTER) ===\n" + active_dossiers)
+    rolling_sums = _load_rolling_summaries(target.parent.parent, target.stem, limit=2)
+    if rolling_sums:
+        sys_parts.append("=== ROLLING PRIOR CHAPTER SUMMARIES ===\n" + rolling_sums)
     cont_win = _build_chapter_continuity_window(target)
     if cont_win:
         sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
@@ -3988,7 +4077,15 @@ async def ai_ghostwrite(req: GhostwriteReq):
 
     selected_model = req.model
     if not selected_model or selected_model == "smart":
-        selected_model = "author-deep" if (req.heat_level >= 3 or req.action in {"paragraphs", "full_scene", "rewrite_ending"}) else "planner-deep"
+        if req.heat_level >= 3:
+            # 12GB-VRAM uncensored specialist on predator (qwen3.5-abliterated:9b)
+            selected_model = "creative"
+        elif req.action in {"paragraphs", "full_scene", "rewrite_ending", "rewrite_chapter"}:
+            # 12GB-VRAM 100%-GPU standard prose model on predator (gemma4:latest)
+            selected_model = "chat-large"
+        else:
+            # 12GB-VRAM 100%-GPU structured planner/reasoning on predator (qwen2.5:14b-instruct-q4_K_M)
+            selected_model = "planner-deep"
 
     all_skills = {s["id"]: s for s in discover_skills()}
     skill_blocks = [
@@ -4082,12 +4179,56 @@ async def ai_ghostwrite(req: GhostwriteReq):
             joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
             header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
             prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(rewritten_scenes)
+
+            # Cyclic Continuity Gate (Block 4): fast PASS / 1 targeted fix check before returning
+            continuity_gate = "SKIPPED"
+            try:
+                async with httpx.AsyncClient(timeout=120.0) as gclient:
+                    gresp = await gclient.post(
+                        f"{LITELLM_BASE_URL}/chat/completions",
+                        headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                        json={
+                            "model": "planner-deep",
+                            "messages": [
+                                {"role": "system", "content": "You are a strict Continuity Editor. Check the chapter against the active character dossiers, POV, secrets, and Ground Rules. Reply ONLY with 'PASS' if clean, or a numbered list of concrete continuity errors."},
+                                {"role": "user", "content": f"CONTEXT:\n{sys_blob[:6000]}\n\nCHAPTER:\n{prose[:12000]}"},
+                            ],
+                            "temperature": 0.1,
+                        },
+                    )
+                    gresp.raise_for_status()
+                    gate_out = gresp.json()["choices"][0]["message"]["content"].strip()
+                    if gate_out.upper().startswith("PASS"):
+                        continuity_gate = "PASS"
+                    else:
+                        continuity_gate = "FIXED"
+                        fresp = await gclient.post(
+                            f"{LITELLM_BASE_URL}/chat/completions",
+                            headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
+                            json={
+                                "model": selected_model,
+                                "messages": [
+                                    {"role": "system", "content": sys_blob},
+                                    {"role": "user", "content": f"Fix ONLY these continuity issues without shortening prose:\n{gate_out}\n\nCHAPTER:\n{prose}"},
+                                ],
+                                "temperature": 0.55,
+                            },
+                        )
+                        fresp.raise_for_status()
+                        fixed = fresp.json()["choices"][0]["message"]["content"].strip()
+                        if len(fixed.split()) >= max(300, int(len(prose.split()) * 0.7)):
+                            prose = fixed
+            except Exception:
+                pass
+
+            _upsert_chapter_summary(target.parent.parent, target.stem, str(meta.get("title") or target.stem), prose)
             _record_ghostwrite_audit({
                 "series_id": req.series_id,
                 "chapter_path": req.chapter_path,
                 "action": req.action,
                 "model_requested": selected_model,
                 "model_used": model_used_name,
+                "continuity_gate": continuity_gate,
                 "duration_s": round(time.time() - t_start, 2),
                 "sys_chars": len(sys_blob),
                 "prompt_tokens": tot_prompt_toks,
