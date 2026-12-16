@@ -8020,6 +8020,70 @@ async def _resolve_vibevoice_endpoint() -> tuple[str, Dict[str, str], str]:
     return VIBEVOICE_BASE_URL, {}, "cpu"
 
 
+_CUSTOM_VOICES_DIR = Path(os.getenv("WORKSPACE_DIR", "/workspace")) / "voices"
+
+
+def _load_custom_voices() -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    if not _CUSTOM_VOICES_DIR.exists():
+        return out
+    for jf in sorted(_CUSTOM_VOICES_DIR.glob("vv_custom_*.json")):
+        try:
+            meta = json.loads(jf.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(meta, dict) and meta.get("id"):
+                out.append(meta)
+        except Exception:
+            pass
+    return out
+
+
+def _shape_audio_ffmpeg(audio_bytes: bytes, pitch_semitones: float = 0.0, speed: float = 1.0, warmth: str = "neutral", out_fmt: str = "mp3") -> bytes:
+    if not shutil.which("ffmpeg"):
+        return audio_bytes
+    if abs(pitch_semitones) < 0.05 and abs(speed - 1.0) < 0.02 and warmth == "neutral" and out_fmt == "mp3":
+        return audio_bytes
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="ink_vshape_") as tmp:
+        td = Path(tmp)
+        inp = td / "in.mp3"
+        out = td / f"out.{out_fmt}"
+        inp.write_bytes(audio_bytes)
+        filters = []
+        sr = 24000
+        if abs(pitch_semitones) >= 0.05:
+            factor = 2.0 ** (max(-6.0, min(6.0, pitch_semitones)) / 12.0)
+            inv = 1.0 / factor
+            filters.append(f"asetrate={int(sr * factor)},aresample={sr},atempo={inv:.4f}")
+        spd = max(0.75, min(1.35, float(speed or 1.0)))
+        if abs(spd - 1.0) >= 0.02:
+            filters.append(f"atempo={spd:.4f}")
+        if warmth == "warm":
+            filters.append("equalizer=f=180:t=q:w=1.2:g=3.5,equalizer=f=4500:t=q:w=1.5:g=-2.5")
+        elif warmth == "crisp":
+            filters.append("equalizer=f=220:t=q:w=1.2:g=-2.0,equalizer=f=3200:t=q:w=1.5:g=3.5")
+        af = ",".join(filters) if filters else "anull"
+        cmd = ["ffmpeg", "-y", "-i", str(inp), "-af", af, "-ar", str(sr), "-ac", "1"]
+        if out_fmt == "mp3":
+            cmd += ["-c:a", "libmp3lame", "-b:a", "128k"]
+        else:
+            cmd += ["-c:a", "pcm_s16le"]
+        cmd.append(str(out))
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode == 0 and out.exists() and out.stat().st_size > 500:
+            return out.read_bytes()
+    return audio_bytes
+
+
+class CustomVoiceCreateReq(BaseModel):
+    name: str
+    source: str = "kokoro"  # kokoro | media
+    base_voice: str = "bm_lewis"
+    media_path: str = ""
+    pitch_semitones: float = 0.0
+    speed: float = 1.0
+    warmth: str = "neutral"  # neutral | warm | crisp
+
+
 @app.get("/api/audio/voices")
 async def list_audio_voices():
     kokoro_online = False
@@ -8044,6 +8108,7 @@ async def list_audio_voices():
                     vv_loaded = bool(vr.json().get("loaded"))
     except Exception:
         pass
+    custom = _load_custom_voices()
     return {
         "online": kokoro_online or vv_online,
         "kokoro_online": kokoro_online,
@@ -8051,10 +8116,106 @@ async def list_audio_voices():
         "vibevoice_loaded": vv_loaded,
         "vibevoice_on_demand": True,
         "vibevoice_backend": vv_backend,
-        "voices": VIBEVOICE_VOICES + UK_NARRATOR_VOICES + US_NARRATOR_VOICES,
+        "custom_voices": custom,
+        "voices": custom + VIBEVOICE_VOICES + UK_NARRATOR_VOICES + US_NARRATOR_VOICES,
         "tts_url": TTS_BASE_URL,
         "vibevoice_url": vv_url,
     }
+
+
+@app.post("/api/audio/voices/custom")
+async def create_custom_voice(req: CustomVoiceCreateReq):
+    """Auto-create and lock a custom voice from a Kokoro accent+shaping or a /srv/media audiobook sample (no manual WAV upload)."""
+    slug = _slugify(req.name, 40)
+    if not slug:
+        raise HTTPException(400, "Voice name is required")
+    vid = f"vv_custom_{slug}"
+    _CUSTOM_VOICES_DIR.mkdir(parents=True, exist_ok=True)
+    wav_path = _CUSTOM_VOICES_DIR / f"{vid}.wav"
+    json_path = _CUSTOM_VOICES_DIR / f"{vid}.json"
+
+    sample_sentence = "Rain tapped against the window as Detective Croft turned the brass key and stepped into the quiet hall."
+    if req.source == "media":
+        cand: Optional[Path] = None
+        if req.media_path.strip():
+            p = safe_subpath(MEDIA_DIR, req.media_path.strip())
+            if p.exists() and p.is_file():
+                cand = p
+        if cand is None:
+            for folder in ("audiobooks", "podcasts"):
+                d = MEDIA_DIR / folder
+                if d.exists():
+                    for f in d.rglob("*"):
+                        if f.is_file() and f.suffix.lower() in {".mp3", ".m4b", ".m4a", ".wav"}:
+                            cand = f
+                            break
+                if cand:
+                    break
+        if not cand:
+            raise HTTPException(404, "No audio file found in /srv/media/audiobooks or podcasts")
+        if not shutil.which("ffmpeg"):
+            raise HTTPException(500, "ffmpeg is required to sample audio")
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-ss", "45", "-t", "12", "-i", str(cand), "-vn", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", str(wav_path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        if proc.returncode != 0 or not wav_path.exists():
+            raise HTTPException(502, f"Failed to extract reference clip: {proc.stderr[-300:]}")
+        raw_mp3 = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(wav_path), "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"],
+            capture_output=True, timeout=30,
+        ).stdout
+        shaped_wav = _shape_audio_ffmpeg(raw_mp3, req.pitch_semitones, req.speed, req.warmth, out_fmt="wav")
+        wav_path.write_bytes(shaped_wav)
+        source_desc = cand.relative_to(MEDIA_DIR).as_posix()
+    else:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            r = await client.post(
+                f"{TTS_BASE_URL}/audio/speech",
+                json={"model": "kokoro", "input": sample_sentence, "voice": req.base_voice or "bm_lewis", "response_format": "mp3", "speed": 1.0},
+            )
+            r.raise_for_status()
+        shaped_wav = _shape_audio_ffmpeg(r.content, req.pitch_semitones, req.speed, req.warmth, out_fmt="wav")
+        wav_path.write_bytes(shaped_wav)
+        source_desc = req.base_voice or "bm_lewis"
+
+    meta = {
+        "id": vid,
+        "label": f"Custom: {req.name.strip()} ({source_desc})",
+        "name": req.name.strip(),
+        "source": req.source,
+        "base_voice": req.base_voice or "bm_lewis",
+        "source_desc": source_desc,
+        "pitch_semitones": float(req.pitch_semitones),
+        "speed": float(req.speed),
+        "warmth": req.warmth,
+        "ref_wav": wav_path.name,
+    }
+    json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    # Pre-cache preview MP3
+    preview_mp3 = _shape_audio_ffmpeg(
+        (await preview_narrator_voice(VoicePreviewReq(voice=vid, text=sample_sentence))) and b"" or b"",
+    ) if False else None
+    cache_file = PUBLISHED_AUDIO_DIR / "_previews" / f"{vid}.mp3"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.which("ffmpeg"):
+        mp3_bytes = subprocess.run(
+            ["ffmpeg", "-y", "-i", str(wav_path), "-c:a", "libmp3lame", "-b:a", "128k", "-f", "mp3", "pipe:1"],
+            capture_output=True, timeout=30,
+        ).stdout
+        if mp3_bytes:
+            cache_file.write_bytes(mp3_bytes)
+    return {"ok": True, "voice": meta, "preview_url": f"/api/audio/file/_previews/{vid}.mp3"}
+
+
+@app.delete("/api/audio/voices/custom/{voice_id}")
+def delete_custom_voice(voice_id: str):
+    vid = re.sub(r"[^a-zA-Z0-9_-]", "", voice_id)
+    for ext in (".json", ".wav"):
+        p = _CUSTOM_VOICES_DIR / f"{vid}{ext}"
+        if p.exists():
+            p.unlink()
+    return {"deleted": True, "id": vid}
 
 
 @app.post("/api/audio/preview")
@@ -8072,6 +8233,13 @@ async def preview_narrator_voice(req: VoicePreviewReq):
             "bytes": cache_file.stat().st_size,
         }
     sample_text = custom_text or "Rain tapped the glass as she turned the final page."
+    if voice_id.startswith("vv_custom_"):
+        vv_ep = await _resolve_vibevoice_endpoint()
+        async with httpx.AsyncClient(timeout=180.0) as client:
+            content = await _synth_tts_segment(client, sample_text[:500], voice_id, 1.0, vv_ep)
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_file.write_bytes(content)
+        return {"ok": True, "url": f"/api/audio/file/_previews/{voice_id}.mp3", "voice": voice_id, "cached": False, "bytes": len(content)}
     use_vv = voice_id.startswith("vv_")
     vv_headers: Dict[str, str] = {}
     if use_vv:
@@ -8200,6 +8368,40 @@ async def _segment_cast_dialogue(spoken: str, narrator_voice: str, char_voice_ma
 
 
 async def _synth_tts_segment(client: httpx.AsyncClient, text: str, voice_id: str, speed: float, vv_endpoint: tuple[str, Dict[str, str], str]) -> bytes:
+    if voice_id.startswith("vv_custom_"):
+        meta_file = _CUSTOM_VOICES_DIR / f"{voice_id}.json"
+        wav_file_p = _CUSTOM_VOICES_DIR / f"{voice_id}.wav"
+        cmeta = json.loads(meta_file.read_text(encoding="utf-8", errors="ignore")) if meta_file.exists() else {}
+        if vv_endpoint[2] == "predator_gpu" and wav_file_p.exists():
+            try:
+                import base64
+                ref_b64 = base64.b64encode(wav_file_p.read_bytes()).decode("ascii")
+                base_url, vv_headers, _ = vv_endpoint
+                chunks = _chunk_spoken_text(text, max_chars=450)
+                parts: List[bytes] = []
+                for ch in chunks:
+                    payload = {
+                        "model": "vibevoice",
+                        "input": ch,
+                        "voice": voice_id,
+                        "response_format": "mp3",
+                        "speed": max(0.75, min(float(speed or 1.0), 1.35)),
+                        "reference_wav_b64": ref_b64,
+                    }
+                    async with _VIBEVOICE_CLIENT_LOCK:
+                        r = await client.post(f"{base_url}/audio/speech", headers=vv_headers, json=payload)
+                    r.raise_for_status()
+                    parts.append(r.content)
+                return b"".join(parts)
+            except Exception as exc:
+                print(f"[TTS] Predator Option A clone fallback for {voice_id}: {exc}")
+        base_v = str(cmeta.get("base_voice") or "bm_lewis")
+        pitch = float(cmeta.get("pitch_semitones") or 0.0)
+        c_spd = float(cmeta.get("speed") or 1.0) * float(speed or 1.0)
+        warmth = str(cmeta.get("warmth") or "neutral")
+        raw_mp3 = await _synth_tts_segment(client, text, base_v, 1.0, vv_endpoint)
+        return _shape_audio_ffmpeg(raw_mp3, pitch, c_spd, warmth, out_fmt="mp3")
+
     use_vv = voice_id.startswith("vv_")
     base_url, vv_headers, _ = vv_endpoint if use_vv else (TTS_BASE_URL, {}, "kokoro")
     model_name = "vibevoice" if use_vv else "kokoro"

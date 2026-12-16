@@ -237,6 +237,7 @@ async function init() {
   await loadSkills();
   await refreshSeriesCatalog();
   syncSeriesAuthorVoice();
+  await loadCustomVoicesIntoSelects();
   await loadWorkflowPlan();
   await loadDashboard();
   renderPipelineView();
@@ -651,6 +652,7 @@ async function onSeriesChange(newSeriesId) {
   activeEntityId.plotlines = null;
   await refreshSeriesCatalog();
   syncSeriesAuthorVoice();
+  await loadCustomVoicesIntoSelects();
   await loadWorkflowPlan();
   await reloadActiveView();
   toast("Switched series");
@@ -1245,6 +1247,7 @@ function paintEntityPage(kind, isNew = false) {
     if (kind === "characters") {
       const charVoices = [
         ["", "Default (Follow Book / Author Narrator)"],
+        ...(typeof cachedCustomVoices !== "undefined" ? cachedCustomVoices.map(c => [c.id, `🔒 ${c.label || c.name || c.id}`]) : []),
         ["vv_emma", "VibeVoice Emma (Expressive F)"],
         ["vv_grace", "VibeVoice Grace (Warm F)"],
         ["vv_carter", "VibeVoice Carter (Thriller M)"],
@@ -2249,6 +2252,96 @@ async function ensembleMergeChapter() {
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = origLabel; }
   }
+}
+
+let cachedCustomVoices = [];
+
+async function loadCustomVoicesIntoSelects() {
+  try {
+    const res = await api("/api/audio/voices");
+    const custom = res.custom_voices || [];
+    cachedCustomVoices = custom;
+    const sel = document.getElementById("ttsVoiceSelect");
+    if (sel) {
+      let grp = sel.querySelector('optgroup[label="Locked Custom Voices"]');
+      if (!grp && custom.length) {
+        grp = document.createElement("optgroup");
+        grp.label = "Locked Custom Voices";
+        sel.prepend(grp);
+      }
+      if (grp) {
+        grp.innerHTML = custom.map(c => `<option value="${escAttr(c.id)}">${esc(c.label)}</option>`).join("");
+      }
+    }
+    const charSel = document.getElementById("charVoiceSelect");
+    if (charSel) {
+      const curVal = charSel.value;
+      let cgrp = charSel.querySelector('optgroup[label="Locked Custom Voices"]');
+      if (!cgrp && custom.length) {
+        cgrp = document.createElement("optgroup");
+        cgrp.label = "Locked Custom Voices";
+        charSel.insertBefore(cgrp, charSel.children[1] || null);
+      }
+      if (cgrp) {
+        cgrp.innerHTML = custom.map(c => `<option value="${escAttr(c.id)}">${esc(`🔒 ${c.label || c.name || c.id}`)}</option>`).join("");
+        if (curVal) charSel.value = curVal;
+      }
+    }
+    const listEl = document.getElementById("cvSavedList");
+    if (listEl) {
+      listEl.innerHTML = custom.length ? custom.map(c => `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:0.82rem;padding:6px 8px;border:1px solid var(--border);border-radius:6px;">
+          <span>🔒 <strong>${esc(c.name || c.id)}</strong> <span style="color:var(--muted);">(${esc(c.source_desc || c.base_voice)})</span></span>
+          <span style="display:flex;gap:6px;">
+            <button class="btn sm" onclick="new Audio('/api/audio/file/_previews/${escAttr(c.id)}.mp3?t='+Date.now()).play()">🔊</button>
+            <button class="btn danger sm" onclick="deleteCustomVoice('${escAttr(c.id)}')">🗑️</button>
+          </span>
+        </div>
+      `).join("") : `<div style="color:var(--muted);font-size:0.8rem;">No custom locked voices yet.</div>`;
+    }
+  } catch {}
+}
+
+function openCustomVoiceModal() {
+  document.getElementById("customVoiceModal")?.classList.add("open");
+  loadCustomVoicesIntoSelects();
+}
+
+function closeCustomVoiceModal() {
+  document.getElementById("customVoiceModal")?.classList.remove("open");
+}
+
+async function createAndLockCustomVoice() {
+  const name = (document.getElementById("cvName")?.value || "").trim();
+  if (!name) return toast("Enter a name for the custom voice");
+  const btn = document.getElementById("cvSaveBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Creating..."; }
+  try {
+    const res = await api("/api/audio/voices/custom", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        source: document.getElementById("cvSource")?.value || "kokoro",
+        base_voice: document.getElementById("cvBaseVoice")?.value || "bm_lewis",
+        media_path: document.getElementById("cvMediaPath")?.value || "",
+        pitch_semitones: parseFloat(document.getElementById("cvPitch")?.value || "0"),
+        speed: parseFloat(document.getElementById("cvSpeed")?.value || "1.0"),
+        warmth: document.getElementById("cvWarmth")?.value || "neutral",
+      }),
+    });
+    toast(`Locked custom voice: ${res.voice.label}`);
+    await loadCustomVoicesIntoSelects();
+    if (res.preview_url) new Audio(res.preview_url + "?t=" + Date.now()).play().catch(() => {});
+  } catch (e) {
+    toast("Custom voice error: " + e.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔒 Create & Lock Voice"; }
+  }
+}
+
+async function deleteCustomVoice(id) {
+  await api(`/api/audio/voices/custom/${encodeURIComponent(id)}`, { method: "DELETE" });
+  loadCustomVoicesIntoSelects();
 }
 
 async function auditionCharacterVoice() {

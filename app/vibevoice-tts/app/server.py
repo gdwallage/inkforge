@@ -156,6 +156,47 @@ class SpeechReq(BaseModel):
     voice: str = "emma"
     response_format: str = "mp3"
     speed: float = 1.0
+    reference_wav_b64: str = ""
+
+
+_clone_model = None
+_clone_processor = None
+_clone_error: str | None = None
+
+
+def _ensure_clone_loaded():
+    global _clone_model, _clone_processor, _clone_error
+    if _clone_model is not None and _clone_processor is not None:
+        return
+    import os
+    clone_model_id = os.getenv("VIBEVOICE_CLONE_MODEL", "microsoft/VibeVoice-1.5B")
+    with _model_lock:
+        if _clone_model is not None and _clone_processor is not None:
+            return
+        try:
+            from vibevoice.modular.modeling_vibevoice_inference import VibeVoiceForConditionalGenerationInference
+            from vibevoice.processor.vibevoice_processor import VibeVoiceProcessor
+            _clone_processor = VibeVoiceProcessor.from_pretrained(clone_model_id)
+            dtype = torch.bfloat16 if _DEVICE == "cuda" else torch.float32
+            try:
+                _clone_model = VibeVoiceForConditionalGenerationInference.from_pretrained(
+                    clone_model_id,
+                    torch_dtype=dtype,
+                    device_map=_DEVICE,
+                    attn_implementation="sdpa",
+                )
+            except Exception:
+                _clone_model = VibeVoiceForConditionalGenerationInference.from_pretrained(
+                    clone_model_id,
+                    torch_dtype=dtype,
+                    device_map=_DEVICE,
+                )
+            _clone_model.eval()
+            _clone_model.set_ddpm_inference_steps(num_steps=10)
+            _clone_error = None
+        except Exception as exc:
+            _clone_error = str(exc)
+            raise HTTPException(500, f"Failed to load VibeVoice clone model ({clone_model_id}): {exc}")
 
 
 @app.post("/v1/audio/speech")
@@ -165,38 +206,79 @@ def synthesize(req: SpeechReq):
         raise HTTPException(400, "Empty input text")
     global _last_used_at
     _last_used_at = time.monotonic()
-    _ensure_loaded()
-    _last_used_at = time.monotonic()
 
-    voices = _discover_voices()
-    v_key = (req.voice or "emma").lower().replace("vv_", "").strip()
-    v_path = voices.get(v_key) or voices.get("emma") or next(iter(voices.values()), None)
-    if not v_path or not v_path.exists():
-        raise HTTPException(404, f"Voice preset not found: {req.voice}")
+    clean_script = text.replace("’", "'").replace("“", '"').replace("”", '"')
 
-    with _model_lock:
-        if v_key not in _voice_cache:
-            _voice_cache[v_key] = torch.load(v_path, map_location=_DEVICE, weights_only=False)
-        cached_prompt = _voice_cache[v_key]
+    if req.reference_wav_b64:
+        import base64
+        import tempfile
+        from pathlib import Path
+        _ensure_clone_loaded()
+        _last_used_at = time.monotonic()
+        try:
+            ref_bytes = base64.b64decode(req.reference_wav_b64)
+        except Exception as exc:
+            raise HTTPException(400, f"Invalid reference_wav_b64: {exc}")
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+            tf.write(ref_bytes)
+            ref_path = tf.name
+        try:
+            formatted_text = f"Speaker 1: {clean_script}"
+            with _model_lock:
+                inputs = _clone_processor(
+                    text=[formatted_text],
+                    voice_samples=[[ref_path]],
+                    padding=True,
+                    return_tensors="pt",
+                    return_attention_mask=True,
+                )
+                inputs = {k: (v.to(_DEVICE) if isinstance(v, torch.Tensor) else v) for k, v in inputs.items()}
+                outputs = _clone_model.generate(
+                    **inputs,
+                    max_new_tokens=None,
+                    cfg_scale=CFG_SCALE,
+                    tokenizer=_clone_processor.tokenizer,
+                    generation_config={"do_sample": False},
+                    verbose=False,
+                    is_prefill=True,
+                )
+        finally:
+            try:
+                Path(ref_path).unlink(missing_ok=True)
+            except Exception:
+                pass
+    else:
+        _ensure_loaded()
+        _last_used_at = time.monotonic()
 
-        clean_script = text.replace("’", "'").replace("“", '"').replace("”", '"')
-        inputs = _processor.process_input_with_cached_prompt(
-            text=clean_script,
-            cached_prompt=cached_prompt,
-            padding=True,
-            return_tensors="pt",
-            return_attention_mask=True,
-        )
-        inputs = {k: (v.to(_DEVICE) if isinstance(v, torch.Tensor) else v) for k, v in inputs.items()}
-        outputs = _model.generate(
-            **inputs,
-            max_new_tokens=None,
-            cfg_scale=CFG_SCALE,
-            tokenizer=_processor.tokenizer,
-            generation_config={"do_sample": False},
-            verbose=False,
-            all_prefilled_outputs=copy.deepcopy(cached_prompt),
-        )
+        voices = _discover_voices()
+        v_key = (req.voice or "emma").lower().replace("vv_", "").strip()
+        v_path = voices.get(v_key) or voices.get("emma") or next(iter(voices.values()), None)
+        if not v_path or not v_path.exists():
+            raise HTTPException(404, f"Voice preset not found: {req.voice}")
+
+        with _model_lock:
+            if v_key not in _voice_cache:
+                _voice_cache[v_key] = torch.load(v_path, map_location=_DEVICE, weights_only=False)
+            cached_prompt = _voice_cache[v_key]
+
+            inputs = _processor.process_input_with_cached_prompt(
+                text=clean_script,
+                cached_prompt=cached_prompt,
+                padding=True,
+                return_tensors="pt",
+                return_attention_mask=True,
+            )
+            inputs = {k: (v.to(_DEVICE) if isinstance(v, torch.Tensor) else v) for k, v in inputs.items()}
+            outputs = _model.generate(
+                **inputs,
+                max_new_tokens=None,
+                cfg_scale=CFG_SCALE,
+                tokenizer=_processor.tokenizer,
+                generation_config={"do_sample": False},
+                verbose=False,
+                all_prefilled_outputs=copy.deepcopy(cached_prompt),
+            )
 
     if not outputs.speech_outputs or outputs.speech_outputs[0] is None:
         raise HTTPException(500, "VibeVoice produced no audio output")
