@@ -157,7 +157,7 @@ def _probe_duration(path: Path) -> float:
 
 def _try_extract_subtitles(path: Path) -> Optional[tuple[str, float]]:
     """Fast-path: read sidecar .srt/.vtt or embedded text subtitle stream without running Whisper."""
-    for ext in (".srt", ".en.srt", ".vtt", ".en.vtt"):
+    for ext in (".srt", ".en.srt", ".eng.srt", ".en-US.srt", ".en-GB.srt", ".vtt", ".en.vtt", ".eng.vtt", ".en-US.vtt", ".en-GB.vtt"):
         cand = path.with_suffix(ext) if ext.count(".") == 1 else path.parent / f"{path.stem}{ext}"
         if cand.exists():
             parsed = _parse_srt_or_vtt(cand.read_text(encoding="utf-8", errors="ignore"))
@@ -192,8 +192,8 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
         return sub_hit
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "audio.wav"
-        # Speech-clarity audio preprocessing: strip rumble/hiss, denoise, and dynamically lift quiet/whispered dialogue
-        af_chain = "highpass=f=85,lowpass=f=7800,afftdn=nf=-25,dynaudnorm=f=150:g=15:p=0.9"
+        # Fast speech prep: strip rumble/hiss and trim silence (>0.6s) to feed less audio into STT
+        af_chain = "highpass=f=85,lowpass=f=7800,silenceremove=stop_periods=-1:stop_duration=0.6:stop_threshold=-38dB"
         cmd = [
             "ffmpeg", "-y", "-i", str(path),
             "-vn", "-af", af_chain,
@@ -231,8 +231,10 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
                 offset_sec = processed_frames / float(sr)
                 processed_frames += len(audio)
+                lang = os.getenv("WHISPER_LANGUAGE", "en").strip() or None
                 segments, _info = model.transcribe(
                     audio,
+                    language=lang,
                     beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "1")),
                     condition_on_previous_text=False,
                     repetition_penalty=1.15,
