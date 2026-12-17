@@ -59,14 +59,19 @@ def get_whisper() -> WhisperModel:
         dev = WHISPER_DEVICE.lower().strip()
         comp = WHISPER_COMPUTE.strip()
         if dev in {"cuda", "auto"}:
-            try:
-                cuda_comp = "int8_float16" if comp in {"int8", ""} else comp
-                print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} (cuda/{cuda_comp})...")
-                _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device="cuda", compute_type=cuda_comp)
-                print(f"[worker] ✓ faster-whisper loaded on CUDA ({cuda_comp}).")
-                return _whisper_model
-            except Exception as e:
-                print(f"[worker] CUDA load failed ({e}); falling back to cpu/int8...")
+            candidates = []
+            for c in [comp, "float16", "int8", "float32"]:
+                if c and c not in candidates:
+                    candidates.append(c)
+            for cuda_comp in candidates:
+                try:
+                    print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} (cuda/{cuda_comp})...")
+                    _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device="cuda", compute_type=cuda_comp)
+                    print(f"[worker] ✓ faster-whisper loaded on CUDA ({cuda_comp}).")
+                    return _whisper_model
+                except Exception as e:
+                    print(f"[worker] CUDA {cuda_comp} unsupported ({e})")
+            print("[worker] All CUDA compute types failed; falling back to cpu/int8...")
         print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} (cpu/int8)...")
         _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device="cpu", compute_type="int8")
     return _whisper_model
