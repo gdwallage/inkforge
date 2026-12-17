@@ -66,6 +66,41 @@ services:
     - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
     - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
     - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
+    - WORKER_MODE=cpu
+    - MEDIA_DIR=/srv/media
+    volumes:
+    - /srv/media:/srv/media:ro
+    networks:
+    - zone_internal
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+        - node.hostname == ubuntu-server
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2G
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 15s
+      restart_policy:
+        condition: any
+        delay: 5s
+  worker_transcriber:
+    image: inkforge-worker:latest
+    environment:
+    - POSTGRES_HOST=${POSTGRES_HOST:-databases_postgres}
+    - POSTGRES_PORT=${POSTGRES_PORT:-5432}
+    - POSTGRES_DB=${POSTGRES_DB:-inkforge}
+    - POSTGRES_USER=${POSTGRES_USER:-postgres}
+    - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    - REDIS_URL=${REDIS_URL:-redis://databases_redis:6379/3}
+    - WORKER_MODE=transcribe
     - WHISPER_MODEL=${WHISPER_MODEL:-small}
     - WHISPER_DEVICE=${WHISPER_DEVICE:-cuda}
     - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}

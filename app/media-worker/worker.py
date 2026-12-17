@@ -32,6 +32,7 @@ MEDIA_DIR = Path(os.getenv("MEDIA_DIR", "/srv/media"))
 WHISPER_MODEL_NAME = os.getenv("WHISPER_MODEL", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
+WORKER_MODE = os.getenv("WORKER_MODE", "all").lower().strip()  # all | cpu | transcribe
 
 _whisper_model: Optional[WhisperModel] = None
 
@@ -307,15 +308,26 @@ def embed_chunks_batch(texts: List[str], batch_size: int = 24) -> List[Optional[
 
 
 def recover_interrupted_jobs():
-    """On worker boot, return any interrupted 'processing' rows back to 'queued'."""
+    """On worker boot, return interrupted 'processing' rows owned by this WORKER_MODE back to 'queued'."""
     try:
+        types = None
+        if WORKER_MODE == "cpu":
+            types = ["book"]
+        elif WORKER_MODE == "transcribe":
+            types = ["audiobook", "video"]
         with get_conn() as conn:
-            cur = conn.execute(
-                "UPDATE media_items SET status = 'queued', updated_at = NOW() WHERE status = 'processing' RETURNING id"
-            )
+            if types:
+                cur = conn.execute(
+                    "UPDATE media_items SET status = 'queued', updated_at = NOW() WHERE status = 'processing' AND media_type = ANY(%s) RETURNING id",
+                    (types,),
+                )
+            else:
+                cur = conn.execute(
+                    "UPDATE media_items SET status = 'queued', updated_at = NOW() WHERE status = 'processing' RETURNING id"
+                )
             recovered = cur.fetchall()
             if recovered:
-                print(f"[worker] Recovered {len(recovered)} interrupted job(s) back to queued.")
+                print(f"[worker] Recovered {len(recovered)} interrupted job(s) back to queued (mode={WORKER_MODE}).")
     except Exception as e:
         print(f"[worker] Recovery check warning: {e}")
 
@@ -486,14 +498,19 @@ def _backfill_loop(r: redis.Redis):
 
 
 def main():
-    print("[worker] InkForge Durable Media & Whisper Worker started (Books -> Audiobooks/Podcasts -> Video -> Vector Embed).")
+    print(f"[worker] InkForge Worker started (mode={WORKER_MODE}).")
     time.sleep(2)
     recover_interrupted_jobs()
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
-    for i in range(1, 4):
-        threading.Thread(target=_book_worker_loop, args=(i, r), daemon=True).start()
-    threading.Thread(target=_backfill_loop, args=(r,), daemon=True).start()
+    if WORKER_MODE in {"all", "cpu"}:
+        for i in range(1, 4):
+            threading.Thread(target=_book_worker_loop, args=(i, r), daemon=True).start()
+        threading.Thread(target=_backfill_loop, args=(r,), daemon=True).start()
+
+    if WORKER_MODE == "cpu":
+        while True:
+            time.sleep(30)
 
     while True:
         try:
