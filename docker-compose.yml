@@ -67,8 +67,10 @@ services:
     - LITELLM_BASE_URL=${LITELLM_BASE_URL:-http://litellm:4000/v1}
     - LITELLM_API_KEY=${LITELLM_API_KEY:-sk-local-gateway-key}
     - WHISPER_MODEL=${WHISPER_MODEL:-small}
-    - WHISPER_DEVICE=${WHISPER_DEVICE:-cpu}
-    - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8}
+    - WHISPER_DEVICE=${WHISPER_DEVICE:-cuda}
+    - WHISPER_COMPUTE_TYPE=${WHISPER_COMPUTE_TYPE:-int8_float16}
+    - NVIDIA_VISIBLE_DEVICES=all
+    - NVIDIA_DRIVER_CAPABILITIES=all
     - MEDIA_DIR=/srv/media
     volumes:
     - /srv/media:/srv/media:ro
@@ -79,11 +81,12 @@ services:
       replicas: 1
       placement:
         constraints:
-        - node.hostname == ubuntu-server
+        - node.hostname == media-server
+        - node.labels.gpu == true
       resources:
         limits:
-          cpus: '2.0'
-          memory: 4G
+          cpus: '4.0'
+          memory: 6G
         reservations:
           cpus: '0.25'
           memory: 512M

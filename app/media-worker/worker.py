@@ -55,8 +55,19 @@ def get_conn():
 def get_whisper() -> WhisperModel:
     global _whisper_model
     if _whisper_model is None:
-        print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} ({WHISPER_DEVICE}/{WHISPER_COMPUTE})...")
-        _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device=WHISPER_DEVICE, compute_type=WHISPER_COMPUTE)
+        dev = WHISPER_DEVICE.lower().strip()
+        comp = WHISPER_COMPUTE.strip()
+        if dev in {"cuda", "auto"}:
+            try:
+                cuda_comp = "int8_float16" if comp in {"int8", ""} else comp
+                print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} (cuda/{cuda_comp})...")
+                _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device="cuda", compute_type=cuda_comp)
+                print(f"[worker] ✓ faster-whisper loaded on CUDA ({cuda_comp}).")
+                return _whisper_model
+            except Exception as e:
+                print(f"[worker] CUDA load failed ({e}); falling back to cpu/int8...")
+        print(f"[worker] Loading faster-whisper model={WHISPER_MODEL_NAME} (cpu/int8)...")
+        _whisper_model = WhisperModel(WHISPER_MODEL_NAME, device="cpu", compute_type="int8")
     return _whisper_model
 
 
