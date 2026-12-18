@@ -3244,7 +3244,7 @@ async def elaborate_entity(req: ElaborateEntityReq):
         + f"Elaboration Goal:\n{req.instruction}"
     )
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -3440,7 +3440,7 @@ async def run_ai(req: AIGenerateReq):
         user_msg += f"\nCurrent Chapter / Draft Text:\n{txt}"
 
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -3497,7 +3497,7 @@ async def ai_seed_series(req: SeedSeriesReq):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -3654,7 +3654,7 @@ async def ai_seed_book_outline(req: SeedBookOutlineReq):
         f"Goal: {req.direction}"
     )
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -3703,7 +3703,7 @@ async def ai_plan_chapters(req: PlanChaptersReq):
     user_prompt = f"Book Title: {o_meta.get('title', req.book_id)}\n\nBook Outline:\n{o_body[:6000]}"
 
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -4138,7 +4138,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
         tot_prompt_toks = 0
         tot_comp_toks = 0
         try:
-            async with httpx.AsyncClient(timeout=240.0) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
                 for s_idx, scene_txt in enumerate(raw_scenes, start=1):
                     scene_prompt = (
                         f"Task: Re-write and expand Scene {s_idx} of {len(raw_scenes)} for '{meta.get('title', target.stem)}'.\n"
@@ -4259,7 +4259,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
     )
 
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
@@ -5154,7 +5154,7 @@ async def _run_books_chapters_upload_job(
     job = AUGMENT_JOBS[job_id]
     try:
         user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED MATERIAL ({title}) ===\n{combined[:22000]}"
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             res = await _apply_dynamic_book_chapter_ops(client, series_id, title, user_mat, effective_model, slug, job=job)
         bc, cc = res["books"], res["chapters"]
         lines = [
@@ -5231,7 +5231,7 @@ async def _run_augment_job(
         if len(combined) > 16000:
             segments = _chunk_large_text(combined, chunk_size=11000, overlap=250)[:10]
             digests = []
-            async with httpx.AsyncClient(timeout=240.0) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
                 for idx, seg in enumerate(segments, start=1):
                     job["progress"] = f"Distilling large input batch {idx}/{len(segments)} with {effective_model}..."
                     r = await client.post(
@@ -5288,7 +5288,7 @@ async def _run_augment_job(
 
         report = [f"Archived raw input -> kb/research/{slug}.md ({total_words:,} words)"]
 
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             # PASS 1/6: Series Bible & Themes
             is_master_replace = any(
                 kw in f"{title} {instruction}".lower()
@@ -6395,18 +6395,30 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             if job_id in CANCELLED_JOBS:
                                 break
                             job["progress"] = f"Ghostwriting {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem}) · Segment {seg}/{segs}..."
-                            res = await ai_ghostwrite(
-                                GhostwriteReq(
-                                    series_id=s_id,
-                                    chapter_path=rel_path,
-                                    action="paragraphs",
-                                    direction=f"Segment {seg} of {segs} for this chapter. Follow the chapter beat sheet cleanly and obey all Ground Rules.",
-                                    heat_level=heat,
-                                    model=req.model or "smart",
-                                    skill_ids=wf_plan.get("stage_4_author", []),
-                                    include_research=True,
-                                )
-                            )
+                            res = None
+                            last_err = None
+                            for _attempt in range(1, 4):
+                                try:
+                                    res = await ai_ghostwrite(
+                                        GhostwriteReq(
+                                            series_id=s_id,
+                                            chapter_path=rel_path,
+                                            action="paragraphs",
+                                            direction=f"Segment {seg} of {segs} for this chapter. Follow the chapter beat sheet cleanly and obey all Ground Rules.",
+                                            heat_level=heat,
+                                            model=req.model or "smart",
+                                            skill_ids=wf_plan.get("stage_4_author", []),
+                                            include_research=True,
+                                        )
+                                    )
+                                    break
+                                except Exception as _ge:
+                                    last_err = _ge
+                                    if _attempt < 3 and job_id not in CANCELLED_JOBS:
+                                        job["progress"] = f"Ghostwriting {b_id} · Ch {idx}/{len(ch_files)} · Segment {seg}/{segs} (retry {_attempt}/2 after timeout)..."
+                                        await asyncio.sleep(5 * _attempt)
+                            if res is None:
+                                raise last_err
                             raw_now = cf.read_text(encoding="utf-8", errors="ignore")
                             m_now, b_now = parse_frontmatter(raw_now)
                             new_b = (b_now.rstrip() + "\n\n" + res["prose"]).lstrip()
@@ -6831,7 +6843,7 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
             "plotlines": 'Extract ALL new AND enriched plotlines & threads. Return ONLY a JSON array: [{"title":"","scope":"Series/Book 1","status":"active","book_numbers":[1,2],"characters":"","locations":"","first_appears":"","payoff":"","notes":""}]',
         }
         job["progress"] = f"Processing {target_kind} from '{title}' with {effective_model}..."
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             items = await _llm_json_array(client, effective_model, prompts[target_kind] + "\n\n" + existing_ctx, user_mat)
 
         created, enriched = 0, 0
@@ -7373,7 +7385,7 @@ async def distill_media_to_collateral(req: DistillMediaReq):
     if not text.strip():
         raise HTTPException(400, "Item has no extracted text/transcript yet")
     try:
-        async with httpx.AsyncClient(timeout=240.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(420.0, connect=15.0)) as client:
             resp = await client.post(
                 f"{LITELLM_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
