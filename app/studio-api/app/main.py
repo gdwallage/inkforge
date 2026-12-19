@@ -8712,6 +8712,21 @@ def _read_author_persona(a_dir: Path) -> Dict[str, Any]:
     }
 
 
+def _calc_age_from_dob(dob_str: str, fallback: str = "") -> str:
+    s = str(dob_str or "").strip()
+    if s:
+        try:
+            from datetime import date, datetime, timezone
+            b = date.fromisoformat(s[:10])
+            today = datetime.now(timezone.utc).date()
+            years = today.year - b.year - ((today.month, today.day) < (b.month, b.day))
+            if 0 <= years <= 120:
+                return str(years)
+        except Exception:
+            pass
+    return str(fallback or "").strip()
+
+
 @app.get("/api/authors")
 def list_authors(series_id: str = ""):
     AUTHORS_DIR.mkdir(parents=True, exist_ok=True)
@@ -8723,10 +8738,13 @@ def list_authors(series_id: str = ""):
         linked = [str(s) for s in (item["meta"].get("linked_series") or [])]
         if series_id and series_id not in linked:
             continue
+        dob_val = str(item["meta"].get("dob") or "").strip()
+        age_val = _calc_age_from_dob(dob_val, item["meta"].get("age", ""))
         authors.append({
             "id": item["id"],
             "pen_name": item["meta"].get("pen_name") or item["id"],
-            "age": item["meta"].get("age", ""),
+            "dob": dob_val,
+            "age": age_val,
             "location": item["meta"].get("location", ""),
             "linked_series": linked,
             "avatar_url": item["avatar_url"],
@@ -8748,12 +8766,15 @@ def get_author(author_id: str):
     a_dir = safe_subpath(AUTHORS_DIR, author_id)
     if not (a_dir / "persona.md").exists():
         raise HTTPException(404, "Author persona not found")
-    return _read_author_persona(a_dir)
+    item = _read_author_persona(a_dir)
+    item["meta"]["age"] = _calc_age_from_dob(item["meta"].get("dob", ""), item["meta"].get("age", ""))
+    return item
 
 
 class AuthorSaveReq(BaseModel):
     pen_name: str
     pronouns: str = "She / Her"
+    dob: str = ""
     age: str = ""
     location: str = ""
     linked_series: List[str] = []
@@ -8779,7 +8800,7 @@ def create_author(req: AuthorSaveReq):
         "id": slug,
         "pen_name": req.pen_name,
         "pronouns": req.pronouns,
-        "age": req.age,
+        "dob": req.dob.strip(),
         "location": req.location,
         "linked_series": req.linked_series,
         "avatar_image": req.avatar_image,
@@ -8808,7 +8829,7 @@ def update_author(author_id: str, req: AuthorSaveReq):
         "id": author_id,
         "pen_name": req.pen_name,
         "pronouns": req.pronouns,
-        "age": req.age,
+        "dob": req.dob.strip(),
         "location": req.location,
         "linked_series": req.linked_series,
         "avatar_image": req.avatar_image,

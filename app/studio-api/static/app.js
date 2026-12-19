@@ -4062,6 +4062,28 @@ function switchAuthorTab(tab) {
   if (g) g.style.display = isGallery ? "flex" : "none";
 }
 
+function calcAgeFromDob(dobStr, fallbackAge) {
+  const s = String(dobStr || "").trim();
+  if (s) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (m) {
+      const y = parseInt(m[1], 10), mo = parseInt(m[2], 10), d = parseInt(m[3], 10);
+      const now = new Date();
+      let age = now.getUTCFullYear() - y;
+      if ((now.getUTCMonth() + 1) < mo || ((now.getUTCMonth() + 1) === mo && now.getUTCDate() < d)) age--;
+      if (age >= 0 && age <= 120) return String(age);
+    }
+  }
+  return String(fallbackAge || "").trim();
+}
+
+function updateAuthorAgeDisplay(fallbackAge) {
+  const dob = document.getElementById("authDob")?.value || "";
+  const age = calcAgeFromDob(dob, fallbackAge);
+  const el = document.getElementById("authAgeCalc");
+  if (el) el.textContent = age ? `Age: ${age}` : "Age: —";
+}
+
 async function selectAuthor(aid) {
   currentAuthorId = aid;
   const sel = document.getElementById("authorSelect");
@@ -4080,7 +4102,8 @@ async function selectAuthor(aid) {
   const h = m.handles || {};
   document.getElementById("authPenName").value = m.pen_name || aid;
   document.getElementById("authPronouns").value = m.pronouns || "";
-  document.getElementById("authAge").value = m.age || "";
+  document.getElementById("authDob").value = m.dob || "";
+  updateAuthorAgeDisplay(m.age || "");
   document.getElementById("authLocation").value = m.location || "";
   document.getElementById("authLinkedSeries").value = (m.linked_series || []).join(", ");
   document.getElementById("authSubstackName").value = m.substack_name || "";
@@ -4132,7 +4155,7 @@ async function saveAuthor() {
     body: JSON.stringify({
       pen_name: document.getElementById("authPenName").value.trim(),
       pronouns: document.getElementById("authPronouns").value.trim(),
-      age: document.getElementById("authAge").value.trim(),
+      dob: document.getElementById("authDob").value.trim(),
       location: document.getElementById("authLocation").value.trim(),
       linked_series: linked,
       avatar_image: (authorsList.find(a => a.id === currentAuthorId)?.avatar_image) || "author_profile_helena_drake.png",

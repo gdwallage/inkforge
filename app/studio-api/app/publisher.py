@@ -274,10 +274,21 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                 av_dest = authors_out_dir / f"{aid}{av_src.suffix.lower()}"
                 shutil.copy2(av_src, av_dest)
                 avatar_url = f"/authors/{av_dest.name}?v={int(av_src.stat().st_mtime)}"
+            dob_s = str(am.get("dob") or "").strip()
+            calc_age = str(am.get("age") or "")
+            if dob_s:
+                try:
+                    from datetime import date
+                    bd = date.fromisoformat(dob_s[:10])
+                    td = datetime.now(timezone.utc).date()
+                    calc_age = str(td.year - bd.year - ((td.month, td.day) < (bd.month, bd.day)))
+                except Exception:
+                    pass
             catalog_authors.append({
                 "id": aid,
                 "pen_name": pen,
-                "age": str(am.get("age") or ""),
+                "dob": dob_s,
+                "age": calc_age,
                 "location": str(am.get("location") or ""),
                 "tagline": str(am.get("substack_tagline") or ""),
                 "bio": bio,

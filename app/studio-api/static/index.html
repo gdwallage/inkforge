@@ -811,7 +811,8 @@
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <input id="authPenName" style="flex:2;min-width:140px;" placeholder="Pen Name (e.g. Helena Drake)" />
                 <input id="authPronouns" style="flex:1;min-width:85px;" placeholder="Pronouns" />
-                <input id="authAge" style="width:68px;" placeholder="Age" />
+                <input id="authDob" type="date" style="width:140px;" title="Date of Birth" onchange="updateAuthorAgeDisplay()" />
+                <span id="authAgeCalc" style="align-self:center;font-size:0.8rem;color:var(--muted);padding:0 6px;white-space:nowrap;">Age: —</span>
               </div>
               <input id="authLocation" style="width:100%;box-sizing:border-box;" placeholder="Location / Roots" />
               <input id="authLinkedSeries" style="width:100%;box-sizing:border-box;" placeholder="Linked Series IDs (comma-separated, e.g. suburban-secrets)" />
