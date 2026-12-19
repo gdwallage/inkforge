@@ -84,6 +84,7 @@
       <button class="rail-btn" data-view="authoring">4 · Detail Authoring</button>
       <button class="rail-btn" data-view="editorial">5 · Editorial &amp; Polish</button>
       <button class="rail-btn" data-view="review">6 · Reader Review</button>
+      <button class="rail-btn" data-view="visuals">🎨 Cover &amp; Chapter Images</button>
     </nav>
 
     <div class="rail-footer">
@@ -966,6 +967,49 @@
       </div>
     </section>
 
+    <!-- BOOK-SCOPED: COVER & CHAPTER IMAGES -->
+    <section id="view-visuals" class="view">
+      <div class="detail-pane" style="grid-column:1 / -1;">
+        <div class="detail-inner" style="overflow-y:auto;padding-right:4px;max-width:1100px;">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+              <h3>🎨 Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="btn primary sm" onclick="generateVisualPack(true)">🎨 Generate Cover + ALL Chapter Images</button>
+                <button class="btn sm" onclick="generateVisualPack(false)">🎨 Generate Cover, Tease &amp; Synopsis</button>
+                <button class="btn sm" onclick="loadBookVisuals()">↻ Refresh Gallery</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;">
+              <div id="coverPreviewBox" style="width:180px;flex-shrink:0;text-align:center;">
+                <div style="width:180px;height:270px;border-radius:10px;border:1px dashed var(--border-strong);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.8rem;">No Cover Yet</div>
+              </div>
+              <div style="flex:1;min-width:250px;display:flex;flex-direction:column;gap:8px;">
+                <label style="font-size:0.78rem;color:var(--muted);">Book Jacket Tease (1–2 punchy hook sentences shown on Reader &amp; Jacket)</label>
+                <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." onkeydown="if(event.key==='Enter'){event.preventDefault();saveBookJacket();}" />
+                <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Read-Only — driven by Book Outline / README)</label>
+                <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;"></div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
+                  <button class="btn sm" onclick="saveBookJacket()">💾 Save Tease</button>
+                  <button class="btn sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover</button>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+                  <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
+                  <button class="btn sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image</button>
+                </div>
+                <details style="margin-top:4px;">
+                  <summary style="cursor:pointer;font-size:0.76rem;color:var(--muted);">Optional Prompt Override (leave blank to let book/chapter content drive the image)</summary>
+                  <input id="imgPromptOverride" style="width:100%;margin-top:6px;box-sizing:border-box;" placeholder="Optional visual direction override..." onkeydown="if(event.key==='Enter'){event.preventDefault();generateSingleStudioImage('chapter');}" />
+                </details>
+              </div>
+            </div>
+            <div id="visualGalleryBox" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- APP-WIDE: PUBLISH, SUBSTACK & PRIVATE GITHUB -->
     <section id="view-publish" class="view">
       <div class="list-pane">
@@ -983,44 +1027,11 @@
       <div class="detail-pane">
         <div class="detail-inner" id="publishDetailPane" style="overflow-y:auto;padding-right:4px;">
           <div style="display:flex;flex-direction:column;gap:16px;">
-        <!-- UNIFIED CARD: 1. IMAGE PREPARATION -> 2. FULL-WIDTH PUBLISH ACTIONS -->
         <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-            <h3>🎨 1 · Cover, Jacket Tease, Synopsis &amp; Chapter Illustrations</h3>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn sm" onclick="generateVisualPack()">🎨 Generate Cover, Tease &amp; Synopsis</button>
-              <button class="btn sm" onclick="loadBookVisuals()">↻ Refresh Gallery</button>
-            </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <h3 style="margin:0;">🌐 2 · Publish Book &amp; Exports (Public Reader)</h3>
+            <button class="btn sm" onclick="goView('visuals')">🎨 Open Cover &amp; Chapter Images Studio →</button>
           </div>
-          <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start;">
-            <div id="coverPreviewBox" style="width:180px;flex-shrink:0;text-align:center;">
-              <div style="width:180px;height:270px;border-radius:10px;border:1px dashed var(--border-strong);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:0.8rem;">No Cover Yet</div>
-            </div>
-            <div style="flex:1;min-width:250px;display:flex;flex-direction:column;gap:8px;">
-              <label style="font-size:0.78rem;color:var(--muted);">Book Jacket Tease (1–2 punchy hook sentences shown on Reader &amp; Jacket)</label>
-              <input id="jacketTeaseInput" placeholder="Punchy back-cover hook..." onkeydown="if(event.key==='Enter'){event.preventDefault();saveBookJacket();}" />
-              <label style="font-size:0.78rem;color:var(--muted);">Book Synopsis (Read-Only — driven by Book Outline / README)</label>
-              <div id="jacketBlurbReadonly" style="font-size:0.82rem;color:var(--muted);background:rgba(0,0,0,0.2);padding:8px 10px;border-radius:6px;"></div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button class="btn sm" onclick="aiGenerateBookJacket()">🤖 AI Write Tease</button>
-                <button class="btn sm" onclick="saveBookJacket()">💾 Save Tease</button>
-                <button class="btn sm" onclick="generateSingleStudioImage('cover')">🎨 Generate Photorealistic Cover</button>
-              </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
-                <select id="imgChapterSelect" style="flex:1;min-width:190px;"></select>
-                <button class="btn sm" onclick="generateSingleStudioImage('chapter')">➕ Add Chapter Image</button>
-              </div>
-              <details style="margin-top:4px;">
-                <summary style="cursor:pointer;font-size:0.76rem;color:var(--muted);">Optional Prompt Override (leave blank to let book/chapter content drive the image)</summary>
-                <input id="imgPromptOverride" style="width:100%;margin-top:6px;box-sizing:border-box;" placeholder="Optional visual direction override..." onkeydown="if(event.key==='Enter'){event.preventDefault();generateSingleStudioImage('chapter');}" />
-              </details>
-            </div>
-          </div>
-          <div id="visualGalleryBox" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:10px;"></div>
-
-          <hr style="border:0;border-top:1px solid var(--border);margin:6px 0;" />
-
-          <h3>🌐 2 · Publish Book &amp; Exports (Public Reader)</h3>
           <p style="font-size:0.85rem;color:var(--muted);margin:0;">
             Publish books and chapters marked <strong>Public</strong> to
             <a href="https://books.wallage.org.uk" target="_blank" style="color:var(--accent);">books.wallage.org.uk</a>

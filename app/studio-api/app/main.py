@@ -9591,7 +9591,7 @@ def export_book_pdf(series_id: str, book_id: str):
 SPA_VIEWS = {
     "dashboard", "jobs", "pipeline", "autopilot", "research", "idea",
     "world", "characters", "locations", "relationships", "plotlines",
-    "authoring", "editorial", "review", "publish", "authors", "series", "books",
+    "authoring", "editorial", "review", "visuals", "publish", "authors", "series", "books",
 }
 
 

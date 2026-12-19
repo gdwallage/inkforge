@@ -71,6 +71,7 @@ const VIEW_TITLES = {
   authoring: "4 · Detail Authoring",
   editorial: "5 · Editorial & Polish",
   review: "6 · Reader Review",
+  visuals: "Cover & Chapter Images",
   publish: "7 · Publish & GitHub",
   research: "0 · Research & Setup",
   jobs: "⚡ Background Jobs",
@@ -211,7 +212,8 @@ function goView(v, pushUrl = true) {
   if (v === "authoring") loadSeries();
   if (v === "editorial") loadEditorialChapters();
   if (v === "review") loadReviewChapters();
-  if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); loadBookVisuals(); }
+  if (v === "visuals") loadBookVisuals();
+  if (v === "publish") { loadGitStatus(); loadSubstackChapterChoices(); }
 }
 
 // Left Navigation Rail
@@ -678,6 +680,8 @@ async function reloadActiveView() {
     await loadEditorialChapters();
   } else if (currentActiveView === "review") {
     await loadReviewChapters();
+  } else if (currentActiveView === "visuals") {
+    await loadBookVisuals();
   } else if (currentActiveView === "research") {
     loadMediaItems(); loadSubstackFeeds();
   } else if (currentActiveView === "publish") {
@@ -2778,19 +2782,22 @@ async function generateSingleStudioImage(kind) {
   loadUnifiedJobs();
 }
 
-async function generateVisualPack() {
+async function generateVisualPack(includeChapters = false) {
   if (!currentBookId) return toast("Select a book first");
-  if (!confirm("Generate Photorealistic Cover, Jacket Tease & Synopsis for this book? (Chapter illustrations stay blank until you add them one-by-one.)")) return;
+  const msg = includeChapters
+    ? "Generate Photorealistic Cover, Jacket Tease, Synopsis AND ALL missing Chapter Illustrations for this book?"
+    : "Generate Photorealistic Cover, Jacket Tease & Synopsis for this book? (Chapter illustrations stay blank until you add them.)";
+  if (!confirm(msg)) return;
   const res = await api("/api/images/generate-book-pack", {
     method: "POST",
     body: JSON.stringify({
       series_id: currentSeriesId,
       book_id: currentBookId,
-      include_chapters: false,
+      include_chapters: !!includeChapters,
       model: document.getElementById("aiModel")?.value || "chat-large",
     }),
   });
-  toast("Cover & Jacket job started!");
+  toast(includeChapters ? "Cover + ALL Chapter Images job started!" : "Cover & Jacket job started!");
   if (typeof startAutopilotPoll === "function") startAutopilotPoll(res.job_id);
   loadUnifiedJobs();
 }
