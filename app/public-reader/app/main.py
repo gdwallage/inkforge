@@ -34,12 +34,22 @@ BASE_STYLE = """
   body.theme-light { --bg:#faf8f5; --card:#ffffff; --text:#1d1b18; --muted:#665f55; --accent:#b45309; --border:#e5dfd5; }
   body.theme-sepia { --bg:#f4ecd8; --card:#fbf6e9; --text:#3a2f23; --muted:#786754; --accent:#9a3412; --border:#dfd2b5; }
   body { margin:0; background:var(--bg); color:var(--text); font-family: Georgia, "Times New Roman", serif; line-height:1.8; }
-  header { max-width:900px; margin:0 auto; padding:24px 20px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); font-family:-apple-system,sans-serif; }
+  header { max-width:1160px; margin:0 auto; padding:22px 24px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid var(--border); font-family:-apple-system,sans-serif; }
   a { color:var(--accent); text-decoration:none; }
-  main { max-width:900px; margin:0 auto; padding:32px 20px 80px; }
-  .grid { display:flex; flex-direction:column; gap:18px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:20px; }
+  main { max-width:1160px; margin:0 auto; padding:32px 24px 80px; }
+  .section-title { font-family:-apple-system,sans-serif; font-size:0.8rem; text-transform:uppercase; letter-spacing:0.1em; color:var(--muted); margin:34px 0 14px; display:flex; align-items:center; gap:10px; }
+  .section-title::after { content:""; flex:1; height:1px; background:var(--border); }
+  .authors-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:18px; }
+  .series-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:18px; }
+  .books-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(290px,1fr)); gap:22px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:20px; transition:border-color .15s, transform .15s; }
+  .card:hover { border-color:var(--accent); }
+  .filter-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:18px; font-family:-apple-system,sans-serif; }
+  .pill { background:var(--card); color:var(--text); border:1px solid var(--border); padding:6px 14px; border-radius:999px; font-size:0.82rem; cursor:pointer; }
+  .pill.active { background:var(--accent); color:#fff; border-color:var(--accent); font-weight:600; }
+  .search-inp { margin-left:auto; background:var(--card); color:var(--text); border:1px solid var(--border); padding:7px 14px; border-radius:999px; font-size:0.85rem; min-width:210px; }
   .badge { font-family:-apple-system,sans-serif; font-size:0.72rem; padding:2px 8px; border-radius:999px; background:#3b1616; color:#fca5a5; }
+  .tag { font-family:-apple-system,sans-serif; font-size:0.72rem; padding:2px 9px; border-radius:999px; border:1px solid var(--border); color:var(--muted); }
   .btn { display:inline-block; font-family:-apple-system,sans-serif; font-size:0.85rem; padding:8px 14px; border-radius:6px; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; border:none; }
   .reader-body { max-width:680px; margin:0 auto; font-size:1.12rem; }
   .controls { display:flex; gap:8px; font-family:-apple-system,sans-serif; }
@@ -60,33 +70,110 @@ def health():
 @app.get("/", response_class=HTMLResponse)
 def home():
     cat = load_catalog()
+    authors = cat.get("authors", [])
+    series_list = cat.get("series", [])
     books = cat.get("books", [])
+
+    author_cards = "".join(f"""
+      <div class="card" style="display:flex;gap:16px;align-items:flex-start;cursor:pointer;" onclick="filterBy('author','{a['pen_name']}')">
+        {f'<img src="{a["avatar_url"]}" alt="{a["pen_name"]}" style="width:68px;height:68px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;" />' if a.get('avatar_url') else f'<div style="width:68px;height:68px;border-radius:50%;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:1.4rem;font-weight:700;flex-shrink:0;">{a["pen_name"][:1]}</div>'}
+        <div style="min-width:0;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <strong style="font-size:1.1rem;">{a['pen_name']}</strong>
+            {f'<span class="tag">{a["location"]}</span>' if a.get('location') else ''}
+          </div>
+          {f'<div style="color:var(--accent);font-style:italic;font-size:0.86rem;margin:4px 0;">{a["tagline"]}</div>' if a.get('tagline') else ''}
+          <p style="color:var(--muted);font-size:0.86rem;line-height:1.5;margin:6px 0 8px;">{a.get('bio','')}</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            {"".join(f'<span class="tag">{s.replace("-", " ").title()}</span>' for s in (a.get("linked_series") or []))}
+          </div>
+        </div>
+      </div>""" for a in authors)
+
+    series_cards = "".join(f"""
+      <div class="card" style="cursor:pointer;" onclick="filterBy('series','{s['series_id']}')">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <small style="color:var(--accent);font-family:-apple-system,sans-serif;font-weight:600;">{s.get('author','')}</small>
+          <span class="tag">{s.get('published_books',0)} published · {s.get('total_books',0)} planned</span>
+        </div>
+        <h3 style="margin:4px 0 6px;font-size:1.22rem;">{s['title']}</h3>
+        {f'<div style="font-family:-apple-system,sans-serif;font-size:0.78rem;color:var(--muted);margin-bottom:6px;">{s["genre"]}</div>' if s.get('genre') else ''}
+        <p style="color:var(--muted);font-size:0.84rem;line-height:1.5;margin:0;">{s.get('setting','')}</p>
+      </div>""" for s in series_list)
+
     if not books:
-        cards = """<div class="card"><h3>Coming Soon</h3><p style="color:var(--muted);">No books have been published yet. Check back soon for upcoming releases.</p></div>"""
+        book_cards = """<div class="card"><h3>Coming Soon</h3><p style="color:var(--muted);">No books have been published yet. Check back soon for upcoming releases.</p></div>"""
     else:
-        cards = "".join(f"""
-        <div class="card">
+        book_cards = "".join(f"""
+        <div class="card book-card" data-author="{b.get('author','')}" data-series="{b.get('series_id','')}" data-search="{(b['title'] + ' ' + b.get('author','') + ' ' + b.get('series_title','') + ' ' + b.get('blurb','')).lower().replace('"', '')}" style="display:flex;flex-direction:column;">
           {f'<a href="/book/{b["book_id"]}"><img src="{b["cover_url"]}" alt="{b["title"]} cover" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;margin-bottom:12px;" /></a>' if b.get('cover_url') else ''}
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')}</small>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')} · {b.get('author','')}</small>
             {"<span class='badge'>18+ Mature</span>" if b.get('adult_content') else ""}
           </div>
-          <h2 style="margin:8px 0;">{b['title']}</h2>
-          {f'<p style="color:var(--accent);font-style:italic;font-size:0.94rem;margin:4px 0 8px;">{b["jacket_tease"]}</p>' if b.get('jacket_tease') else ''}
-          <p style="color:var(--muted);font-size:0.9rem;">{b.get('blurb','')}</p>
-          <p style="font-size:0.82rem;color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}{" · 🖼️ Illustrated" if b.get('has_images') else ""}</p>
-          <div style="display:flex;gap:10px;margin-top:12px;">
+          <h2 style="margin:8px 0 6px;font-size:1.25rem;line-height:1.3;">{b['title']}</h2>
+          {f'<p style="color:var(--accent);font-style:italic;font-size:0.9rem;margin:2px 0 8px;">{b["jacket_tease"]}</p>' if b.get('jacket_tease') else ''}
+          <p style="color:var(--muted);font-size:0.87rem;line-height:1.55;flex:1;">{b.get('blurb','')}</p>
+          <p style="font-size:0.8rem;color:var(--muted);font-family:-apple-system,sans-serif;margin:8px 0 12px;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}{" · 🖼️ Illustrated" if b.get('has_images') else ""}</p>
+          <div style="display:flex;gap:10px;">
             <a class="btn" href="/book/{b['book_id']}">Read Now</a>
             {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>EPUB</a>" if b.get('has_epub') else ""}
           </div>
         </div>""" for b in books)
 
+    author_pills = "".join(f"""<button class="pill" data-kind="author" data-val="{a['pen_name']}" onclick="filterBy('author','{a['pen_name']}',this)">{a['pen_name']}</button>""" for a in authors)
+    series_pills = "".join(f"""<button class="pill" data-kind="series" data-val="{s['series_id']}" onclick="filterBy('series','{s['series_id']}',this)">{s['title']}</button>""" for s in series_list)
+
     return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{SITE_TITLE}</title>{BASE_STYLE}</head><body>
-    <header><strong style="font-size:1.2rem;">{SITE_TITLE}</strong>
-      <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
+    <title>{SITE_TITLE}</title>{BASE_STYLE}
+    <script>
+      let curFilter = {{ kind: 'all', val: '' }};
+      function applyFilters() {{
+        const q = (document.getElementById('bookSearch')?.value || '').trim().toLowerCase();
+        document.querySelectorAll('.book-card').forEach(el => {{
+          const okKind = curFilter.kind === 'all' || (curFilter.kind === 'author' && el.dataset.author === curFilter.val) || (curFilter.kind === 'series' && el.dataset.series === curFilter.val);
+          const okQ = !q || (el.dataset.search || '').includes(q);
+          el.style.display = (okKind && okQ) ? 'flex' : 'none';
+        }});
+      }}
+      function filterBy(kind, val, btn) {{
+        curFilter = {{ kind, val }};
+        document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
+        if (btn) btn.classList.add('active');
+        else {{
+          const match = Array.from(document.querySelectorAll('.pill')).find(p => p.dataset.kind === kind && p.dataset.val === val);
+          if (match) match.classList.add('active');
+        }}
+        applyFilters();
+        document.getElementById('booksSection')?.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+      }}
+    </script></head><body>
+    <header>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+        <strong style="font-size:1.25rem;letter-spacing:0.02em;">{SITE_TITLE}</strong>
+        <span class="tag">{len(authors)} Authors · {len(series_list)} Series · {len(books)} Published</span>
+      </div>
+      <div class="controls">
+        <a href="/feed.xml" style="font-size:0.82rem;align-self:center;margin-right:6px;">RSS</a>
+        <button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button>
+      </div>
     </header>
-    <main><div class="grid">{cards}</div></main></body></html>"""
+    <main>
+      <div style="margin-bottom:24px;">
+        <h1 style="margin:0 0 6px;font-size:2rem;">Original Fiction &amp; Serialised Worlds</h1>
+        <p style="color:var(--muted);margin:0;font-size:1rem;">Browse by author, explore ongoing series, or jump straight into published editions.</p>
+      </div>
+      {f'<div class="section-title">Authors</div><div class="authors-grid">{author_cards}</div>' if authors else ''}
+      {f'<div class="section-title">Series</div><div class="series-grid">{series_cards}</div>' if series_list else ''}
+      <div id="booksSection" class="section-title">Published Books</div>
+      <div class="filter-bar">
+        <button class="pill active" data-kind="all" data-val="" onclick="filterBy('all','',this)">All Books ({len(books)})</button>
+        {author_pills}
+        {series_pills}
+        <input id="bookSearch" class="search-inp" type="search" placeholder="Search books, authors, series..." oninput="applyFilters()" />
+      </div>
+      <div class="books-grid">{book_cards}</div>
+    </main></body></html>"""
 
 
 @app.get("/book/{book_id}", response_class=HTMLResponse)
@@ -186,6 +273,15 @@ def get_cover_image(filename: str):
     if not str(target).startswith(str((PUBLISHED_DIR / "covers").resolve())) or not target.exists():
         raise HTTPException(404, "Cover not found")
     return FileResponse(target, media_type="image/jpeg")
+
+
+@app.get("/authors/{filename}")
+def get_author_image(filename: str):
+    safe_name = Path(filename).name
+    target = (PUBLISHED_DIR / "authors" / safe_name).resolve()
+    if not str(target).startswith(str((PUBLISHED_DIR / "authors").resolve())) or not target.exists():
+        raise HTTPException(404, "Author image not found")
+    return FileResponse(target)
 
 
 @app.get("/images/{rel_path:path}")

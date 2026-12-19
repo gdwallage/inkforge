@@ -244,8 +244,71 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "epub_url": book_payload["epub_url"],
                 })
 
+    authors_out_dir = PUBLISHED_DIR / "authors"
+    authors_out_dir.mkdir(parents=True, exist_ok=True)
+    authors_dir = Path(os.getenv("AUTHORS_DIR", str(Path(os.getenv("WORKSPACE_DIR", "/workspace")) / "authors")))
+    catalog_authors: List[Dict[str, Any]] = []
+    if authors_dir.exists():
+        for pf in sorted(authors_dir.glob("*/persona.md")):
+            am, abody = parse_frontmatter(pf.read_text(encoding="utf-8", errors="ignore"))
+            aid = str(am.get("id") or pf.parent.name).strip()
+            pen = str(am.get("pen_name") or aid.replace("-", " ").title()).strip()
+            # Extract Back of the Book Bio snippet
+            bio = ""
+            m_bio = re.search(r"##\s*2\.\s*Back of the Book Bios?\s*\n+([^\n#]+)", abody, re.IGNORECASE)
+            if m_bio:
+                bio = m_bio.group(1).strip()
+            avatar_url = None
+            av_name = str(am.get("avatar_image") or "").strip()
+            media_dir = pf.parent / "media"
+            av_src = (media_dir / av_name) if av_name and (media_dir / av_name).exists() else None
+            if not av_src and media_dir.exists():
+                for ext in ("*.jpg", "*.jpeg", "*.png", "*.webp"):
+                    hits = sorted(media_dir.glob(ext))
+                    if hits:
+                        av_src = hits[0]
+                        break
+            if av_src and av_src.is_file():
+                av_dest = authors_out_dir / f"{aid}{av_src.suffix.lower()}"
+                shutil.copy2(av_src, av_dest)
+                avatar_url = f"/authors/{av_dest.name}?v={int(av_src.stat().st_mtime)}"
+            catalog_authors.append({
+                "id": aid,
+                "pen_name": pen,
+                "age": str(am.get("age") or ""),
+                "location": str(am.get("location") or ""),
+                "tagline": str(am.get("substack_tagline") or ""),
+                "bio": bio,
+                "linked_series": am.get("linked_series") or [],
+                "avatar_url": avatar_url,
+            })
+
+    catalog_series: List[Dict[str, Any]] = []
+    if BOOKS_DIR.exists():
+        for sdir in sorted(BOOKS_DIR.iterdir()):
+            if not sdir.is_dir():
+                continue
+            sid = sdir.name
+            sb_file = sdir / "series-bible.md"
+            sm = {}
+            if sb_file.exists():
+                sm, _ = parse_frontmatter(sb_file.read_text(encoding="utf-8", errors="ignore"))
+            bdirs = [d for d in sdir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists()]
+            pub_cnt = sum(1 for b in catalog_books if b["series_id"] == sid)
+            catalog_series.append({
+                "series_id": sid,
+                "title": str(sm.get("title") or sid.replace("-", " ").title()),
+                "genre": str(sm.get("genre") or ""),
+                "setting": str(sm.get("setting") or ""),
+                "author": _resolve_series_author(sid),
+                "total_books": len(bdirs),
+                "published_books": pub_cnt,
+            })
+
     catalog = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
+        "authors": catalog_authors,
+        "series": catalog_series,
         "books": catalog_books,
     }
     (PUBLISHED_DIR / "catalog.json").write_text(
