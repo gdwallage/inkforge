@@ -4066,6 +4066,15 @@ async function selectAuthor(aid) {
   currentAuthorId = aid;
   const sel = document.getElementById("authorSelect");
   if (sel) sel.value = aid;
+  document.querySelectorAll("#authorList .item-card").forEach(el => {
+    const fn = el.getAttribute("onclick") || "";
+    el.classList.toggle("active", fn.includes(`'${aid}'`));
+  });
+  const aObj = authorsList.find(x => x.id === aid);
+  if (aObj && aObj.linked_series && aObj.linked_series.length && !aObj.linked_series.includes(currentSeriesId)) {
+    const sSel = document.getElementById("seriesSelect");
+    if (sSel) { sSel.value = aObj.linked_series[0]; await onSeriesChange(aObj.linked_series[0]); }
+  }
   const data = await api(`/api/authors/${encodeURIComponent(aid)}`);
   const m = data.meta || {};
   const h = m.handles || {};
