@@ -210,10 +210,8 @@ def book_page(book_id: str):
       <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;margin-bottom:28px;padding-bottom:24px;border-bottom:1px solid var(--border);">
         {cover_html}
         <div style="flex:1;min-width:240px;">
-          <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')}</small>
+          <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')} · {b.get('author','')}</small>
           <h1 style="margin:6px 0 10px;">{b['title']}</h1>
-          {tease_html}
-          {blurb_html}
           <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
             {f"<a class='btn' href='/book/{book_id}/{chapters[0]['slug']}'>Start Reading</a>" if chapters else ""}
             {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>Download EPUB</a>" if b.get('has_epub') else ""}
