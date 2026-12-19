@@ -89,9 +89,11 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
                         if not c_meta.get("published", False):
                             continue
-                        wc = word_count(c_body)
+                        clean_body = re.sub(r"<!--[\s\S]*?-->\s*", "", c_body)
+                        clean_body = re.sub(r"^##\s*(?:Scene Focus|Scene Beats\s*&\s*Plot)\s*\n+[^\n]*(?:\n+|$)", "", clean_body, flags=re.IGNORECASE | re.MULTILINE)
+                        wc = word_count(clean_body)
                         total_words += wc
-                        html = markdown.markdown(c_body, extensions=["extra", "smarty"])
+                        html = markdown.markdown(clean_body, extensions=["extra", "smarty"])
                         audio_url = None
                         for cand_dir in (book_dir.name, book_id):
                             audio_candidate = PUBLISHED_DIR / "audio" / series_id / cand_dir / f"{ch_file.stem}.mp3"

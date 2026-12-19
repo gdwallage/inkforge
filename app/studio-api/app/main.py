@@ -6421,6 +6421,9 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                 raise last_err
                             raw_now = cf.read_text(encoding="utf-8", errors="ignore")
                             m_now, b_now = parse_frontmatter(raw_now)
+                            if seg == 1:
+                                b_now = re.sub(r"\n*##\s*(?:Scene Focus|Scene Beats\s*&\s*Plot)\s*\n+[^\n]*(?:\n|$)", "\n", b_now, flags=re.IGNORECASE)
+                                b_now = re.sub(r"\n*<!--[\s\S]*?-->\s*\n*", "\n\n", b_now).strip()
                             new_b = (b_now.rstrip() + "\n\n" + res["prose"]).lstrip()
                             cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
                         completed_items.append(f"Drafted {b_id}/{cf.name}")
