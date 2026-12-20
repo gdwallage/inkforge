@@ -6281,22 +6281,69 @@ async def _run_harmonise_job(job_id: str, series_id: str, scope: str, effective_
 CANCELLED_JOBS: set[str] = set()
 
 
+def _resolve_series_author_info(series_id: str) -> Dict[str, str]:
+    """Dynamically resolves the linked Author Persona, genre, and setting for any series (multi-author, multi-series)."""
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    bible_f = s_dir / "series-bible.md"
+    smeta, sbody = parse_frontmatter(bible_f.read_text(encoding="utf-8", errors="ignore")) if bible_f.exists() else ({}, "")
+    genre = str(smeta.get("genre") or "")
+    setting = str(smeta.get("setting") or "England, UK")
+    author_id = str(smeta.get("author_id") or "").strip()
+    pen_name = str(smeta.get("author") or "").strip()
+    persona_summary = ""
+
+    if AUTHORS_DIR.exists():
+        candidates = [d for d in sorted(AUTHORS_DIR.iterdir()) if d.is_dir() and (d / "persona.md").exists()]
+        matched_dir = None
+        if author_id:
+            matched_dir = next((d for d in candidates if d.name == author_id), None)
+        if not matched_dir:
+            hay = (pen_name + " " + sbody[:1200]).lower()
+            for d in candidates:
+                ap = _read_author_persona(d)
+                pname = str(ap["meta"].get("pen_name") or ap["meta"].get("name") or d.name).lower()
+                if pname and pname in hay:
+                    matched_dir = d
+                    break
+        if matched_dir:
+            ap = _read_author_persona(matched_dir)
+            author_id = matched_dir.name
+            pen_name = str(ap["meta"].get("pen_name") or ap["meta"].get("name") or pen_name or author_id)
+            persona_summary = f"Author: {pen_name} ({ap['meta'].get('tagline', '')})\n{ap['body'][:900]}"
+
+    g_low = (genre + " " + sbody[:500]).lower()
+    if any(k in g_low for k in ("erotica", "kink", "nsfw", "romance", "bdsm", "fetish")):
+        default_reader = "Adult / Dark Romance & Erotica Critic"
+    else:
+        default_reader = "Crime Thriller & Suburban Noir Fan"
+
+    return {
+        "author_id": author_id,
+        "pen_name": pen_name or "Author",
+        "genre": genre or "Fiction",
+        "setting": setting,
+        "persona_summary": persona_summary,
+        "default_reader_style": default_reader,
+    }
+
+
 class AutopilotReq(BaseModel):
     series_id: str = "suburban-secrets"
     book_id: str = ""
-    action: str  # ghostwrite_book | ghostwrite_series | ghostwrite_all_series | plan_all_books | editorial_book | reader_review_book | ensemble_book | audiobook_book
+    action: str  # master_write_book | ghostwrite_book | ghostwrite_series | ghostwrite_all_series | plan_all_books | editorial_book | editorial_series | editorial_all_series | reconcile_series | reader_review_book | reader_review_series | reader_review_all_series | visual_pack_book | visual_pack_series | visual_pack_all_series | ensemble_book | audiobook_book
     segments_per_chapter: int = 4
     model: str = "smart"
     rewrite_existing: bool = False
     start_chapter: int = 1
+    persona: str = "auto"  # "auto" | "all" | specific reader persona
 
 
 async def _run_autopilot_job(job_id: str, req: AutopilotReq):
     job = AUGMENT_JOBS[job_id]
     try:
         series_ids = [req.series_id]
-        if req.action == "ghostwrite_all_series":
-            series_ids = sorted([d.name for d in BOOKS_DIR.iterdir() if d.is_dir()])
+        if req.action in {"ghostwrite_all_series", "editorial_all_series", "reader_review_all_series", "visual_pack_all_series"}:
+            series_ids = sorted([d.name for d in BOOKS_DIR.iterdir() if d.is_dir() and not d.name.startswith(".")])
 
         completed_items = []
         for s_id in series_ids:
@@ -6304,10 +6351,11 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 break
             s_dir = safe_subpath(BOOKS_DIR, s_id)
             wf_plan = get_workflow_plan(s_id).get("stage_skills", {})
+            auth_info = _resolve_series_author_info(s_id)
             book_dirs = [d for _, d, _ in _sorted_book_dirs(s_dir)]
-            if req.book_id and req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"}:
+            if req.book_id and req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "visual_pack_book", "ensemble_book", "audiobook_book"}:
                 book_dirs = [d for d in book_dirs if d.name == req.book_id] or book_dirs[:1]
-            elif req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "ensemble_book", "audiobook_book"} and book_dirs:
+            elif req.action in {"master_write_book", "ghostwrite_book", "editorial_book", "reader_review_book", "visual_pack_book", "ensemble_book", "audiobook_book"} and book_dirs:
                 book_dirs = book_dirs[:1]
 
             if req.action == "master_write_book" and job_id not in CANCELLED_JOBS:
@@ -6330,6 +6378,20 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                 if req.action == "reconcile_series":
                     _renumber_book_chapters(b_dir)
                 ch_files = [fp for _, fp, _ in _sorted_chapter_files(b_dir)]
+
+                if req.action in {"visual_pack_book", "visual_pack_series", "visual_pack_all_series"}:
+                    has_draft = any(
+                        word_count(parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))[1]) >= 150
+                        for cf in ch_files
+                    )
+                    if not has_draft and req.action != "visual_pack_book":
+                        continue
+                    job["progress"] = f"Visual Pack: {s_id} / {b_id}..."
+                    vp_id = uuid.uuid4().hex[:12]
+                    AUGMENT_JOBS[vp_id] = {"job_id": vp_id, "status": "running", "progress": "", "summary": "", "error": None}
+                    await _run_visual_pack_job(vp_id, VisualPackReq(series_id=s_id, book_id=b_id, include_chapters=True, model=req.model if req.model != "smart" else "chat-large"))
+                    completed_items.append(f"Visual Pack {s_id}/{b_id}: {AUGMENT_JOBS[vp_id].get('progress', 'done')}")
+                    continue
 
                 # Auto-plan chapters if requested or if a book has <= 1 chapter
                 if req.action == "plan_all_books" or (req.action in {"master_write_book"} or req.action.startswith("ghostwrite")) and len(ch_files) <= 1:
@@ -6428,17 +6490,17 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
                         completed_items.append(f"Drafted {b_id}/{cf.name}")
 
-                    elif req.action in {"editorial_book", "reconcile_series"}:
+                    elif req.action in {"editorial_book", "editorial_series", "editorial_all_series", "reconcile_series"}:
                         if wc < 150:
                             continue
                         mode_label = "Ghost Editor Reconcile" if req.action == "reconcile_series" else "Editorial Polish"
-                        job["progress"] = f"{mode_label} {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
+                        job["progress"] = f"{mode_label} {s_id}/{b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
                         cont_win = _build_chapter_continuity_window(cf)
-                        # 1. Save a non-destructive Editorial & Continuity Audit Report to kb/reviews/
                         audit_instr = (
-                            "Perform a thorough Developmental & Continuity Editorial Audit on this chapter. "
-                            "Check West Midlands UK voice authenticity, pacing, AI clichés, knowledge-asymmetry leaks, "
+                            f"Perform a thorough Developmental & Continuity Editorial Audit on this chapter for {auth_info['pen_name']} ({auth_info['genre']}, setting: {auth_info['setting']}). "
+                            "Check British English voice authenticity, genre/POV consistency, pacing, AI clichés, knowledge-asymmetry leaks, "
                             "timeline consistency with neighbouring chapters, and provide concrete `- [ ]` action items.\n\n"
+                            + (f"=== AUTHOR VOICE ===\n{auth_info['persona_summary']}\n\n" if auth_info['persona_summary'] else "")
                             + (f"=== LIVE BOOK & NEIGHBOURING CHAPTERS ===\n{cont_win}" if cont_win else "")
                         )
                         audit_res = await run_ai(
@@ -6485,8 +6547,8 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                         model="chat-large",
                                         heat_level=int(cmeta.get("heat_level") or 1),
                                         instruction=(
-                                            f"Line-edit segment {ch_idx}/{len(chunks)} for sharper British West Midlands voice, "
-                                            "strip AI clichés, preserve ALL plot events, dialogue, and length, and return ONLY the polished prose (no commentary)."
+                                            f"Line-edit segment {ch_idx}/{len(chunks)} for {auth_info['pen_name']} ({auth_info['genre']}, {auth_info['setting']}). "
+                                            "Sharpen natural British voice, strip AI clichés, preserve ALL plot events, dialogue, heat level, and length, and return ONLY the polished prose (no commentary)."
                                         ),
                                         current_text=chunk,
                                         skill_ids=wf_plan.get("stage_5_edit", []),
@@ -6537,36 +6599,43 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             f"{mode_label} {b_id}/{cf.name} ({chunks_changed}/{len(chunks)} chunks, score {st_stats['lint_after']}/100) -> {bundle['report_path']}"
                         )
 
-                    elif req.action == "reader_review_book":
+                    elif req.action in {"reader_review_book", "reader_review_series", "reader_review_all_series"}:
                         if wc < 150:
                             continue
-                        job["progress"] = f"Reader Review {b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
-                        try:
-                            res = await run_reader_review(
-                                ReaderReviewReq(
-                                    series_id=s_id,
-                                    chapter_path=rel_path,
-                                    persona="Crime Thriller & Suburban Noir Fan",
-                                    skill_ids=wf_plan.get("stage_6_review", []),
-                                    model="planner-deep",
-                                )
-                            )
-                            completed_items.append(f"Reviewed {cf.name} -> {res['saved_path']}")
-                        except Exception as rev_err:
-                            # Fallback to chat-large if planner-deep timed out or errored
+                        personas_to_run = (
+                            READER_STYLES
+                            if req.persona == "all"
+                            else ([req.persona] if (req.persona and req.persona != "auto") else [auth_info["default_reader_style"]])
+                        )
+                        for p_name in personas_to_run:
+                            if job_id in CANCELLED_JOBS:
+                                break
+                            job["progress"] = f"Reader Review ({p_name}) {s_id}/{b_id} · Ch {idx}/{len(ch_files)} ({cf.stem})..."
                             try:
                                 res = await run_reader_review(
                                     ReaderReviewReq(
                                         series_id=s_id,
                                         chapter_path=rel_path,
-                                        persona="Crime Thriller & Suburban Noir Fan",
+                                        persona=p_name,
                                         skill_ids=wf_plan.get("stage_6_review", []),
-                                        model="chat-large",
+                                        model="planner-deep",
                                     )
                                 )
-                                completed_items.append(f"Reviewed {cf.name} (chat-large fallback) -> {res['saved_path']}")
-                            except Exception as fb_err:
-                                completed_items.append(f"Skipped {cf.name} (review error: {fb_err or rev_err})")
+                                completed_items.append(f"Reviewed {s_id}/{b_id}/{cf.name} ({p_name}) -> {res.get('score')}/10")
+                            except Exception as rev_err:
+                                try:
+                                    res = await run_reader_review(
+                                        ReaderReviewReq(
+                                            series_id=s_id,
+                                            chapter_path=rel_path,
+                                            persona=p_name,
+                                            skill_ids=wf_plan.get("stage_6_review", []),
+                                            model="chat-large",
+                                        )
+                                    )
+                                    completed_items.append(f"Reviewed {s_id}/{b_id}/{cf.name} ({p_name}) -> {res.get('score')}/10")
+                                except Exception as fb_err:
+                                    completed_items.append(f"Skipped {cf.name} ({p_name}): {fb_err or rev_err}")
 
                     elif req.action == "ensemble_book":
                         if wc < 150:
@@ -8884,35 +8953,27 @@ def serve_author_media(author_id: str, filename: str):
 
 @app.post("/api/authors/{author_id}/generate-avatar")
 async def generate_author_avatar(author_id: str):
-    """Attempt avatar generation via configured IMAGE_GEN_URL (/v1/images/generations); otherwise return 501 with locked Visual DNA prompt."""
+    """Generates a photorealistic author portrait using InkForge's 3-tier image generator (Local GPU -> Pollinations -> Stable Horde)."""
     a_dir = safe_subpath(AUTHORS_DIR, author_id)
     if not (a_dir / "persona.md").exists():
         raise HTTPException(404, "Author persona not found")
     item = _read_author_persona(a_dir)
+    pen_name = str(item["meta"].get("pen_name") or item["meta"].get("name") or author_id)
     dna = str(item["meta"].get("visual_dna_prompt") or "").strip()
-    seed = item["meta"].get("avatar_seed") or 48291037
-    img_base = os.getenv("IMAGE_GEN_URL", "").strip().rstrip("/")
-    if not img_base:
-        raise HTTPException(501, f"IMAGE_GEN_URL not configured. Use locked Visual DNA prompt (seed {seed}) and Upload Avatar.")
+    if not dna:
+        dna = f"Editorial 35mm portrait photograph of British novelist {pen_name}, natural window light, moody UK interior background, authentic skin texture, sharp focus"
+    seed = int(item["meta"].get("avatar_seed") or 48291037)
     try:
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            r = await client.post(
-                f"{img_base}/images/generations",
-                headers={"Authorization": f"Bearer {LITELLM_API_KEY}"},
-                json={"prompt": dna, "size": "1024x1024", "response_format": "b64_json", "seed": seed},
-            )
-            r.raise_for_status()
-            import base64
-            b64 = r.json()["data"][0]["b64_json"]
-            fname = f"author_profile_{author_id.replace('-', '_')}.png"
-            m_dir = a_dir / "media"
-            m_dir.mkdir(parents=True, exist_ok=True)
-            (m_dir / fname).write_bytes(base64.b64decode(b64))
-            meta, body = parse_frontmatter((a_dir / "persona.md").read_text(encoding="utf-8", errors="ignore"))
-            meta["avatar_image"] = fname
-            (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
-            _auto_commit_authors_git(f"Generate avatar for {author_id}")
-            return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}"}
+        img_bytes = await _generate_photorealistic_bytes(dna, width=768, height=768, seed=seed)
+        fname = f"author_profile_{author_id.replace('-', '_')}.jpg"
+        m_dir = a_dir / "media"
+        m_dir.mkdir(parents=True, exist_ok=True)
+        (m_dir / fname).write_bytes(img_bytes)
+        meta, body = parse_frontmatter((a_dir / "persona.md").read_text(encoding="utf-8", errors="ignore"))
+        meta["avatar_image"] = fname
+        (a_dir / "persona.md").write_text(dump_frontmatter(meta, body), encoding="utf-8")
+        _auto_commit_authors_git(f"Generate photorealistic avatar for {author_id}")
+        return {"ok": True, "filename": fname, "url": f"/api/authors/{author_id}/media/{fname}", "bytes": len(img_bytes)}
     except Exception as e:
         raise HTTPException(502, f"Avatar generation failed: {e}")
 
@@ -9188,14 +9249,14 @@ async def _art_direct_image_prompt(
     if custom_hint.strip():
         scene_ctx += f"\nAuthor Visual Direction: {custom_hint.strip()}"
 
+    auth_info = _resolve_series_author_info(series_id)
     sys_prompt = (
-        "You are a film & book-cover Art Director. Write ONE concise, ultra-vivid photorealistic image prompt "
-        "(60–90 words) for a 35mm cinema / prestige British domestic noir thriller photograph. "
-        "CRITICAL FOR CHAPTER ILLUSTRATIONS: Depict the specific, distinctive interior/location, key forensic props, and dramatic moment FROM THIS CHAPTER'S EXCERPTS "
-        "(such as a GP surgery dispensary safe & bound drug register, consultation desk, custody interview room, kitchen table, office search, library desk, canal lock, or vintage sewing room). "
+        f"You are a film & book-cover Art Director for {auth_info['pen_name']} ({auth_info['genre']}, setting: {auth_info['setting']}). "
+        "Write ONE concise, ultra-vivid photorealistic image prompt (60–90 words) for a 35mm cinema / prestige photograph matching this book's genre and setting. "
+        "CRITICAL FOR CHAPTER ILLUSTRATIONS: Depict the specific, distinctive interior/location, key props, and dramatic moment FROM THIS CHAPTER'S EXCERPTS. "
         "Do NOT default to generic rainy streets or wet tarmac unless the chapter's central action literally happens outdoors on a street. "
         "CRITICAL: 100% SFW and suitable for a mainstream UK bookshop display (NO nudity, NO lingerie, NO suggestive poses, NO bare skin). "
-        "For book covers, focus on atmospheric architecture, glowing clinic/house windows at dusk, or symbolic noir objects. "
+        "For book covers, focus on atmospheric architecture, glowing windows at dusk, or symbolic mood objects. "
         "Never include any text, letters, book titles, watermarks, or cartoon/illustration styles—pure photorealistic photography only. "
         "Return ONLY the prompt text."
     )

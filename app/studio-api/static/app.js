@@ -460,6 +460,7 @@ async function renderPipelineView() {
         { label: `Editor Style Reports (${edPopulated}/5 populated)`, done: edPopulated >= 3, kind: "ai", doTxt: "▶ Do Editor Review (AI)", redoTxt: "↻ Redo Editor Review (AI)", fn: "goView('editorial')" },
         { label: `Open Editor Actions (${openActions} open)`, done: edPopulated > 0 && openActions === 0, kind: "ai", doTxt: "▶ Do Fix Actions (AI)", redoTxt: "↻ Re-check Actions", fn: "goView('editorial')" },
         { label: "1-Click Batch Editor / Ghost Reconcile", done: edPopulated >= 3, kind: "ai", doTxt: "🩺 Do Reconcile Series (AI)", redoTxt: "↻ Redo Reconcile (AI)", fn: "runAutopilot('reconcile_series')" },
+        { label: "Multi-Book: Editor Review (Whole Series / All Series)", done: false, kind: "ai", doTxt: "📚 Editor Review Series", redoTxt: "📚 Editor Review Series", fn: "runAutopilot('editorial_series')" },
       ],
     },
     {
@@ -468,7 +469,8 @@ async function renderPipelineView() {
       desc: "Run the 5 simulated Reader Personas to get narrative feedback and /10 book scores.",
       steps: [
         { label: `Reader Style Scores (${rvScored}/5 scored)`, done: rvScored >= 1, kind: "ai", doTxt: "▶ Do Reader Reviews (AI)", redoTxt: "↻ Redo Reader Reviews (AI)", fn: "goView('review')" },
-        { label: "1-Click Batch Reader Score (All Chapters)", done: rvScored >= 1, kind: "ai", doTxt: "👁️ Do Batch Reader Score (AI)", redoTxt: "↻ Redo Batch Reader Score (AI)", fn: "runAutopilot('reader_review_book')" },
+        { label: "1-Click Batch Reader Score (Active Book · All 5 Styles)", done: rvScored >= 3, kind: "ai", doTxt: "👁️ Do Book Reader Score (AI)", redoTxt: "↻ Redo Book Reader Score (AI)", fn: "runAutopilot('reader_review_book', 'all')" },
+        { label: "Multi-Book: Reader Score (Whole Series / All Series)", done: false, kind: "ai", doTxt: "📚 Reader Score Series", redoTxt: "📚 Reader Score Series", fn: "runAutopilot('reader_review_series', 'auto')" },
       ],
     },
     {
@@ -476,10 +478,11 @@ async function renderPipelineView() {
       title: "Cover, Synopsis, Audio, Publish & GitHub",
       desc: "Generate Cover & Illustrations, Audiobook MP3s, publish to books.wallage.org.uk, export EPUB/PDF/Substack.",
       steps: [
-        { label: "Generate Photorealistic Cover, Tease & Chapter Art", done: !!pub.has_cover, kind: "ai", doTxt: "🎨 Do Visual Pack (AI)", redoTxt: "↻ Redo Visual Pack (AI)", fn: "generateVisualPack()" },
+        { label: "Generate Photorealistic Cover, Tease & Chapter Art", done: !!pub.has_cover, kind: "ai", doTxt: "🎨 Do Visual Pack (Book)", redoTxt: "↻ Redo Visual Pack (Book)", fn: "generateVisualPack()" },
+        { label: "Multi-Book: Visual Packs (Whole Series / All Series)", done: false, kind: "ai", doTxt: "🖼️ Visual Packs Series", redoTxt: "🖼️ Visual Packs Series", fn: "runAutopilot('visual_pack_series')" },
         { label: `Generate British Audiobook MP3s (${pub.audio_chapters || 0}/${chDrafted} chs)`, done: chDrafted > 0 && (pub.audio_chapters || 0) >= chDrafted, kind: "proc", doTxt: "🎧 Do Audiobook MP3s (Process)", redoTxt: "↻ Redo Audiobook MP3s", fn: "runAutopilot('audiobook_book')" },
         { label: `Publish Book & Cover (${chPub}/${chPlanned} chs public)`, done: chPub > 0 && chPub >= chDrafted, kind: "proc", doTxt: "▶ Do Publish", redoTxt: "↻ Republish / Cover", fn: "goView('publish')" },
-        { label: "Optional: Batch Ghostwrite All Books in Series", done: false, kind: "ai", doTxt: "📚 Ghostwrite Whole Series (AI)", redoTxt: "📚 Ghostwrite Whole Series (AI)", fn: "runAutopilot('ghostwrite_series')" },
+        { label: "Multi-Series Batch: All Authors & All Books", done: false, kind: "ai", doTxt: "🌐 Editor + Reader ALL Series", redoTxt: "🌐 Editor + Reader ALL Series", fn: "runAutopilot('editorial_all_series')" },
       ],
     },
   ];
@@ -3759,7 +3762,7 @@ async function saveUploadEdit(slug, runTarget = "") {
   }
 }
 
-async function runAutopilot(action) {
+async function runAutopilot(action, persona = "auto") {
   const labels = {
     master_write_book: "MASTER PIPELINE (Active Book Only): Harmonise World -> Plan Chapters (if needed) -> Ghostwrite all undrafted chapters -> AI Editor Review -> AI Reader Score",
     plan_all_books: "AI-plan all chapters across every book in this series",
@@ -3769,8 +3772,15 @@ async function runAutopilot(action) {
     ghostwrite_series: "Ghostwrite ALL undrafted chapters across EVERY Book in this Series",
     ghostwrite_all_series: "Ghostwrite ALL undrafted chapters across EVERY Series in InkForge",
     editorial_book: "Run Stage 5 De-AI, Ground Rules & Dynamic Continuity Polish across every drafted chapter in the active Book",
+    editorial_series: "Run Stage 5 Editorial Review across EVERY drafted Book in this Series",
+    editorial_all_series: "Run Stage 5 Editorial Review across EVERY Series & Author in InkForge",
     reconcile_series: "Ghost Editor Full Series Reconcile: auto-renumber all books/chapters and reconcile continuity seams across EVERY book & chapter after dynamic adds, deletes, moves, or changes",
     reader_review_book: "Run Stage 6 Simulated Beta Reader Reviews across every drafted chapter in the active Book",
+    reader_review_series: "Run Stage 6 Reader Reviews across EVERY drafted Book in this Series",
+    reader_review_all_series: "Run Stage 6 Reader Reviews across EVERY Series & Author in InkForge",
+    visual_pack_book: "Generate Cover, Jacket Tease, Synopsis & Chapter Illustrations for the active Book",
+    visual_pack_series: "Generate Covers, Jacket Tease, Synopsis & Chapter Illustrations for EVERY drafted Book in this Series",
+    visual_pack_all_series: "Generate Covers & Chapter Illustrations for EVERY drafted Book across ALL Series",
   };
   if (!confirm(`Start 1-Click Background Job?\n\n${labels[action] || action}\n\nRuns safely in the background (Cloudflare-proof & restartable—already drafted chapters are skipped).`)) return;
   const res = await api("/api/autopilot/run", {
@@ -3779,6 +3789,7 @@ async function runAutopilot(action) {
       series_id: currentSeriesId,
       book_id: currentBookId || "",
       action,
+      persona,
       segments_per_chapter: 4,
       model: document.getElementById("aiModel")?.value || "smart",
     }),
