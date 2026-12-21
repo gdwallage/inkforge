@@ -11,6 +11,7 @@ from ebooklib import epub
 from fpdf import FPDF
 
 from .workspace import BOOKS_DIR, PUBLISHED_DIR, parse_frontmatter, safe_subpath, word_count
+from .sanitizer import sanitize_prose
 
 
 def _find_book_cover(book_dir: Path) -> Optional[Path]:
@@ -89,8 +90,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
                         if not c_meta.get("published", False):
                             continue
-                        clean_body = re.sub(r"<!--[\s\S]*?-->\s*", "", c_body)
-                        clean_body = re.sub(r"^##\s*(?:Scene Focus|Scene Beats\s*&\s*Plot)\s*\n+[^\n]*(?:\n+|$)", "", clean_body, flags=re.IGNORECASE | re.MULTILINE)
+                        clean_body = sanitize_prose(c_body, strip_duplicate_paras=True)
                         wc = word_count(clean_body)
                         total_words += wc
                         html = markdown.markdown(clean_body, extensions=["extra", "smarty"])

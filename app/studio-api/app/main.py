@@ -24,6 +24,7 @@ from docx import Document as DocxDocument
 
 from .db import get_conn, init_db
 from .publisher import build_illustrated_book_pdf, rebuild_published_snapshot
+from .sanitizer import audit_prose_issues, build_story_bible_json, dedupe_append_prose, sanitize_prose
 from .substack import (
     fetch_substack_feed,
     format_chapter_for_substack,
@@ -67,6 +68,67 @@ import threading
 
 _GIT_LOCKS: Dict[str, threading.Lock] = {}
 _GIT_LOCKS_GUARD = threading.Lock()
+
+# Single-flight TTL cache for expensive full-table scans on the 25 GB research_chunks table.
+# HTTP requests NEVER block on a 25 GB sequential scan; a single background thread refreshes
+# with max_parallel_workers_per_gather = 0 at most once every CHUNK_STATS_CACHE_SECONDS.
+_CHUNK_STATS_CACHE_TTL = int(os.getenv("CHUNK_STATS_CACHE_SECONDS", "600"))
+_CHUNK_STATS_CACHE: Dict[str, Tuple[float, Tuple[int, int]]] = {}
+_CHUNK_STATS_REFRESHING: set[str] = set()
+_CHUNK_STATS_LOCK = threading.Lock()
+
+
+def _refresh_chunk_counts_bg(key: str, series_id: Optional[str]) -> None:
+    try:
+        with get_conn() as conn:
+            try:
+                conn.execute("SET LOCAL max_parallel_workers_per_gather = 0")
+            except Exception:
+                pass
+            if series_id is None:
+                row = conn.execute("SELECT COUNT(*), COUNT(embedding) FROM research_chunks").fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*), COUNT(embedding) FROM research_chunks WHERE series_id = %s",
+                    (series_id,),
+                ).fetchone()
+            val = (int((row[0] if row else 0) or 0), int((row[1] if row else 0) or 0))
+            with _CHUNK_STATS_LOCK:
+                _CHUNK_STATS_CACHE[key] = (time.monotonic(), val)
+    except Exception:
+        pass
+    finally:
+        with _CHUNK_STATS_LOCK:
+            _CHUNK_STATS_REFRESHING.discard(key)
+
+
+def _get_cached_chunk_counts(conn, series_id: Optional[str] = None) -> Tuple[int, int]:
+    """Return (total_chunks, embedded_chunks) immediately without blocking HTTP threads on 25 GB scans."""
+    key = series_id if series_id is not None else "__all__"
+    now = time.monotonic()
+    need_refresh = False
+    cached_val: Optional[Tuple[int, int]] = None
+    with _CHUNK_STATS_LOCK:
+        cached = _CHUNK_STATS_CACHE.get(key)
+        if cached:
+            cached_val = cached[1]
+            if (now - cached[0]) >= _CHUNK_STATS_CACHE_TTL and key not in _CHUNK_STATS_REFRESHING:
+                need_refresh = True
+                _CHUNK_STATS_REFRESHING.add(key)
+        elif key not in _CHUNK_STATS_REFRESHING:
+            need_refresh = True
+            _CHUNK_STATS_REFRESHING.add(key)
+    if need_refresh:
+        threading.Thread(target=_refresh_chunk_counts_bg, args=(key, series_id), daemon=True).start()
+    if cached_val is not None:
+        return cached_val
+    # Fast non-blocking estimate from Postgres catalog stats while first background refresh runs.
+    try:
+        r = conn.execute("SELECT GREATEST(reltuples::bigint, 0) FROM pg_class WHERE relname = 'research_chunks'").fetchone()
+        est = int(r[0]) if r and r[0] is not None else 0
+        return (est, est)
+    except Exception:
+        return (0, 0)
 
 
 def _git_lock(series_id: str) -> threading.Lock:
@@ -330,9 +392,7 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
                 if st == "ready": media_ready = cnt
                 elif st in ("queued", "processing"): media_queued += cnt
                 elif st == "error": media_error = cnt
-            vr = conn.execute("SELECT COUNT(*), COUNT(embedding) FROM research_chunks").fetchone()
-            if vr:
-                total_chunks, embedded_chunks = vr[0] or 0, vr[1] or 0
+            total_chunks, embedded_chunks = _get_cached_chunk_counts(conn)
     except Exception:
         pass
     research_pct = min(100, int((min(media_ready + uploads_count, 5) / 5) * 50 + (min(embedded_chunks, 40) / 40) * 50))
@@ -1260,8 +1320,8 @@ def _get_research_backlog_status() -> Dict[str, Any]:
                     processing += int(cnt)
                 elif s == "error":
                     error += int(cnt)
-            row = conn.execute("SELECT COUNT(*) FROM research_chunks WHERE embedding IS NULL").fetchone()
-            unembedded = int((row[0] if row else 0) or 0)
+            total_c, embedded_c = _get_cached_chunk_counts(conn)
+            unembedded = max(0, total_c - embedded_c)
     except Exception as e:
         return {
             "complete": False,
@@ -1580,13 +1640,15 @@ EDITOR_STYLES: List[Dict[str, str]] = [
         "report_prompt": (
             "You are a senior British literary line editor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
             "explaining your editorial thoughts: (1) AI tells, repetitive rhythms, or filter words spotted, "
-            "(2) Clunky phrasing or passive voice, (3) Specific line-level improvements you recommend/made and why, "
-            "(4) An actionable `- [ ]` checklist."
+            "(2) Duplicate/repeated paragraphs, looped scene beats, or leaked prompt/word-count scaffolding (`Word Count:`, `Revised Scene`), "
+            "(3) Weather-crutch openers (e.g. rain tapping on skylight) and Hallmark/motivational summary endings, "
+            "(4) Clunky phrasing or passive voice, (5) An actionable `- [ ]` checklist."
         ),
         "edit_prompt": (
             "Line-edit this segment for sharper, natural human prose (sepia / humanizer / sloptrim). "
-            "Strip repetitive AI phrasing, vary sentence cadence, preserve ALL plot events, dialogue, and length, "
-            "and return ONLY the polished prose."
+            "DELETE any duplicate or repeated paragraphs, DELETE any leaked `Word Count:`, `Revised Scene`, or prompt-label lines, "
+            "strip repetitive AI phrasing and Hallmark summary endings (end on concrete physical detail or dialogue), "
+            "vary sentence cadence, keep unique plot events and dialogue intact, and return ONLY the polished prose."
         ),
     },
     {
@@ -1621,13 +1683,16 @@ EDITOR_STYLES: List[Dict[str, str]] = [
         "label": "Continuity, Ground Rules & Secrets Audit",
         "report_prompt": (
             "You are a series continuity & Ground Rules auditor. Write a NARRATIVE editorial report (NOT the rewritten chapter!) "
-            "checking: (1) Strict compliance with Mandatory Ground Rules (English & Welsh law, private citizens are not police), "
-            "(2) Knowledge asymmetry (who knows what when — flag any secret leaks), "
-            "(3) Continuity with the Live Series Structure, Book Outline, and neighbouring chapters, "
-            "(4) An actionable `- [ ]` checklist."
+            "checking: (1) Strict compliance with Mandatory Ground Rules and Genre Lock (flag thriller/crime bleed into romance/erotica), "
+            "(2) POV & tense lock (flag 1st-person 'I' vs 3rd-person name drift and mid-scene tense flips), "
+            "(3) Character name consistency (flag love-interest/entity name swaps across chapters), "
+            "(4) Series-arc discipline (do NOT prematurely resolve overarching series hooks in early books), "
+            "(5) Knowledge asymmetry & continuity with the Live Series Structure and neighbouring chapters, "
+            "(6) An actionable `- [ ]` checklist."
         ),
         "edit_prompt": (
-            "Fix ONLY continuity contradictions, Ground Rules violations, or knowledge-asymmetry leaks in this segment while preserving all unaffected prose verbatim. "
+            "Fix continuity contradictions, character name drift, POV/tense drift, Ground Rules violations, genre bleed, "
+            "and delete any duplicate/repeated paragraphs or leaked metadata lines while preserving unaffected prose verbatim. "
             "Return ONLY the corrected segment prose."
         ),
     },
@@ -2913,9 +2978,8 @@ def get_ontology_graph(series_id: str = "suburban-secrets"):
                     shadow["media_ready"] = int(cnt)
                 elif st_name == "queued":
                     shadow["media_queued"] = int(cnt)
-            cur.execute("SELECT COUNT(embedding) FROM research_chunks")
-            row = cur.fetchone()
-            shadow["vectors"] = int(row[0] or 0) if row else 0
+            _, embedded_c = _get_cached_chunk_counts(conn)
+            shadow["vectors"] = embedded_c
     except Exception:
         pass
 
@@ -4077,6 +4141,12 @@ async def _prepare_ghostwrite_context(
     sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(series_id, compact=True))
     target = safe_subpath(BOOKS_DIR, chapter_path)
     book_dir = target.parent.parent
+    out_meta: Dict[str, Any] = {}
+    out_body = ""
+    if (book_dir / "outline.md").exists():
+        out_meta, out_body = parse_frontmatter((book_dir / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+    story_bible_json = build_story_bible_json(series_id, book_dir, meta, auth_info, outline_meta=out_meta, outline_body=out_body)
+    sys_parts.append("=== STRICT JSON STORY BIBLE (OBEY EXACTLY — NO DRIFT) ===\n" + story_bible_json)
     active_haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), direction or "", body[-3500:]])
     active_dossiers = _collect_active_character_dossiers(series_id, active_haystack, pov_name=str(meta.get("pov") or ""))
     if active_dossiers:
@@ -4348,16 +4418,16 @@ async def ai_ghostwrite(req: GhostwriteReq):
                     tot_comp_toks += int(usage.get("completion_tokens") or 0)
                     model_used_name = data.get("model", selected_model)
                     s_out = data["choices"][0]["message"]["content"].strip()
-                    # Strip any accidental chapter heading echoed by the model
-                    s_out = re.sub(r"^#\s+Chapter\s+\d+[^\n]*\n+", "", s_out, flags=re.IGNORECASE).strip()
+                    s_out = sanitize_prose(s_out, strip_duplicate_paras=True, strip_chapter_heading=True)
                     bad_markers = ("the rewritten scene", "here are some key changes", "### rewritten scene", "improvements:")
                     if any(bm in s_out.lower() for bm in bad_markers) or len(s_out.split()) < 300:
-                        s_out = scene_txt
+                        s_out = sanitize_prose(scene_txt, strip_duplicate_paras=True, strip_chapter_heading=True)
                     rewritten_scenes.append(s_out)
                     prev_tail = s_out[-600:]
             joiner = "\n\n---\n\n" if had_explicit_breaks else "\n\n"
             header_parts = [p for p in [heading_line or f"# Chapter {meta.get('chapter_number', '')}: {meta.get('title', target.stem)}".strip(), beat_comment] if p]
             prose = ("\n\n".join(header_parts) + "\n\n" if header_parts else "") + joiner.join(rewritten_scenes)
+            prose = sanitize_prose(prose, strip_duplicate_paras=True)
 
             # Cyclic Continuity Gate (Block 4): fast PASS / 1 targeted fix check before returning
             continuity_gate = "SKIPPED"
@@ -4448,12 +4518,14 @@ async def ai_ghostwrite(req: GhostwriteReq):
                         {"role": "system", "content": "\n\n".join(sys_parts)},
                         {"role": "user", "content": user_msg},
                     ],
-                    "temperature": 0.85 if req.action in {"paragraphs", "full_scene"} else 0.6,
+                    "temperature": 0.82 if req.action in {"paragraphs", "full_scene"} else 0.6,
+                    "frequency_penalty": 0.35,
+                    "presence_penalty": 0.25,
                 },
             )
             resp.raise_for_status()
             data = resp.json()
-            prose = data["choices"][0]["message"]["content"].strip()
+            prose = sanitize_prose(data["choices"][0]["message"]["content"].strip(), strip_duplicate_paras=True, strip_chapter_heading=True)
             usage = data.get("usage") or {}
             model_used_name = data.get("model", selected_model)
             _record_ghostwrite_audit({
@@ -5692,12 +5764,9 @@ def list_all_unified_jobs(series_id: str = ""):
                 f"SELECT COALESCE(SUM(chunk_count), 0) FROM media_items m {where}", params
             ).fetchone()
             total_chunks = int((tot_row[0] if tot_row else 0) or 0)
-            unemb_row = conn.execute(
-                f"SELECT COUNT(*) FROM research_chunks m {where + ' AND ' if where else 'WHERE '}m.embedding IS NULL",
-                params,
-            ).fetchone()
-            unembedded = int((unemb_row[0] if unemb_row else 0) or 0)
-            media_summary["total_chunks"] = max(total_chunks, unembedded)
+            cached_total_c, cached_emb_c = _get_cached_chunk_counts(conn)
+            unembedded = max(0, cached_total_c - cached_emb_c)
+            media_summary["total_chunks"] = max(total_chunks, cached_total_c)
             media_summary["embedded_chunks"] = max(0, media_summary["total_chunks"] - unembedded)
 
             rows = conn.execute(
@@ -6748,7 +6817,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                     series_id=s_id,
                                     chapter_path=rel_path,
                                     action="rewrite_chapter",
-                                    direction="Deepen every scene (at least 950+ words per scene, never shortening existing depth) with rich West Midlands sensory texture, pacing breathing room, and apply every open editor/reader review comment cleanly.",
+                                    direction="Deepen every scene with rich setting-accurate sensory texture, pacing breathing room, concrete interpersonal friction, grounded non-cliché endings, and apply every open editor/reader review comment cleanly. NEVER include word-count notes, scene labels, or duplicate paragraphs.",
                                     heat_level=int(cmeta.get("heat_level") or 1),
                                     model=req.model or "chat-large",
                                     skill_ids=wf_plan.get("stage_4_author", []),
@@ -6779,7 +6848,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                             series_id=s_id,
                                             chapter_path=rel_path,
                                             action="paragraphs",
-                                            direction=f"Segment {seg} of {segs} for this chapter. Follow the chapter beat sheet cleanly and obey all Ground Rules.",
+                                            direction=f"Segment {seg} of {segs} for this chapter. Continue strictly AFTER the last paragraph already written—do NOT repeat, re-summarise, or restart earlier beats. Obey the JSON Story Bible (POV, tense, locked character names, genre) and output ONLY clean prose with zero labels or word-count notes.",
                                             heat_level=heat,
                                             model=req.model or "smart",
                                             skill_ids=wf_plan.get("stage_4_author", []),
@@ -6799,7 +6868,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             if seg == 1:
                                 b_now = re.sub(r"\n*##\s*(?:Scene Focus|Scene Beats\s*&\s*Plot)\s*\n+[^\n]*(?:\n|$)", "\n", b_now, flags=re.IGNORECASE)
                                 b_now = re.sub(r"\n*<!--[\s\S]*?-->\s*\n*", "\n\n", b_now).strip()
-                            new_b = (b_now.rstrip() + "\n\n" + res["prose"]).lstrip()
+                            new_b, _dups_stripped = dedupe_append_prose(b_now, res["prose"])
                             cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
                         completed_items.append(f"Drafted {b_id}/{cf.name}")
 
@@ -7613,15 +7682,7 @@ def media_stats(series_id: str = "suburban-secrets"):
             """,
             (series_id,),
         ).fetchall()
-        vec_row = conn.execute(
-            """
-            SELECT COUNT(*) AS total_chunks,
-                   COUNT(embedding) AS embedded_chunks
-            FROM research_chunks
-            WHERE series_id = %s
-            """,
-            (series_id,),
-        ).fetchone()
+        total_chunks_s, embedded_chunks_s = _get_cached_chunk_counts(conn, series_id=series_id)
     by_type: Dict[str, Dict[str, int]] = {}
     totals = {"queued": 0, "processing": 0, "ready": 0, "error": 0}
     for mtype, status, cnt in rows:
@@ -7634,8 +7695,8 @@ def media_stats(series_id: str = "suburban-secrets"):
         "paused": paused,
         "totals": totals,
         "by_type": by_type,
-        "total_chunks": vec_row[0] if vec_row else 0,
-        "embedded_chunks": vec_row[1] if vec_row else 0,
+        "total_chunks": total_chunks_s,
+        "embedded_chunks": embedded_chunks_s,
     }
 
 
@@ -9965,6 +10026,34 @@ async def start_visual_pack(req: VisualPackReq):
 def export_book_pdf(series_id: str, book_id: str):
     pdf_path = build_illustrated_book_pdf(series_id, book_id)
     return FileResponse(pdf_path, media_type="application/pdf", filename=pdf_path.name)
+
+
+@app.get("/api/books/{series_id}/{book_id}/audit")
+def audit_book_hygiene(series_id: str, book_id: str):
+    """Run a fast manuscript hygiene, deduplication, POV-drift, and cliché QA audit across all chapters in a book."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, "Book not found")
+    auth_info = _resolve_series_author_info(series_id)
+    protag = auth_info.get("pen_name") or ""
+    ch_reports = []
+    totals = {"duplicate_paragraphs": 0, "leaked_artifacts_count": 0, "pov_drift_hits": 0, "rain_weather_crutch_hits": 0}
+    for _, cf, _ in _sorted_chapter_files(b_dir):
+        _, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+        rep = audit_prose_issues(cbody, protagonist_name=protag)
+        rep["chapter"] = cf.name
+        ch_reports.append(rep)
+        for k in totals:
+            totals[k] += int(rep.get(k) or 0)
+    return {
+        "series_id": series_id,
+        "book_id": book_id,
+        "protagonist": protag,
+        "chapters_audited": len(ch_reports),
+        "totals": totals,
+        "clean": all(r["clean"] for r in ch_reports),
+        "chapters": ch_reports,
+    }
 
 
 SPA_VIEWS = {
