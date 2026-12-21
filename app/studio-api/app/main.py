@@ -1247,8 +1247,66 @@ class ReaderReviewReq(BaseModel):
     model: Optional[str] = None
 
 
+def _get_research_backlog_status() -> Dict[str, Any]:
+    """Business rule: checks whether all research transcription and vector embedding are complete."""
+    queued = processing = error = unembedded = 0
+    try:
+        with get_conn() as conn:
+            for st_name, cnt in conn.execute("SELECT status, COUNT(*) FROM media_items GROUP BY status").fetchall():
+                s = str(st_name or "").lower()
+                if s in ("queued", "pending"):
+                    queued += int(cnt)
+                elif s in ("processing", "transcribing", "embedding"):
+                    processing += int(cnt)
+                elif s == "error":
+                    error += int(cnt)
+            row = conn.execute("SELECT COUNT(*) FROM research_chunks WHERE embedding IS NULL").fetchone()
+            unembedded = int((row[0] if row else 0) or 0)
+    except Exception as e:
+        return {
+            "complete": False,
+            "queued": 0,
+            "processing": 0,
+            "error": 0,
+            "unembedded_chunks": 0,
+            "message": f"Unable to verify research pipeline status ({e}); holding job until research status is confirmed.",
+        }
+    outstanding = queued + processing + error + unembedded
+    complete = outstanding == 0
+    msg = ""
+    if not complete:
+        parts = []
+        if queued:
+            parts.append(f"{queued} queued")
+        if processing:
+            parts.append(f"{processing} processing")
+        if error:
+            parts.append(f"{error} error")
+        if unembedded:
+            parts.append(f"{unembedded} unembedded chunks")
+        msg = (
+            "Research-First Business Rule: All research transcription and vector embedding must be 100% complete "
+            f"before ghostwriting, review, or media creation jobs can run ({', '.join(parts)})."
+        )
+    return {
+        "complete": complete,
+        "queued": queued,
+        "processing": processing,
+        "error": error,
+        "unembedded_chunks": unembedded,
+        "message": msg,
+    }
+
+
+def _assert_research_complete(action_label: str = "This job") -> None:
+    st = _get_research_backlog_status()
+    if not st["complete"]:
+        raise HTTPException(status_code=409, detail=f"{action_label} blocked — {st['message']}")
+
+
 @app.post("/api/ai/reader-review")
 async def run_reader_review(req: ReaderReviewReq):
+    _assert_research_complete("Reader Review")
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "Chapter not found")
@@ -2299,6 +2357,7 @@ async def _run_editorial_review_job(job_id: str, req: EditorialReviewJobReq):
 
 @app.post("/api/ai/editorial-review")
 async def start_editorial_review(req: EditorialReviewJobReq):
+    _assert_research_complete("Editorial Review")
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -2360,6 +2419,7 @@ async def _run_reader_review_job(job_id: str, req: ReaderReviewJobReq):
 
 @app.post("/api/ai/reader-review-job")
 async def start_reader_review_job(req: ReaderReviewJobReq):
+    _assert_research_complete("Reader Review")
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -2572,6 +2632,7 @@ async def _run_apply_editor_actions_job(job_id: str, req: ApplyEditorActionsReq)
 
 @app.post("/api/ai/apply-editor-actions")
 async def start_apply_editor_actions(req: ApplyEditorActionsReq):
+    _assert_research_complete("Apply Editor Actions")
     job_id = uuid.uuid4().hex[:12]
     count_label = "ALL open actions" if (not req.action_items or req.action_items == ["ALL"]) else f"{len(req.action_items)} action"
     AUGMENT_JOBS[job_id] = {
@@ -3948,6 +4009,44 @@ def _collect_active_character_dossiers(series_id: str, haystack: str, pov_name: 
     return "\n\n".join(txt for _, _, txt in matched[:max_chars])
 
 
+def _extract_doc_keywords(meta: Dict[str, Any], body: str, limit: int = 8) -> List[str]:
+    """Extracts explicit keywords, tags, themes, kinks, secrets, and RAG_QUERY cues from any Bible, Outline, Plotline, or Chapter."""
+    kws: List[str] = []
+    skip_words = {"none", "n/a", "tbd", "na", "null", "unknown"}
+
+    def _add_kw(raw: str):
+        s = re.sub(r"\*+", "", str(raw or "")).strip(" .:-")
+        if not s or len(s) < 3 or s.lower() in skip_words:
+            return
+        if len(s) > 90:
+            s = s[:90].rsplit(" ", 1)[0].strip()
+        if s and s not in kws:
+            kws.append(s)
+
+    for field in ("keywords", "tags", "themes", "rag_queries", "kinks", "tropes", "sexual_activity", "active_secrets"):
+        val = meta.get(field)
+        if isinstance(val, list):
+            for item in val:
+                _add_kw(str(item))
+        elif isinstance(val, str) and val.strip():
+            for part in re.split(r"[,;|·]", val):
+                _add_kw(part)
+
+    for m in re.finditer(r"^\s*[-*]?\s*(?:RAG_QUERY|KEYWORDS?):\s*(.+)$", body or "", flags=re.IGNORECASE | re.MULTILINE):
+        for part in re.split(r"[,;|·]", m.group(1)):
+            _add_kw(part)
+
+    for m in re.finditer(
+        r"^\s*[-*>]?\s*\*\*(?:Genre\s*&\s*Kink/Trope|Kink/Trope|Core Theme|Themes?|A-Plot(?:\s+Mystery)?|B-Plot|Keywords?):\*\*\s*(.+)$",
+        body or "",
+        flags=re.IGNORECASE | re.MULTILINE,
+    ):
+        for part in re.split(r"[;|·]", m.group(1)):
+            _add_kw(part)
+
+    return kws[:limit]
+
+
 async def _prepare_ghostwrite_context(
     series_id: str,
     chapter_path: str,
@@ -3957,27 +4056,32 @@ async def _prepare_ghostwrite_context(
     heat_level: int,
     skill_ids: List[str],
     include_research: bool,
-) -> tuple[List[str], List[Dict[str, Any]], List[Dict[str, str]], List[Dict[str, str]], str, str]:
-    """Build shared system prompt parts, RAG hits, pending queries, and linked reviews for Ghostwriter & Ensemble."""
+) -> tuple[List[str], List[Dict[str, Any]], List[Dict[str, str]], List[Dict[str, str]], str, str, Dict[str, Any]]:
+    """Build shared system prompt parts, Author Persona, Keyword/Plot RAG hits, and linked reviews for Ghostwriter & Ensemble."""
+    auth_info = _resolve_series_author_info(series_id)
     all_skills = {s["id"]: s for s in discover_skills()}
     skill_blocks = [
         f"## SKILL: {all_skills[sid]['name']}\n{all_skills[sid]['body'][:2500]}"
         for sid in skill_ids if sid in all_skills
     ]
+    default_pov = auth_info["pen_name"] if auth_info["pen_name"] != "Author" else "Protagonist"
     sys_parts = [
-        "You are InkForge, the user's dedicated British fiction ghostwriter.",
-        f"POV: {meta.get('pov', 'Gemma Lewis')} | Tone: {meta.get('tone', 'Suburban Noir / Dark Comedy')} | Heat Level: {heat_level}/5.",
+        f"You are InkForge, writing in the voice of {auth_info['pen_name']} ({auth_info['genre']} | Setting: {auth_info['setting']}).",
+        f"POV: {meta.get('pov') or default_pov} | Tone: {meta.get('tone') or auth_info['genre']} | Heat Level: {heat_level}/5.",
         "Use strict British English spelling and idiom. Never add meta-commentary, scene headers, or editorial notes.",
     ]
+    if auth_info.get("persona_summary"):
+        sys_parts.append("=== ACTIVE AUTHOR PERSONA ===\n" + auth_info["persona_summary"])
     if skill_blocks:
         sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
     sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(series_id, compact=True))
     target = safe_subpath(BOOKS_DIR, chapter_path)
+    book_dir = target.parent.parent
     active_haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), direction or "", body[-3500:]])
     active_dossiers = _collect_active_character_dossiers(series_id, active_haystack, pov_name=str(meta.get("pov") or ""))
     if active_dossiers:
         sys_parts.append("=== ACTIVE CHARACTER DOSSIERS (IN THIS CHAPTER) ===\n" + active_dossiers)
-    rolling_sums = _load_rolling_summaries(target.parent.parent, target.stem, limit=2)
+    rolling_sums = _load_rolling_summaries(book_dir, target.stem, limit=2)
     if rolling_sums:
         sys_parts.append("=== ROLLING PRIOR CHAPTER SUMMARIES ===\n" + rolling_sums)
     cont_win = _build_chapter_continuity_window(target)
@@ -3996,30 +4100,70 @@ async def _prepare_ghostwrite_context(
 
     rag_sources: List[Dict[str, Any]] = []
     rag_pending: List[Dict[str, str]] = []
-    rag_stats = {"scene_raw": 0, "scene_kept": 0, "char_kept": 0, "pending": 0, "scene_query": ""}
+    rag_stats = {"scene_raw": 0, "scene_kept": 0, "char_kept": 0, "kw_kept": 0, "pending": 0, "scene_query": "", "keywords_used": []}
     if include_research:
         beat_m = re.search(r"<!--\s*Scene Beat Sheet[^:]*:([\s\S]*?)-->", body, flags=re.IGNORECASE)
         beat_txt = beat_m.group(1).strip() if beat_m else ""
         clean_dir = re.sub(r"Segment\s+\d+\s+of\s+\d+\s+for\s+this\s+chapter\.?\s*", "", direction or "", flags=re.IGNORECASE).strip()
-        q_parts = [
-            str(meta.get("title") or ""),
-            str(meta.get("pov") or ""),
-            str(meta.get("tone") or ""),
-            beat_txt[:600] or " ".join(body.split())[:350],
-            clean_dir[:300],
-        ]
-        q = " | ".join(p for p in q_parts if p).strip() or body[-400:]
-        raw_hits = await _search_research_chunks(series_id, q, limit=5)
-        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.50]
+
+        # 1. Collect explicit keywords from Chapter, Book Outline, Series Bible & Plotlines
+        kw_pool: List[str] = []
+        kw_pool.extend(_extract_doc_keywords(meta, body, limit=4))
+        s_dir = safe_subpath(BOOKS_DIR, series_id)
+        for doc_p in [book_dir / "outline.md", s_dir / "series-bible.md"]:
+            if doc_p.exists():
+                dm, db = parse_frontmatter(doc_p.read_text(encoding="utf-8", errors="ignore"))
+                for k in _extract_doc_keywords(dm, db, limit=4):
+                    if k not in kw_pool:
+                        kw_pool.append(k)
+        pl_dir = s_dir / "kb/plotlines"
+        if pl_dir.exists():
+            for pf in sorted(pl_dir.glob("*.md")):
+                if pf.name.lower() == "readme.md":
+                    continue
+                pm, pb = parse_frontmatter(pf.read_text(encoding="utf-8", errors="ignore"))
+                p_books = str(pm.get("books") or "")
+                if not p_books or (book_id_guess and book_id_guess in p_books):
+                    pl_kws = _extract_doc_keywords(pm, pb, limit=3)
+                    if not pl_kws and pm.get("title"):
+                        pl_kws = [str(pm["title"]).strip()]
+                    for k in pl_kws:
+                        if k and k not in kw_pool:
+                            kw_pool.append(k)
+
+        # Short focused scene query (clean keywords rather than 80-word prose dump)
+        scene_q = " ".join(p for p in [str(meta.get("title") or ""), clean_dir[:140]] if p).strip() or beat_txt[:160] or body[-300:]
+        raw_hits = await _search_research_chunks(series_id, scene_q, limit=4)
+        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.45]
+
+        # Per-keyword hybrid vector searches (Idea -> Keywords -> Research -> Blend)
+        kw_hits: List[Dict[str, Any]] = []
+        seen_titles = {h["title"] for h in hits}
+        for kw in kw_pool[:6]:
+            rag_stats["keywords_used"].append(kw)
+            k_res = await _search_research_chunks(series_id, kw, limit=2)
+            for kh in k_res:
+                if float(kh.get("score") or 0.0) >= 0.45 and kh["title"] not in seen_titles:
+                    kh["matched_keyword"] = kw
+                    kw_hits.append(kh)
+                    seen_titles.add(kh["title"])
+
         rag_stats["scene_raw"] = len(raw_hits)
         rag_stats["scene_kept"] = len(hits)
-        rag_stats["scene_query"] = q[:180]
-        if hits:
+        rag_stats["kw_kept"] = len(kw_hits)
+        rag_stats["scene_query"] = scene_q[:180]
+
+        all_scene_hits = hits + kw_hits[:6]
+        if all_scene_hits:
             rag_sources = [
-                {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3)}
-                for h in hits
+                {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3), "keyword": h.get("matched_keyword", "")}
+                for h in all_scene_hits
             ]
-            sys_parts.append("=== RESEARCH EXCERPTS (/srv/media & RAG) ===\n" + "\n\n".join(f"[{h['title']}]\n{h['content']}" for h in hits))
+            sys_parts.append(
+                "=== KEYWORD & PLOT-GROUNDED RESEARCH EXCERPTS (CLONE & BLEND INTO STORY TEXT) ===\n"
+                "Adapt and blend the sensory details, dialogue cadence, procedural accuracy, and emotional beats from these research excerpts seamlessly into the author's voice (do NOT copy verbatim):\n\n"
+                + "\n\n".join(f"[{h['title']}{(' · kw: ' + h['matched_keyword']) if h.get('matched_keyword') else ''}]\n{h['content']}" for h in all_scene_hits)
+            )
 
         haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
         char_hits, rag_pending = await _collect_character_rag_hits(series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
@@ -4103,6 +4247,7 @@ def clear_ghostwriter_audit():
 @app.post("/api/ai/ghostwrite")
 async def ai_ghostwrite(req: GhostwriteReq):
     """Dedicated LiteLLM Ghostwriter for writing paragraphs, full scenes, or chapter beats."""
+    _assert_research_complete("Ghostwriting")
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "File not found")
@@ -4536,11 +4681,13 @@ async def _execute_ensemble_rewrite(req: EnsembleRewriteReq, progress_cb: Option
 
 @app.post("/api/ai/ensemble-rewrite")
 async def ai_ensemble_rewrite(req: EnsembleRewriteReq):
+    _assert_research_complete("Ensemble Ghostwriting")
     return await _execute_ensemble_rewrite(req)
 
 
 @app.post("/api/ai/ensemble-job")
 async def start_ensemble_job(req: EnsembleRewriteReq):
+    _assert_research_complete("Ensemble Ghostwriting")
     """Run Multi-Model Ensemble Compare/Merge as an async background job (zero Cloudflare/HTTP timeout)."""
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
@@ -4600,6 +4747,7 @@ class BatchedGhostwriteReq(BaseModel):
 @app.post("/api/ai/ghostwrite-batched")
 async def ai_ghostwrite_batched(req: BatchedGhostwriteReq):
     """Runs deep segmented/batched ghostwriting (N sequential passes), saving to disk after every segment so big models maintain depth without context exhaustion."""
+    _assert_research_complete("Batched Ghostwriting")
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "Chapter not found")
@@ -5957,6 +6105,11 @@ _load_schedules()
 
 
 async def _trigger_schedule_item(sc: Dict[str, Any]) -> Dict[str, Any]:
+    st = _get_research_backlog_status()
+    if not st["complete"]:
+        sc["last_skipped_reason"] = st["message"]
+        return {"job_id": "", "skipped": st["message"]}
+    sc.pop("last_skipped_reason", None)
     action = sc.get("action") or "reader_review_book"
     s_filter = sc.get("series_id") or "ALL"
     b_filter = sc.get("book_id") or ""
@@ -6005,10 +6158,11 @@ async def _scheduler_loop() -> None:
                 last_jid = sc.get("last_job_id")
                 if last_jid and AUGMENT_JOBS.get(last_jid, {}).get("status") == "running":
                     continue
-                sc["last_run_date"] = today
-                sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
                 try:
-                    await _trigger_schedule_item(sc)
+                    trig_res = await _trigger_schedule_item(sc)
+                    if trig_res and trig_res.get("job_id"):
+                        sc["last_run_date"] = today
+                        sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
                 except Exception as e:
                     print(f"[inkforge-scheduler] Failed to trigger {sc.get('id')}: {e}")
                 changed = True
@@ -6448,6 +6602,15 @@ def _resolve_series_author_info(series_id: str) -> Dict[str, str]:
         if author_id:
             matched_dir = next((d for d in candidates if d.name == author_id), None)
         if not matched_dir:
+            for d in candidates:
+                ap = _read_author_persona(d)
+                linked = ap["meta"].get("linked_series") or []
+                if isinstance(linked, str):
+                    linked = [linked]
+                if series_id in [str(x).strip() for x in linked]:
+                    matched_dir = d
+                    break
+        if not matched_dir:
             hay = (pen_name + " " + sbody[:1200]).lower()
             for d in candidates:
                 ap = _read_author_persona(d)
@@ -6864,6 +7027,7 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
 
 @app.post("/api/autopilot/run")
 async def start_autopilot(req: AutopilotReq):
+    _assert_research_complete(f"Autopilot ({req.action})")
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -8685,6 +8849,7 @@ def _concat_mp3_parts_ffmpeg(mp3_parts: List[bytes]) -> bytes:
 @app.post("/api/audio/book-intro")
 async def generate_book_intro_audio(req: BookIntroReq):
     """Generate an Audible-style spoken opening intro (00-intro.mp3) with a 3s music swell."""
+    _assert_research_complete("Book Intro Audio")
     s_dir = safe_subpath(BOOKS_DIR, req.series_id)
     b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
     if not b_dir.exists():
@@ -8750,6 +8915,7 @@ async def generate_book_intro_audio(req: BookIntroReq):
 
 @app.post("/api/audio/chapter")
 async def generate_chapter_audio(req: ChapterAudioReq):
+    _assert_research_complete("Chapter Audio")
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "Chapter not found")
@@ -8817,6 +8983,7 @@ async def generate_chapter_audio(req: ChapterAudioReq):
 @app.post("/api/audio/chapter-job")
 async def start_chapter_audio_job(req: ChapterAudioReq):
     """Synthesise a full chapter MP3 in the background (zero Cloudflare/HTTP timeout)."""
+    _assert_research_complete("Chapter Audio")
     target = safe_subpath(BOOKS_DIR, req.chapter_path)
     if not target.exists():
         raise HTTPException(404, "Chapter not found")
@@ -9588,6 +9755,7 @@ class GenerateImageReq(BaseModel):
 
 @app.post("/api/images/generate")
 async def generate_studio_image(req: GenerateImageReq):
+    _assert_research_complete("Image Generation")
     b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
     if not b_dir.exists():
         raise HTTPException(404, "Book not found")
@@ -9741,6 +9909,7 @@ async def _run_visual_pack_job(job_id: str, req: VisualPackReq):
 @app.post("/api/images/generate-job")
 async def start_single_image_job(req: GenerateImageReq):
     """Run single cover/chapter/custom image generation in the background (zero Cloudflare 100s timeout)."""
+    _assert_research_complete("Image Generation")
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -9776,6 +9945,7 @@ async def start_single_image_job(req: GenerateImageReq):
 
 @app.post("/api/images/generate-book-pack")
 async def start_visual_pack(req: VisualPackReq):
+    _assert_research_complete("Visual Pack Generation")
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
