@@ -151,14 +151,26 @@ def build_story_bible_json(
     book_num = om.get("book_number") or 1
     title = om.get("title") or book_dir.name
     setting = auth_info.get("setting") or "Specified series setting"
+    love_interest = str(om.get("love_interest") or "").strip()
+    locked_cast = om.get("locked_cast") or []
+    if isinstance(locked_cast, str):
+        locked_cast = [c.strip() for c in locked_cast.split(",") if c.strip()]
+    forbidden_names = om.get("forbidden_names") or []
+    if isinstance(forbidden_names, str):
+        forbidden_names = [c.strip() for c in forbidden_names.split(",") if c.strip()]
+    series_arc_phase = str(om.get("series_arc_phase") or f"Book {book_num} of an ongoing series").strip()
+    tense = str(om.get("tense") or "past").strip()
 
-    bible = {
+    bible: Dict[str, Any] = {
         "series_id": series_id,
         "book_number": book_num,
         "book_title": title,
         "author_persona": auth_info.get("pen_name") or "Author",
-        "genre": auth_info.get("genre") or "Fiction",
-        "setting_lock": setting,
+        "genre": str(om.get("genre") or auth_info.get("genre") or "Fiction"),
+        "setting_lock": str(om.get("primary_setting") or setting),
+        "love_interest_lock": love_interest or "See outline.md (do NOT swap names mid-book)",
+        "locked_cast": locked_cast,
+        "forbidden_character_names": forbidden_names,
         "pov_lock": {
             "mode": "STRICT_FIRST_PERSON_I" if is_first_person else pov_raw,
             "protagonist": auth_info.get("pen_name") or pov_raw,
@@ -167,13 +179,14 @@ def build_story_bible_json(
                 if is_first_person else f"Stay strictly inside {pov_raw}'s POV."
             ),
         },
-        "tense_lock": "past_tense_consistent",
+        "tense_lock": f"{tense}_tense_consistent",
         "series_arc_rule": (
-            f"This is Book {book_num} of an ongoing series. Do NOT prematurely resolve the overarching series arc."
+            f"{series_arc_phase}. Do NOT prematurely resolve the overarching series arc."
         ),
         "negative_constraints": [
             "NO word-count notes, scene labels, 'Rewritten Scene', 'Revised Scene', or prompt instructions in output.",
             "NO duplicate or repeated paragraphs, and do NOT restart earlier beats from the outline.",
+            "NO character-name swaps (do NOT introduce other series paramours listed in forbidden_character_names).",
             "NO genre bleed (do NOT inject thriller/murder cliffhangers into vanilla romance/erotica scenes).",
             "NO weather crutch openers/closers (avoid repeating 'rain tapping/pattering on the skylight/window').",
             "NO Hallmark/motivational summary endings ('ready to face whatever came next', 'open heart', 'exactly where she was meant to be'). End on concrete physical detail, dialogue, or tension.",
