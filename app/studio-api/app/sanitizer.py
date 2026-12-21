@@ -155,7 +155,7 @@ def build_story_bible_json(
     locked_cast = om.get("locked_cast") or []
     if isinstance(locked_cast, str):
         locked_cast = [c.strip() for c in locked_cast.split(",") if c.strip()]
-    forbidden_names = om.get("forbidden_names") or []
+    forbidden_names = om.get("forbidden_character_names") or om.get("forbidden_names") or []
     if isinstance(forbidden_names, str):
         forbidden_names = [c.strip() for c in forbidden_names.split(",") if c.strip()]
     series_arc_phase = str(om.get("series_arc_phase") or f"Book {book_num} of an ongoing series").strip()
