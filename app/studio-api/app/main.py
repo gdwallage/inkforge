@@ -5904,11 +5904,10 @@ def _pick_priority_books_for_schedule(kind: str, series_filter: str = "ALL", max
 
     for s_dir in s_dirs:
         for _, b_dir, bm in _sorted_book_dirs(s_dir):
-            chs = _sorted_chapter_files(b_dir)
-            drafted_chs = sum(
-                1 for _, cf, _ in chs
-                if word_count(parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))[1]) >= 150
-            )
+            ch_dir = b_dir / "chapters"
+            if not ch_dir.exists():
+                continue
+            drafted_chs = sum(1 for cf in ch_dir.glob("*.md") if cf.stat().st_size >= 600)
             if drafted_chs == 0:
                 continue
             last_ts = _book_last_review_timestamp(b_dir, kind)
