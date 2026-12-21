@@ -40,12 +40,57 @@ _whisper_model: Optional[WhisperModel] = None
 def get_dsn() -> str:
     return (
         f"host={POSTGRES_HOST} port={POSTGRES_PORT} dbname={POSTGRES_DB} "
-        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD}"
+        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD} connect_timeout=10"
     )
 
 
+_DB_ERR_LOCK = threading.Lock()
+_CONSECUTIVE_DB_ERRS = 0
+_MAX_DB_ERRS_BEFORE_RESTART = int(os.getenv("MAX_DB_ERRS_BEFORE_RESTART", "6"))
+
+
+def _is_conn_error(exc: Exception) -> bool:
+    if isinstance(exc, psycopg.OperationalError):
+        return True
+    msg = str(exc).lower()
+    return any(tok in msg for tok in (
+        "name or service not known",
+        "connection refused",
+        "could not translate host name",
+        "server closed the connection",
+        "timeout expired",
+        "network is unreachable",
+    ))
+
+
+def _record_db_error(exc: Exception) -> None:
+    """Exit non-zero after repeated DB/DNS failures so Docker Swarm refreshes the container's overlay DNS/network."""
+    global _CONSECUTIVE_DB_ERRS
+    if not _is_conn_error(exc):
+        return
+    with _DB_ERR_LOCK:
+        _CONSECUTIVE_DB_ERRS += 1
+        cnt = _CONSECUTIVE_DB_ERRS
+    if cnt >= _MAX_DB_ERRS_BEFORE_RESTART:
+        print(f"[worker] Fatal: {cnt} consecutive DB/DNS errors ({exc}). Exiting for Swarm restart to refresh network DNS.")
+        sys.stdout.flush()
+        os._exit(1)
+
+
+def _reset_db_errors() -> None:
+    global _CONSECUTIVE_DB_ERRS
+    if _CONSECUTIVE_DB_ERRS:
+        with _DB_ERR_LOCK:
+            _CONSECUTIVE_DB_ERRS = 0
+
+
 def get_conn():
-    conn = psycopg.connect(get_dsn(), autocommit=True)
+    try:
+        conn = psycopg.connect(get_dsn(), autocommit=True)
+        _reset_db_errors()
+    except Exception as e:
+        _record_db_error(e)
+        raise
     try:
         register_vector(conn)
     except Exception:
@@ -155,6 +200,44 @@ def _probe_duration(path: Path) -> float:
         return 0.0
 
 
+def _format_srt_ts(sec: float) -> str:
+    ms_total = max(0, int(round(sec * 1000)))
+    h, rem = divmod(ms_total, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def _write_srt_sidecar(video_path: Path, cues: List[tuple[float, float, str]]) -> None:
+    if not cues or video_path.suffix.lower() not in {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm", ".ts", ".wmv"}:
+        return
+    srt_path = video_path.with_suffix(".srt")
+    if srt_path.exists():
+        return
+    try:
+        blocks = []
+        for idx, (st, en, txt) in enumerate(cues, 1):
+            en_safe = max(en, st + 0.2)
+            blocks.append(f"{idx}\n{_format_srt_ts(st)} --> {_format_srt_ts(en_safe)}\n{txt}\n")
+        srt_path.write_text("\n".join(blocks), encoding="utf-8")
+        print(f"[worker] Wrote SRT sidecar: {srt_path.name} ({len(cues)} cues)")
+    except Exception as e:
+        print(f"[worker] Could not write SRT sidecar {srt_path}: {e}")
+
+
+def _write_txt_sidecar(audio_path: Path, text: str) -> None:
+    if not text.strip() or audio_path.suffix.lower() not in {".mp3", ".m4b", ".m4a", ".flac", ".ogg", ".wav", ".opus", ".aac", ".wma"}:
+        return
+    txt_path = audio_path.with_suffix(".txt")
+    if txt_path.exists():
+        return
+    try:
+        txt_path.write_text(text.strip() + "\n", encoding="utf-8")
+        print(f"[worker] Wrote TXT sidecar: {txt_path.name}")
+    except Exception as e:
+        print(f"[worker] Could not write TXT sidecar {txt_path}: {e}")
+
+
 def _try_extract_subtitles(path: Path) -> Optional[tuple[str, float]]:
     """Fast-path: read sidecar .srt/.vtt or embedded text subtitle stream without running Whisper."""
     for ext in (".srt", ".en.srt", ".eng.srt", ".en-US.srt", ".en-GB.srt", ".vtt", ".en.vtt", ".eng.vtt", ".en-US.vtt", ".en-GB.vtt"):
@@ -179,6 +262,12 @@ def _try_extract_subtitles(path: Path) -> Optional[tuple[str, float]]:
             if ex.returncode == 0 and ex.stdout:
                 parsed = _parse_srt_or_vtt(ex.stdout)
                 if len(parsed) >= 80:
+                    srt_path = path.with_suffix(".srt")
+                    if not srt_path.exists() and path.suffix.lower() in {".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm", ".ts", ".wmv"}:
+                        try:
+                            srt_path.write_text(ex.stdout, encoding="utf-8")
+                        except Exception:
+                            pass
                     print(f"[worker] Embedded subtitle fast-path for {path.name}")
                     return parsed, _probe_duration(path)
     except Exception:
@@ -192,8 +281,8 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
         return sub_hit
     with tempfile.TemporaryDirectory() as tmpdir:
         wav_path = Path(tmpdir) / "audio.wav"
-        # Fast speech prep: strip rumble/hiss and trim silence (>0.6s) to feed less audio into STT
-        af_chain = "highpass=f=85,lowpass=f=7800,silenceremove=stop_periods=-1:stop_duration=0.6:stop_threshold=-38dB"
+        # Clean speech bandpass without trimming silence so Whisper timestamps match the exact video timeline
+        af_chain = "highpass=f=85,lowpass=f=7800"
         cmd = [
             "ffmpeg", "-y", "-i", str(path),
             "-vn", "-af", af_chain,
@@ -217,6 +306,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
 
         model = get_whisper()
         lines = []
+        srt_cues: List[tuple[float, float, str]] = []
         last_txt = ""
         with wave.open(str(wav_path), "rb") as wf:
             sr = int(wf.getframerate() or 16000)
@@ -255,9 +345,15 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                     if not txt or txt.lower() == last_txt.lower():
                         continue
                     last_txt = txt
-                    m1, s1 = divmod(int(offset_sec + seg.start), 60)
+                    st = offset_sec + float(seg.start)
+                    en = offset_sec + float(seg.end)
+                    m1, s1 = divmod(int(st), 60)
                     lines.append(f"[{m1:02d}:{s1:02d}] {txt}")
-        return "\n".join(lines), float(duration)
+                    srt_cues.append((st, en, txt))
+        _write_srt_sidecar(path, srt_cues)
+        out_text = "\n".join(lines)
+        _write_txt_sidecar(path, out_text)
+        return out_text, float(duration)
 
 
 def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 180) -> List[str]:
@@ -507,11 +603,18 @@ def _backfill_loop(r: redis.Redis):
 def main():
     print(f"[worker] InkForge Worker started (mode={WORKER_MODE}).")
     time.sleep(2)
-    recover_interrupted_jobs()
+    for attempt in range(1, 7):
+        try:
+            recover_interrupted_jobs()
+            break
+        except Exception as e:
+            print(f"[worker] Startup recover attempt {attempt}/6 failed: {e}")
+            time.sleep(5)
     r = redis.Redis.from_url(REDIS_URL, decode_responses=True)
 
     if WORKER_MODE in {"all", "cpu"}:
-        for i in range(1, 4):
+        book_threads = max(1, int(os.getenv("BOOK_WORKER_THREADS", "1")))
+        for i in range(1, book_threads + 1):
             threading.Thread(target=_book_worker_loop, args=(i, r), daemon=True).start()
         threading.Thread(target=_backfill_loop, args=(r,), daemon=True).start()
 
