@@ -322,15 +322,15 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
         if aud_dir.exists():
             audio_chapters = sum(1 for f in aud_dir.glob("*.mp3"))
 
-    # 4. External Research & pgvector RAG
+    # 4. External Research & pgvector RAG (100% independent of author, series, or book)
     media_ready, media_queued, media_error, embedded_chunks, total_chunks = 0, 0, 0, 0, 0
     try:
         with get_conn() as conn:
-            for st, cnt in conn.execute("SELECT status, COUNT(*) FROM media_items WHERE series_id = %s GROUP BY status", (series_id,)).fetchall():
+            for st, cnt in conn.execute("SELECT status, COUNT(*) FROM media_items GROUP BY status").fetchall():
                 if st == "ready": media_ready = cnt
                 elif st in ("queued", "processing"): media_queued += cnt
                 elif st == "error": media_error = cnt
-            vr = conn.execute("SELECT COUNT(*), COUNT(embedding) FROM research_chunks WHERE series_id = %s", (series_id,)).fetchone()
+            vr = conn.execute("SELECT COUNT(*), COUNT(embedding) FROM research_chunks").fetchone()
             if vr:
                 total_chunks, embedded_chunks = vr[0] or 0, vr[1] or 0
     except Exception:
@@ -3278,52 +3278,86 @@ async def _embed_query(text: str) -> Optional[List[float]]:
         return None
 
 
-async def _search_research_chunks(series_id: str, query: str, limit: int = 4) -> List[Dict[str, Any]]:
-    if not query.strip():
+async def _search_research_chunks(series_id: str, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """
+    100% global (independent of author, series, or book) Hybrid Search:
+    Combines GIN full-text / exact keyword matching (scored 0.90–0.99) with pgvector semantic search.
+    """
+    q_clean = query.strip()
+    if not q_clean:
         return []
-    emb = await _embed_query(query)
-    results = []
+    emb = await _embed_query(q_clean)
+    merged: Dict[tuple, Dict[str, Any]] = {}
+    q_low = q_clean.lower()
+    terms = [t for t in re.findall(r"[a-z0-9']+", q_low) if len(t) >= 3]
+
     try:
         with get_conn() as conn:
+            # 1. Fast GIN Full-Text + Exact Keyword Match (independent of series_id)
+            fts_rows = conn.execute(
+                """
+                SELECT rc.media_item_id, rc.chunk_index, rc.content, mi.title, mi.media_type, mi.source_path,
+                       ts_rank_cd(to_tsvector('english', rc.content), websearch_to_tsquery('english', %s)) AS fts_rank,
+                       CASE WHEN rc.embedding IS NOT NULL AND %s::vector IS NOT NULL
+                            THEN 1 - (rc.embedding <=> %s::vector) ELSE 0.5 END AS vec_sim
+                FROM research_chunks rc
+                JOIN media_items mi ON mi.id = rc.media_item_id
+                WHERE to_tsvector('english', rc.content) @@ websearch_to_tsquery('english', %s)
+                ORDER BY fts_rank DESC, vec_sim DESC
+                LIMIT %s
+                """,
+                (q_clean, emb, emb, q_clean, max(limit * 3, 24)),
+            ).fetchall()
+            for r in fts_rows:
+                key = (r[0], r[1])
+                content = r[2] or ""
+                c_low = content.lower()
+                exact_hits = c_low.count(q_low)
+                term_hits = sum(1 for t in terms if t in c_low) / max(len(terms), 1)
+                vec_sim = max(0.0, min(1.0, float(r[7] or 0.5)))
+                if exact_hits > 0:
+                    score = min(0.99, 0.91 + min(0.05, exact_hits * 0.015) + vec_sim * 0.03)
+                else:
+                    score = min(0.92, 0.74 + term_hits * 0.12 + vec_sim * 0.06)
+                merged[key] = {
+                    "content": content,
+                    "title": r[3],
+                    "media_type": r[4],
+                    "source_path": r[5],
+                    "score": round(score, 4),
+                }
+
+            # 2. Semantic Vector Search (independent of series_id)
             if emb is not None:
-                conn.execute("SET LOCAL ivfflat.probes = 12")
-                rows = conn.execute(
+                conn.execute("SET LOCAL ivfflat.probes = 40")
+                vec_rows = conn.execute(
                     """
-                    SELECT rc.content, mi.title, mi.media_type, mi.source_path,
+                    SELECT rc.media_item_id, rc.chunk_index, rc.content, mi.title, mi.media_type, mi.source_path,
                            1 - (rc.embedding <=> %s::vector) AS score
                     FROM research_chunks rc
                     JOIN media_items mi ON mi.id = rc.media_item_id
-                    WHERE rc.series_id = %s AND rc.embedding IS NOT NULL
+                    WHERE rc.embedding IS NOT NULL
                     ORDER BY rc.embedding <=> %s::vector
                     LIMIT %s
                     """,
-                    (emb, series_id, emb, limit),
+                    (emb, emb, max(limit * 2, 16)),
                 ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT rc.content, mi.title, mi.media_type, mi.source_path,
-                           ts_rank(to_tsvector('english', rc.content), plainto_tsquery('english', %s)) AS score
-                    FROM research_chunks rc
-                    JOIN media_items mi ON mi.id = rc.media_item_id
-                    WHERE rc.series_id = %s
-                      AND to_tsvector('english', rc.content) @@ plainto_tsquery('english', %s)
-                    ORDER BY score DESC
-                    LIMIT %s
-                    """,
-                    (query, series_id, query, limit),
-                ).fetchall()
-            for row in rows:
-                results.append({
-                    "content": row[0],
-                    "title": row[1],
-                    "media_type": row[2],
-                    "source_path": row[3],
-                    "score": float(row[4] or 0.0),
-                })
+                for r in vec_rows:
+                    key = (r[0], r[1])
+                    sc = float(r[6] or 0.0)
+                    if key not in merged or sc > merged[key]["score"]:
+                        merged[key] = {
+                            "content": r[2],
+                            "title": r[3],
+                            "media_type": r[4],
+                            "source_path": r[5],
+                            "score": round(sc, 4),
+                        }
     except Exception as e:
         print(f"[inkforge] RAG search warning: {e}")
-    return results
+
+    ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
+    return ranked[:limit]
 
 
 def _extract_character_rag_queries(body: str) -> List[str]:
@@ -5500,9 +5534,10 @@ def list_all_unified_jobs(series_id: str = ""):
 
     try:
         with get_conn() as conn:
-            where = "WHERE m.series_id = %s" if series_id else ""
-            params = (series_id,) if series_id else ()
-            for st_name, cnt in conn.execute(f"SELECT status, COUNT(*) FROM media_items m {where} GROUP BY status", params).fetchall():
+            # Research is 100% independent of author, series, or book
+            where = ""
+            params = ()
+            for st_name, cnt in conn.execute("SELECT status, COUNT(*) FROM media_items m GROUP BY status").fetchall():
                 if st_name in media_summary:
                     media_summary[st_name] = int(cnt)
             tot_row = conn.execute(
@@ -5803,11 +5838,12 @@ def _default_schedules() -> List[Dict[str, Any]]:
     return [
         {
             "id": "nightly-editorial",
-            "name": "Nightly Editorial Polish",
+            "name": "Windowed Editorial Polish (All Series · Least-Recently Reviewed First)",
             "action": "editorial_book",
-            "series_id": "suburban-secrets",
+            "series_id": "ALL",
             "book_id": "",
-            "time_utc": "02:00",
+            "window_start_utc": "01:00",
+            "window_end_utc": "06:00",
             "enabled": True,
             "last_run_date": "",
             "last_run_at": None,
@@ -5815,17 +5851,78 @@ def _default_schedules() -> List[Dict[str, Any]]:
         },
         {
             "id": "nightly-reader-review",
-            "name": "Nightly Reader Review",
+            "name": "Windowed Reader Review (All Series · Least-Recently Reviewed First)",
             "action": "reader_review_book",
-            "series_id": "suburban-secrets",
+            "series_id": "ALL",
             "book_id": "",
-            "time_utc": "03:00",
+            "window_start_utc": "01:00",
+            "window_end_utc": "06:00",
             "enabled": True,
             "last_run_date": "",
             "last_run_at": None,
             "last_job_id": "",
         },
     ]
+
+
+def _in_utc_window(now_hhmm: str, start_hhmm: str, end_hhmm: str) -> bool:
+    if not start_hhmm or not end_hhmm:
+        return True
+    if start_hhmm <= end_hhmm:
+        return start_hhmm <= now_hhmm <= end_hhmm
+    return now_hhmm >= start_hhmm or now_hhmm <= end_hhmm
+
+
+def _book_last_review_timestamp(b_dir: Path, kind: str) -> str:
+    """Returns the most recent updated_at/created_at ISO timestamp for editorial or reader reviews on this book ('' if never reviewed)."""
+    rdir = b_dir / "reviews"
+    if not rdir.exists():
+        return ""
+    prefix = "editor-" if "editorial" in kind else "reader-"
+    latest = ""
+    for f in rdir.glob(f"{prefix}*.md"):
+        try:
+            m, _ = parse_frontmatter(f.read_text(encoding="utf-8", errors="ignore"))
+            if m.get("status") == "pending":
+                continue
+            ts = str(m.get("updated_at") or m.get("created_at") or "")
+            if ts > latest:
+                latest = ts
+        except Exception:
+            continue
+    return latest
+
+
+def _pick_priority_books_for_schedule(kind: str, series_filter: str = "ALL", max_books: int = 1) -> List[Dict[str, Any]]:
+    """Prioritises ANY drafted book across ALL series/authors by oldest last_reviewed_at (never reviewed first)."""
+    candidates: List[Dict[str, Any]] = []
+    if not BOOKS_DIR.exists():
+        return candidates
+    s_dirs = sorted([d for d in BOOKS_DIR.iterdir() if d.is_dir() and not d.name.startswith(".")])
+    if series_filter and series_filter.upper() != "ALL":
+        s_dirs = [d for d in s_dirs if d.name == series_filter]
+
+    for s_dir in s_dirs:
+        for _, b_dir, bm in _sorted_book_dirs(s_dir):
+            chs = _sorted_chapter_files(b_dir)
+            drafted_chs = sum(
+                1 for _, cf, _ in chs
+                if word_count(parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))[1]) >= 150
+            )
+            if drafted_chs == 0:
+                continue
+            last_ts = _book_last_review_timestamp(b_dir, kind)
+            candidates.append({
+                "series_id": s_dir.name,
+                "book_id": b_dir.name,
+                "title": str(bm.get("title") or b_dir.name),
+                "drafted_chapters": drafted_chs,
+                "last_reviewed_at": last_ts or None,
+                "_sort_key": last_ts,
+            })
+
+    candidates.sort(key=lambda x: (x["_sort_key"], x["series_id"], x["book_id"]))
+    return candidates[:max(1, max_books)]
 
 
 def _save_schedules() -> None:
@@ -5841,6 +5938,14 @@ def _load_schedules() -> None:
         if _SCHEDULES_FILE.exists():
             data = json.loads(_SCHEDULES_FILE.read_text(encoding="utf-8", errors="ignore"))
             if isinstance(data, list):
+                for sc in data:
+                    if not sc.get("window_start_utc"):
+                        t = str(sc.get("time_utc") or "01:00")
+                        sc["window_start_utc"] = t
+                        h = (int(t.split(":")[0]) + 5) % 24
+                        sc["window_end_utc"] = f"{h:02d}:00"
+                    if sc.get("series_id") == "suburban-secrets" and not sc.get("book_id"):
+                        sc["series_id"] = "ALL"
                 STUDIO_SCHEDULES = data
                 return
     except Exception:
@@ -5850,6 +5955,35 @@ def _load_schedules() -> None:
 
 
 _load_schedules()
+
+
+async def _trigger_schedule_item(sc: Dict[str, Any]) -> Dict[str, Any]:
+    action = sc.get("action") or "reader_review_book"
+    s_filter = sc.get("series_id") or "ALL"
+    b_filter = sc.get("book_id") or ""
+    if s_filter.upper() == "ALL" or not b_filter:
+        picks = _pick_priority_books_for_schedule(action, series_filter=s_filter, max_books=1)
+        if not picks:
+            return {"job_id": "", "skipped": "No drafted books found"}
+        target_s = picks[0]["series_id"]
+        target_b = picks[0]["book_id"]
+    else:
+        target_s = s_filter
+        target_b = b_filter
+
+    persona = "all" if "reader" in action else "auto"
+    res = await start_autopilot(
+        AutopilotReq(
+            series_id=target_s,
+            book_id=target_b,
+            action=action,
+            persona=persona,
+            start_chapter=1,
+        )
+    )
+    sc["last_target"] = f"{target_s}/{target_b}"
+    sc["last_job_id"] = res.get("job_id", "")
+    return res
 
 
 async def _scheduler_loop() -> None:
@@ -5863,22 +5997,19 @@ async def _scheduler_loop() -> None:
             for sc in list(STUDIO_SCHEDULES):
                 if not sc.get("enabled"):
                     continue
-                if str(sc.get("time_utc") or "").strip() != hhmm:
+                w_start = str(sc.get("window_start_utc") or sc.get("time_utc") or "01:00").strip()
+                w_end = str(sc.get("window_end_utc") or "06:00").strip()
+                if not _in_utc_window(hhmm, w_start, w_end):
                     continue
                 if sc.get("last_run_date") == today:
+                    continue
+                last_jid = sc.get("last_job_id")
+                if last_jid and AUGMENT_JOBS.get(last_jid, {}).get("status") == "running":
                     continue
                 sc["last_run_date"] = today
                 sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
                 try:
-                    res = await start_autopilot(
-                        AutopilotReq(
-                            series_id=sc.get("series_id") or "suburban-secrets",
-                            book_id=sc.get("book_id") or "",
-                            action=sc.get("action") or "reader_review_book",
-                            start_chapter=1,
-                        )
-                    )
-                    sc["last_job_id"] = res.get("job_id", "")
+                    await _trigger_schedule_item(sc)
                 except Exception as e:
                     print(f"[inkforge-scheduler] Failed to trigger {sc.get('id')}: {e}")
                 changed = True
@@ -5891,9 +6022,10 @@ async def _scheduler_loop() -> None:
 class ScheduleCreateReq(BaseModel):
     name: str
     action: str = "reader_review_book"
-    series_id: str = "suburban-secrets"
+    series_id: str = "ALL"
     book_id: str = ""
-    time_utc: str = "02:00"
+    window_start_utc: str = "01:00"
+    window_end_utc: str = "06:00"
     enabled: bool = True
 
 
@@ -5902,7 +6034,8 @@ class SchedulePatchReq(BaseModel):
     action: Optional[str] = None
     series_id: Optional[str] = None
     book_id: Optional[str] = None
-    time_utc: Optional[str] = None
+    window_start_utc: Optional[str] = None
+    window_end_utc: Optional[str] = None
     enabled: Optional[bool] = None
 
 
@@ -5911,6 +6044,10 @@ def list_schedules():
     return {
         "schedules": STUDIO_SCHEDULES,
         "server_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "priority_preview": {
+            "editorial": _pick_priority_books_for_schedule("editorial", "ALL", max_books=6),
+            "reader": _pick_priority_books_for_schedule("reader", "ALL", max_books=6),
+        },
     }
 
 
@@ -5921,9 +6058,10 @@ def create_schedule(req: ScheduleCreateReq):
         "id": sid,
         "name": req.name.strip() or req.action,
         "action": req.action.strip(),
-        "series_id": req.series_id.strip() or "suburban-secrets",
+        "series_id": req.series_id.strip() or "ALL",
         "book_id": req.book_id.strip(),
-        "time_utc": req.time_utc.strip() or "02:00",
+        "window_start_utc": req.window_start_utc.strip() or "01:00",
+        "window_end_utc": req.window_end_utc.strip() or "06:00",
         "enabled": bool(req.enabled),
         "last_run_date": "",
         "last_run_at": None,
@@ -5939,7 +6077,7 @@ def update_schedule(sched_id: str, req: SchedulePatchReq):
     sc = next((s for s in STUDIO_SCHEDULES if s.get("id") == sched_id), None)
     if not sc:
         raise HTTPException(404, "Schedule not found")
-    for field in ("name", "action", "series_id", "book_id", "time_utc"):
+    for field in ("name", "action", "series_id", "book_id", "window_start_utc", "window_end_utc"):
         val = getattr(req, field)
         if val is not None:
             sc[field] = val.strip()
@@ -5955,18 +6093,31 @@ async def run_schedule_now(sched_id: str):
     if not sc:
         raise HTTPException(404, "Schedule not found")
     now = datetime.now(timezone.utc)
-    res = await start_autopilot(
-        AutopilotReq(
-            series_id=sc.get("series_id") or "suburban-secrets",
-            book_id=sc.get("book_id") or "",
-            action=sc.get("action") or "reader_review_book",
-            start_chapter=1,
-        )
-    )
+    sc["last_run_date"] = now.strftime("%Y-%m-%d")
     sc["last_run_at"] = now.isoformat().replace("+00:00", "Z")
-    sc["last_job_id"] = res.get("job_id", "")
+    res = await _trigger_schedule_item(sc)
     _save_schedules()
     return {"ok": True, "job_id": res.get("job_id"), "schedule": sc}
+
+
+@app.post("/api/jobs/cleanup-errors")
+def cleanup_all_job_errors():
+    """Clears errored studio jobs and requeues/resets failed media_items cleanly."""
+    removed_studio = 0
+    for jid in list(AUGMENT_JOBS.keys()):
+        if AUGMENT_JOBS[jid].get("status") == "error":
+            del AUGMENT_JOBS[jid]
+            removed_studio += 1
+    requeued_media = 0
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "UPDATE media_items SET status = 'queued', error_message = NULL, updated_at = NOW() WHERE status = 'error' RETURNING id"
+            ).fetchall()
+            requeued_media = len(rows)
+    except Exception:
+        pass
+    return {"cleaned_studio_jobs": removed_studio, "requeued_media_items": requeued_media}
 
 
 @app.delete("/api/schedules/{sched_id}")
@@ -7167,7 +7318,7 @@ def enqueue_media(req: IngestMediaReq):
 
 
 @app.get("/api/media/items")
-def list_media_items(series_id: str = "suburban-secrets"):
+def list_media_items(series_id: str = ""):
     with get_conn() as conn:
         rows = conn.execute(
             """
@@ -7175,11 +7326,9 @@ def list_media_items(series_id: str = "suburban-secrets"):
                    mi.transcript_preview, mi.chunk_count, mi.duration_seconds, mi.updated_at,
                    (SELECT COUNT(*) FROM research_chunks rc WHERE rc.media_item_id = mi.id AND rc.embedding IS NOT NULL) AS embedded_count
             FROM media_items mi
-            WHERE mi.series_id = %s
             ORDER BY mi.updated_at DESC
             LIMIT 100
-            """,
-            (series_id,),
+            """
         ).fetchall()
     return {
         "items": [

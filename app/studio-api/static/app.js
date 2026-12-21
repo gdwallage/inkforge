@@ -4555,43 +4555,58 @@ async function loadJobsSchedules() {
       ghostwrite_book: "🖋️ Ghostwrite",
       master_write_book: "🚀 Master Write",
     };
-    const rowsHtml = list.map(sc => `
+    const rowsHtml = list.map(sc => {
+      const win = `${sc.window_start_utc || sc.time_utc || "01:00"}–${sc.window_end_utc || "06:00"}`;
+      const scope = (sc.series_id || "ALL") === "ALL" ? "🌐 ALL Series (Oldest Reviewed First)" : `${sc.series_id}${sc.book_id ? " / " + sc.book_id : " (All Books)"}`;
+      return `
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);font-size:0.82rem;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <span class="pill" style="font-size:0.72rem;color:${sc.enabled ? "#4ade80" : "#94a3b8"};border-color:${sc.enabled ? "#4ade80" : "#475569"};">${sc.enabled ? "ACTIVE" : "PAUSED"}</span>
           <strong>${escapeHtml(sc.name)}</strong>
           <span class="pill" style="font-size:0.72rem;">${escapeHtml(actionLabels[sc.action] || sc.action)}</span>
-          <span style="color:var(--muted);">⏰ ${escapeHtml(sc.time_utc)} UTC · ${escapeHtml(sc.series_id)}${sc.book_id ? " / " + escapeHtml(sc.book_id) : " (All Books)"}</span>
-          ${sc.last_run_at ? `<span style="font-size:0.74rem;color:var(--muted);">Last: ${escapeHtml(sc.last_run_at.slice(0, 16).replace("T", " "))}</span>` : ""}
+          <span style="color:var(--muted);">🕒 Window ${escapeHtml(win)} UTC · ${escapeHtml(scope)}</span>
+          ${sc.last_target ? `<span style="font-size:0.74rem;color:var(--accent);">Last target: ${escapeHtml(sc.last_target)}</span>` : ""}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn primary sm" onclick="runScheduleNow('${escAttr(sc.id)}')">▶ Run Now</button>
+          <button class="btn primary sm" onclick="runScheduleNow('${escAttr(sc.id)}')">▶ Run Next Priority Book</button>
           <button class="btn sm" onclick="toggleSchedule('${escAttr(sc.id)}', ${!sc.enabled})">${sc.enabled ? "⏸ Pause" : "▶ Enable"}</button>
           <button class="btn danger sm" onclick="deleteSchedule('${escAttr(sc.id)}')">🗑️</button>
         </div>
-      </div>
-    `).join("") || `<div style="color:var(--muted);font-size:0.82rem;">No recurring schedules configured.</div>`;
+      </div>`;
+    }).join("") || `<div style="color:var(--muted);font-size:0.82rem;">No recurring schedules configured.</div>`;
+
+    const edQueue = (data.priority_preview?.editorial || []).map((b, i) => `${i + 1}. ${b.series_id}/${b.book_id} (${b.last_reviewed_at ? b.last_reviewed_at.slice(0, 10) : "NEVER"})`).join(" · ");
+    const rvQueue = (data.priority_preview?.reader || []).map((b, i) => `${i + 1}. ${b.series_id}/${b.book_id} (${b.last_reviewed_at ? b.last_reviewed_at.slice(0, 10) : "NEVER"})`).join(" · ");
 
     wrap.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
         <div>
-          <strong style="font-size:0.95rem;">⏰ Nightly &amp; Recurring Job Scheduler</strong>
+          <strong style="font-size:0.95rem;">⏰ Windowed Cross-Series Priority Scheduler</strong>
           <span style="font-size:0.78rem;color:var(--muted);margin-left:8px;">Server clock: ${escapeHtml(data.server_utc || "")}</span>
         </div>
+        <button class="btn proc sm" onclick="cleanupAllJobErrors()">🧹 Clean Up All Job Errors</button>
+      </div>
+      <div style="font-size:0.76rem;color:var(--muted);line-height:1.45;">
+        <div><strong>Next Editorial Priority:</strong> ${escapeHtml(edQueue || "None pending")}</div>
+        <div><strong>Next Reader Priority:</strong> ${escapeHtml(rvQueue || "None pending")}</div>
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;">${rowsHtml}</div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding-top:6px;border-top:1px solid var(--border);font-size:0.8rem;">
-        <input id="schedName" placeholder="Schedule name (e.g. Nightly Review)" style="width:170px;" />
+        <input id="schedName" placeholder="Schedule name" style="width:155px;" />
         <select id="schedAction" style="width:auto;">
           <option value="editorial_book">✍️ Editorial Polish</option>
-          <option value="reader_review_book" selected>👀 Reader Review</option>
+          <option value="reader_review_book" selected>👀 Reader Review (All 5)</option>
           <option value="audiobook_book">🎧 Audiobook TTS</option>
           <option value="ghostwrite_book">🖋️ Ghostwrite</option>
           <option value="master_write_book">🚀 Master Write</option>
         </select>
-        <input id="schedTime" value="02:30" placeholder="HH:MM UTC" style="width:82px;" title="Daily UTC time (HH:MM)" />
-        <input id="schedBook" value="" placeholder="Book ID (blank = all books)" style="width:170px;" />
-        <button class="btn primary sm" onclick="createSchedule()">+ Add Daily Schedule</button>
+        <select id="schedSeries" style="width:auto;">
+          <option value="ALL" selected>🌐 ALL Series (By Last Reviewed)</option>
+          <option value="${escAttr(currentSeriesId || 'suburban-secrets')}">Current Series Only</option>
+        </select>
+        <input id="schedStart" value="01:00" placeholder="Start UTC" style="width:72px;" title="Window Start (HH:MM UTC)" />
+        <input id="schedEnd" value="06:00" placeholder="End UTC" style="width:72px;" title="Window End (HH:MM UTC)" />
+        <button class="btn primary sm" onclick="createSchedule()">+ Add Windowed Schedule</button>
       </div>
     `;
   } catch (e) {
@@ -4599,16 +4614,24 @@ async function loadJobsSchedules() {
   }
 }
 
+async function cleanupAllJobErrors() {
+  const res = await api("/api/jobs/cleanup-errors", { method: "POST" });
+  toast(`Cleaned ${res.cleaned_studio_jobs} studio errors & requeued ${res.requeued_media_items} media items!`);
+  loadUnifiedJobs();
+  loadJobsSchedules();
+}
+
 async function createSchedule() {
-  const name = (document.getElementById("schedName")?.value || "").trim() || "Nightly Job";
+  const name = (document.getElementById("schedName")?.value || "").trim() || "Windowed Job";
   const action = document.getElementById("schedAction")?.value || "reader_review_book";
-  const time_utc = (document.getElementById("schedTime")?.value || "02:30").trim();
-  const book_id = (document.getElementById("schedBook")?.value || "").trim();
+  const series_id = document.getElementById("schedSeries")?.value || "ALL";
+  const window_start_utc = (document.getElementById("schedStart")?.value || "01:00").trim();
+  const window_end_utc = (document.getElementById("schedEnd")?.value || "06:00").trim();
   await api("/api/schedules", {
     method: "POST",
-    body: JSON.stringify({ name, action, series_id: currentSeriesId || "suburban-secrets", book_id, time_utc, enabled: true }),
+    body: JSON.stringify({ name, action, series_id, book_id: "", window_start_utc, window_end_utc, enabled: true }),
   });
-  toast(`Scheduled "${name}" daily at ${time_utc} UTC`);
+  toast(`Scheduled "${name}" (${window_start_utc}–${window_end_utc} UTC)`);
   loadJobsSchedules();
 }
 
