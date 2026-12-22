@@ -193,7 +193,7 @@ def _probe_duration(path: Path) -> float:
     try:
         p = subprocess.run(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(path)],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         )
         return float((p.stdout or "0").strip() or 0.0)
     except Exception:
@@ -250,14 +250,14 @@ def _try_extract_subtitles(path: Path) -> Optional[tuple[str, float]]:
     try:
         pr = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
         )
         codecs = [c.strip().lower() for c in (pr.stdout or "").splitlines() if c.strip()]
         text_codecs = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
         if any(c in text_codecs for c in codecs):
             ex = subprocess.run(
                 ["ffmpeg", "-y", "-i", str(path), "-map", "0:s:0", "-f", "srt", "pipe:1"],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
             )
             if ex.returncode == 0 and ex.stdout:
                 parsed = _parse_srt_or_vtt(ex.stdout)
@@ -289,7 +289,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
             "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
             str(wav_path),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
             # Fallback to plain extraction if filter fails on unusual streams
             cmd_plain = [
@@ -297,7 +297,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
                 str(wav_path),
             ]
-            proc = subprocess.run(cmd_plain, capture_output=True, text=True, timeout=900)
+            proc = subprocess.run(cmd_plain, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
             if proc.returncode != 0:
                 err_tail = proc.stderr[-500:]
                 if "does not contain any stream" in err_tail.lower() or "no audio" in err_tail.lower():
