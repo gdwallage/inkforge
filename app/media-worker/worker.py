@@ -292,10 +292,12 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
-            # Fallback to plain extraction if filter fails on unusual streams
+            # Fallback to plain extraction with corrupt-frame tolerance & no filter reinit
             cmd_plain = [
-                "ffmpeg", "-y", "-i", str(path),
-                "-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+                "ffmpeg", "-y", "-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt",
+                "-i", str(path), "-vn",
+                "-af", "aresample=async=1:first_pts=0",
+                "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
                 str(wav_path),
             ]
             proc = subprocess.run(cmd_plain, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
@@ -303,7 +305,16 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 err_tail = proc.stderr[-500:]
                 if "does not contain any stream" in err_tail.lower() or "no audio" in err_tail.lower():
                     return "", _probe_duration(path)
-                raise RuntimeError(f"ffmpeg failed: {err_tail}")
+                # Final raw fallback without any -af filter graph
+                cmd_raw = [
+                    "ffmpeg", "-y", "-err_detect", "ignore_err", "-fflags", "+genpts+discardcorrupt",
+                    "-i", str(path), "-vn",
+                    "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+                    str(wav_path),
+                ]
+                proc2 = subprocess.run(cmd_raw, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+                if proc2.returncode != 0:
+                    raise RuntimeError(f"ffmpeg failed: {proc2.stderr[-500:]}")
 
         model = get_whisper()
         lines = []
@@ -317,8 +328,10 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
             processed_frames = 0
             while processed_frames < total_frames:
                 frames = wf.readframes(chunk_frames)
-                if not frames:
+                if not frames or len(frames) < 2:
                     break
+                if len(frames) % 2:
+                    frames = frames[:-1]
                 audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
                 offset_sec = processed_frames / float(sr)
                 processed_frames += len(audio)
