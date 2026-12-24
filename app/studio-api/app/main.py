@@ -10479,8 +10479,213 @@ def _install_kaggle_zip(series_id: str, book_id: str, raw: bytes) -> List[str]:
                 dest = PUBLISHED_AUDIO_DIR / series_id / book_id / Path(rel).name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
+                if AUDIOBOOKS_DIR.exists():
+                    try:
+                        abs_dest = AUDIOBOOKS_DIR / "InkForge" / series_id / book_id / Path(rel).name
+                        abs_dest.parent.mkdir(parents=True, exist_ok=True)
+                        abs_dest.write_bytes(data)
+                    except Exception:
+                        pass
                 installed.append(f"audio/{dest.name}")
     return installed
+
+
+_VV_TO_KOKORO_MAP = {
+    "vv_emma": "bf_emma",
+    "vv_grace": "bf_lily",
+    "vv_carter": "bm_george",
+    "vv_davis": "bm_daniel",
+    "vv_frank": "bm_lewis",
+    "vv_mike": "bm_fable",
+}
+
+
+def _map_voice_to_kokoro(voice_id: str) -> str:
+    v = (voice_id or "").strip().lower()
+    if v in _VV_TO_KOKORO_MAP:
+        return _VV_TO_KOKORO_MAP[v]
+    if v.startswith(("bf_", "bm_", "af_", "am_")):
+        return v
+    return "bf_emma"
+
+
+class KaggleAudiobookReq(BaseModel):
+    series_id: str = "velvet-and-vice"
+    book_id: str
+    voice: str = "auto"
+    speed: float = 1.0
+    only_missing: bool = True
+
+
+def _build_kaggle_audiobook_script(manifest: Dict[str, Any]) -> str:
+    manifest_json = json.dumps(manifest, ensure_ascii=False)
+    return f'''import json, os, subprocess, zipfile
+from pathlib import Path
+
+os.system("apt-get update -qq && apt-get install -y -qq espeak-ng ffmpeg >/dev/null 2>&1")
+os.system("pip install -q kokoro>=0.9.4 soundfile numpy")
+
+import numpy as np
+import soundfile as sf
+from kokoro import KPipeline
+
+manifest = json.loads({manifest_json!r})
+chapters = manifest.get("chapters", [])
+speed = max(0.75, min(float(manifest.get("speed", 1.0)), 1.35))
+print(f"InkForge Kaggle GPU Audiobook: {{len(chapters)}} chapters for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
+
+pipelines = {{}}
+def get_pipe(voice_id: str):
+    lang = "b" if voice_id.startswith(("bf_", "bm_")) else "a"
+    if lang not in pipelines:
+        pipelines[lang] = KPipeline(lang_code=lang)
+    return pipelines[lang]
+
+out_dir = Path("/kaggle/working/batch_out/audio")
+out_dir.mkdir(parents=True, exist_ok=True)
+tmp_dir = Path("/kaggle/working/tmp_wav")
+tmp_dir.mkdir(parents=True, exist_ok=True)
+
+for idx, ch in enumerate(chapters, start=1):
+    slug = ch["slug"]
+    voice = ch.get("voice") or "bf_emma"
+    text = ch["text"]
+    print(f"[{{idx}}/{{len(chapters)}}] Narrating {{slug}} ({{len(text)}} chars, voice={{voice}})...")
+    pipe = get_pipe(voice)
+    chunks = []
+    for _, _, audio in pipe(text, voice=voice, speed=speed, split_pattern=r"\\n+"):
+        if audio is not None and len(audio) > 0:
+            chunks.append(np.asarray(audio, dtype=np.float32))
+    if not chunks:
+        print(f"  WARN: empty audio for {{slug}}")
+        continue
+    full_wav = np.concatenate(chunks)
+    wav_path = tmp_dir / f"{{slug}}.wav"
+    mp3_path = out_dir / f"{{slug}}.mp3"
+    sf.write(str(wav_path), full_wav, 24000)
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(wav_path), "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    wav_path.unlink(missing_ok=True)
+    print(f"  -> {{mp3_path.name}} ({{mp3_path.stat().st_size:,}} B)")
+
+zip_path = Path("/kaggle/working/outputs.zip")
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for f in sorted(out_dir.glob("*.mp3")):
+        zf.write(f, f"audio/{{f.name}}")
+print(f"DONE: {{zip_path}} ({{zip_path.stat().st_size:,}} B)")
+'''
+
+
+@app.post("/api/batch/kaggle/audiobook")
+async def run_kaggle_audiobook(req: KaggleAudiobookReq):
+    """Push a private Kokoro-82M GPU notebook to Kaggle to narrate an entire book and auto-import MP3s."""
+    user, headers = _kaggle_headers()
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    ch_dir = b_dir / "chapters"
+    if not ch_dir.exists():
+        raise HTTPException(404, f"Book chapters not found: {req.series_id}/{req.book_id}")
+
+    raw_voice = (req.voice or "").strip()
+    if not raw_voice or raw_voice == "auto":
+        raw_voice = _resolve_series_author_voice(req.series_id)
+    kokoro_voice = _map_voice_to_kokoro(raw_voice)
+
+    chapters_payload: List[Dict[str, Any]] = []
+    for cf in sorted(ch_dir.glob("*.md")):
+        if cf.name.upper() == "README.MD":
+            continue
+        existing_mp3 = PUBLISHED_AUDIO_DIR / req.series_id / req.book_id / f"{cf.stem}.mp3"
+        if req.only_missing and existing_mp3.exists() and existing_mp3.stat().st_size > 10000:
+            continue
+        cm, cbody = parse_frontmatter(cf.read_text(encoding="utf-8", errors="ignore"))
+        spoken = _markdown_to_spoken_prose(sanitize_prose(cbody, strip_duplicate_paras=True, strip_chapter_heading=True))
+        if len(spoken.split()) < 80:
+            continue
+        cnum = cm.get("chapter_number", "")
+        ctitle = str(cm.get("title") or "").strip()
+        heading = f"Chapter {cnum}. {ctitle}.\n\n" if cnum and ctitle else (f"{ctitle}.\n\n" if ctitle else "")
+        chapters_payload.append({
+            "slug": cf.stem,
+            "voice": kokoro_voice,
+            "text": heading + spoken,
+        })
+
+    if not chapters_payload:
+        return {"ok": True, "skipped": "No missing chapters to narrate", "task_count": 0}
+
+    manifest = {
+        "schema": "inkforge-kaggle-audiobook-v1",
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "voice": kokoro_voice,
+        "speed": req.speed,
+        "chapters": chapters_payload,
+    }
+    short_book = slugify(req.book_id)[:30].rstrip("-")
+    kernel_slug = f"inkforge-{short_book}-audio"
+    full_slug = f"{user}/{kernel_slug}"
+    script_src = _build_kaggle_audiobook_script(manifest)
+    push_payload = {
+        "slug": full_slug,
+        "newTitle": f"InkForge Audio {req.book_id}",
+        "text": script_src,
+        "language": "python",
+        "kernelType": "script",
+        "isPrivate": True,
+        "enableGpu": True,
+        "enableInternet": True,
+        "datasetDataSources": [],
+        "competitionDataSources": [],
+        "kernelDataSources": [],
+        "categoryIds": [],
+    }
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        r = await client.post("https://www.kaggle.com/api/v1/kernels/push", json=push_payload, headers=headers)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Kaggle push failed ({r.status_code}): {r.text[:400]}")
+        push_res = r.json()
+        if push_res.get("hasError") or push_res.get("error"):
+            raise HTTPException(409, f"Kaggle rejected notebook run: {push_res.get('error') or push_res.get('errorNullable')}")
+
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "action": "kaggle_audiobook",
+        "title": f"Kaggle GPU Audiobook: {req.book_id}",
+        "target": "kaggle",
+        "status": "running",
+        "progress": f"Pushed {len(chapters_payload)} chapters ({kokoro_voice}) to Kaggle GPU ({full_slug})...",
+        "summary": "",
+        "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    k_item = {
+        "job_id": job_id,
+        "user": user,
+        "kernel_slug": kernel_slug,
+        "full_slug": full_slug,
+        "url": push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}",
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "task_count": len(chapters_payload),
+        "kind": "audiobook",
+        "status": "running",
+        "kaggle_status": "queued",
+        "installed_count": 0,
+        "error": None,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    with _KAGGLE_JOBS_LOCK:
+        jobs = _load_kaggle_jobs()
+        jobs.append(k_item)
+        _save_kaggle_jobs(jobs)
+    _save_persisted_jobs()
+    return {"ok": True, "job_id": job_id, "kaggle": k_item}
 
 
 @app.post("/api/batch/kaggle/run")
@@ -10592,7 +10797,8 @@ async def _kaggle_poller_loop() -> None:
                     kj["kaggle_status"] = k_st
                     changed = True
                     if jid and jid in AUGMENT_JOBS:
-                        AUGMENT_JOBS[jid]["progress"] = f"Kaggle GPU ({kj['task_count']} imgs): {k_st.upper()} · {kj.get('url', '')}"
+                        lbl = "chs" if kj.get("kind") == "audiobook" else "imgs"
+                        AUGMENT_JOBS[jid]["progress"] = f"Kaggle GPU ({kj['task_count']} {lbl}): {k_st.upper()} · {kj.get('url', '')}"
                     if k_st in ("error", "cancelacknowledged", "cancelled"):
                         kj["status"] = "error"
                         kj["error"] = sj.get("failureMessage") or f"Kaggle status: {k_st}"
