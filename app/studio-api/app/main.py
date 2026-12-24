@@ -10649,6 +10649,9 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
         if push_res.get("hasError") or push_res.get("error"):
             raise HTTPException(409, f"Kaggle rejected notebook run: {push_res.get('error') or push_res.get('errorNullable')}")
 
+    actual_url = str(push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}").rstrip("/")
+    actual_slug = actual_url.rsplit("/", 1)[-1] or kernel_slug
+    actual_full = f"{user}/{actual_slug}"
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -10658,7 +10661,7 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
         "title": f"Kaggle GPU Audiobook: {req.book_id}",
         "target": "kaggle",
         "status": "running",
-        "progress": f"Pushed {len(chapters_payload)} chapters ({kokoro_voice}) to Kaggle GPU ({full_slug})...",
+        "progress": f"Pushed {len(chapters_payload)} chapters ({kokoro_voice}) to Kaggle GPU ({actual_full})...",
         "summary": "",
         "error": None,
         "acknowledged": False,
@@ -10667,9 +10670,9 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
     k_item = {
         "job_id": job_id,
         "user": user,
-        "kernel_slug": kernel_slug,
-        "full_slug": full_slug,
-        "url": push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}",
+        "kernel_slug": actual_slug,
+        "full_slug": actual_full,
+        "url": actual_url,
         "series_id": req.series_id,
         "book_id": req.book_id,
         "task_count": len(chapters_payload),
@@ -10723,6 +10726,9 @@ async def run_kaggle_batch(req: KaggleExportReq):
         if push_res.get("hasError") or push_res.get("error"):
             raise HTTPException(409, f"Kaggle rejected notebook run: {push_res.get('error') or push_res.get('errorNullable')}")
 
+    actual_url = str(push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}").rstrip("/")
+    actual_slug = actual_url.rsplit("/", 1)[-1] or kernel_slug
+    actual_full = f"{user}/{actual_slug}"
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -10732,7 +10738,7 @@ async def run_kaggle_batch(req: KaggleExportReq):
         "title": f"Kaggle GPU Media: {req.book_id}",
         "target": "kaggle",
         "status": "running",
-        "progress": f"Pushed {len(mf['tasks'])} tasks to Kaggle GPU ({full_slug})...",
+        "progress": f"Pushed {len(mf['tasks'])} tasks to Kaggle GPU ({actual_full})...",
         "summary": "",
         "error": None,
         "acknowledged": False,
@@ -10741,9 +10747,9 @@ async def run_kaggle_batch(req: KaggleExportReq):
     k_item = {
         "job_id": job_id,
         "user": user,
-        "kernel_slug": kernel_slug,
-        "full_slug": full_slug,
-        "url": push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}",
+        "kernel_slug": actual_slug,
+        "full_slug": actual_full,
+        "url": actual_url,
         "series_id": req.series_id,
         "book_id": req.book_id,
         "task_count": len(mf["tasks"]),
