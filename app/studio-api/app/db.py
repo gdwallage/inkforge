@@ -12,7 +12,7 @@ POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "")
 def get_dsn() -> str:
     return (
         f"host={POSTGRES_HOST} port={POSTGRES_PORT} dbname={POSTGRES_DB} "
-        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD}"
+        f"user={POSTGRES_USER} password={POSTGRES_PASSWORD} connect_timeout=5"
     )
 
 
@@ -55,10 +55,6 @@ def init_db():
                 embedding vector(768),
                 created_at TIMESTAMPTZ DEFAULT NOW()
             );
-        """)
-        conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_research_chunks_series
-            ON research_chunks(series_id);
         """)
         conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_research_chunks_fts

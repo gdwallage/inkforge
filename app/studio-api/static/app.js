@@ -254,8 +254,15 @@ async function init() {
     goView(VIEW_TITLES[pv] ? pv : "jobs", false);
   });
   loadUnifiedJobs(true);
-  setInterval(() => {
-    loadUnifiedJobs(currentActiveView !== "jobs");
+  let _jobsPollInFlight = false;
+  setInterval(async () => {
+    if (document.hidden || _jobsPollInFlight) return;
+    _jobsPollInFlight = true;
+    try {
+      await loadUnifiedJobs(currentActiveView !== "jobs");
+    } finally {
+      _jobsPollInFlight = false;
+    }
   }, 6000);
   await loadEntities("characters");
   await loadEntities("locations");
@@ -402,93 +409,164 @@ async function renderPipelineView() {
   const chDrafted = pub.chapters_drafted || 0;
   const chPub = pub.chapters_published || 0;
 
-  const stageDefs = [
+  const activeAuthor = (authorsList || []).find(a => a.id === currentAuthorId) || null;
+  const activeSeries = getActiveSeriesObj();
+  const activeBook = (activeSeries?.books || []).find(b => b.book_id === currentBookId) || null;
+  const linkedIds = Array.isArray(activeAuthor?.linked_series) ? activeAuthor.linked_series : [];
+  const childSeries = (allSeriesData || []).filter(s => linkedIds.includes(s.series_id));
+  const seriesBooks = activeSeries?.books || [];
+  const seriesDraftedCh = seriesBooks.reduce((acc, b) => acc + (b.chapters || []).filter(c => (c.word_count || 0) > 100).length, 0);
+  const seriesTotalWords = seriesBooks.reduce((acc, b) => acc + (b.total_words || 0), 0);
+  const seriesPubCount = seriesBooks.filter(b => b.published).length;
+
+  const authorSummaryHtml = childSeries.length
+    ? childSeries.map(s => {
+        const bw = (s.books || []).reduce((acc, b) => acc + (b.total_words || 0), 0);
+        return `<span class="pill" style="opacity:0.85;">${esc(s.title)} · ${(s.books || []).length} books · ${bw.toLocaleString()}w</span>`;
+      }).join(" ")
+    : `<span style="color:var(--muted);font-size:0.8rem;">No linked series yet.</span>`;
+
+  const scopeSections = [
     {
-      num: "0", view: "research", skillKey: null,
-      title: "Setup, Research & Uploads",
-      desc: "Ingest your own uploads/biographies and /srv/media books, audiobooks & videos into pgvector RAG.",
-      steps: [
-        { label: `Sync /srv/media & RAG (${pRes.detail || "0 vectors"})`, done: (pRes.pct || 0) >= 60, kind: "proc", doTxt: "▶ Do Sync", redoTxt: "↻ Redo Sync", fn: "goView('research');openResearchPage('sync')" },
-        { label: "Upload & Store Author Notes / Docs", done: (pChar.pct || 0) >= 60, kind: "proc", doTxt: "▶ Do Uploads", redoTxt: "↻ Add Uploads", fn: "openAugmentModal('library')" },
+      scopeKey: "site",
+      scopeBadge: "🌐 SITE-WIDE · INDEPENDENT",
+      scopeColor: "#38bdf8",
+      scopeTitle: "Global Research & Background Pipeline",
+      scopeSubtitle: "Shared read-only RAG library independent of any single author, series, or book.",
+      rollupHtml: "",
+      stages: [
+        {
+          num: "S", view: "research", skillKey: null,
+          title: "Site-Wide Research & Uploads Library",
+          desc: "Ingest /srv/media books, audiobooks & videos into pgvector RAG (runs quietly in the background).",
+          steps: [
+            { label: `Global /srv/media & pgvector RAG (${pRes.detail || "0 vectors"})`, done: (pRes.pct || 0) >= 60, kind: "proc", doTxt: "▶ Manage Research", redoTxt: "↻ Open Research", fn: "goView('research');openResearchPage('sync')" },
+            { label: "Background Jobs & Transcriber / Embedder Status", done: true, kind: "view", doTxt: "⚡ View Jobs", redoTxt: "⚡ View Jobs", fn: "goView('jobs')" },
+          ],
+        },
       ],
     },
     {
-      num: "1", view: "idea", skillKey: "stage_1_idea",
-      title: "Idea, Concept & Mandatory Ground Rules",
-      desc: "Set your Series Bible, Book Outline, and non-negotiable Ground Rules before AI writes a word.",
-      steps: [
-        { label: `Series Bible & Voice (${pIdea.detail || "0w"})`, done: (pIdea.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Bible", redoTxt: "↻ Edit Bible", fn: "goView('idea');loadIdeaDoc('bible')" },
-        { label: "Mandatory Ground Rules (UK Law, Plain English)", done: (pIdea.pct || 0) >= 50, kind: "view", doTxt: "▶ Do Rules", redoTxt: "↻ Edit Rules", fn: "goView('idea');loadIdeaDoc('rules')" },
-        { label: `Active Book Outline (${pStruct.detail || ""})`, done: (pStruct.pct || 0) >= 50, kind: "ai", doTxt: "▶ Do Outline (AI)", redoTxt: "↻ Redo Outline (AI)", fn: "goView('idea');loadIdeaDoc('book')" },
+      scopeKey: "author",
+      scopeBadge: "🎭 AUTHOR SCOPE",
+      scopeColor: "#a78bfa",
+      scopeTitle: activeAuthor ? `${activeAuthor.pen_name} — Profile, Bio & Books Notes` : "Active Author",
+      scopeSubtitle: "Author-only persona, biography, voice, and book notes. Child series appear below as read-only summaries.",
+      rollupHtml: `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0 2px 0;">
+        <span style="font-size:0.74rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Read-only child series summary:</span>
+        ${authorSummaryHtml}
+      </div>`,
+      stages: [
+        {
+          num: "A", view: "authors", skillKey: null,
+          title: "Author Profile, Bio & Books Notes",
+          desc: "Manage pen name, bio, voice/TTS, portrait, social handles, and author-level notes.",
+          steps: [
+            { label: `Author Profile, Bio & Voice (${activeAuthor ? activeAuthor.pen_name : "None selected"})`, done: !!activeAuthor, kind: "view", doTxt: "▶ Edit Author", redoTxt: "↻ Edit Author", fn: "goView('authors')" },
+            { label: "Author Uploads & Books Notes", done: false, kind: "view", doTxt: "▶ Open Notes", redoTxt: "↻ Open Notes", fn: "goView('authors')" },
+          ],
+        },
       ],
     },
     {
-      num: "2", view: "world", skillKey: "stage_2_world",
-      title: "Story World & Pre-Ghostwrite Harmonisation",
-      desc: "Build Characters, Nested Locations & Relationships, then let AI harmonise stitched notes.",
-      steps: [
-        { label: `Characters (${pChar.detail || "0"})`, done: (pChar.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Cast", redoTxt: "↻ Edit Cast", fn: "goView('characters')" },
-        { label: `Locations (${pLoc.detail || "0"})`, done: (pLoc.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Places", redoTxt: "↻ Edit Places", fn: "goView('locations')" },
-        { label: `Relationships (${pRel.detail || "0"})`, done: (pRel.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Links", redoTxt: "↻ Edit Links", fn: "goView('relationships')" },
-        { label: "Harmonise World into Clean Prose", done: (pChar.pct || 0) >= 85 && (pRel.pct || 0) >= 85, kind: "ai", doTxt: "▶ Do Harmonise (AI)", redoTxt: "↻ Redo Harmonise (AI)", fn: "runPreGhostwriteHarmonise('all')" },
+      scopeKey: "series",
+      scopeBadge: "🗂️ SERIES SCOPE",
+      scopeColor: "#34d399",
+      scopeTitle: activeSeries ? `${activeSeries.title} — Series Bible & Story World` : "Active Series",
+      scopeSubtitle: "Unique world of characters, locations, relationships, ground rules, and overarching plotlines. Child books are summarised read-only.",
+      rollupHtml: `<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0 2px 0;">
+        <span style="font-size:0.74rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em;">Read-only child books summary:</span>
+        <span class="pill" style="opacity:0.85;">${seriesBooks.length} books</span>
+        <span class="pill" style="opacity:0.85;">${seriesDraftedCh} drafted chs</span>
+        <span class="pill" style="opacity:0.85;">${seriesTotalWords.toLocaleString()} words</span>
+        <span class="pill" style="opacity:0.85;">${seriesPubCount} published</span>
+      </div>`,
+      stages: [
+        {
+          num: "1", view: "idea", skillKey: "stage_1_idea",
+          title: "Series Bible & Mandatory Ground Rules",
+          desc: "Define the series voice, tone, rules, and constraints shared by every book in this world.",
+          steps: [
+            { label: `Series Bible & Voice (${pIdea.detail || "0w"})`, done: (pIdea.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Bible", redoTxt: "↻ Edit Bible", fn: "goView('idea');loadIdeaDoc('bible')" },
+            { label: "Mandatory Ground Rules (UK Law, Plain English)", done: (pIdea.pct || 0) >= 50, kind: "view", doTxt: "▶ Do Rules", redoTxt: "↻ Edit Rules", fn: "goView('idea');loadIdeaDoc('rules')" },
+          ],
+        },
+        {
+          num: "2", view: "world", skillKey: "stage_2_world",
+          title: "Series World: Characters, Locations, Relationships & Plots",
+          desc: "Maintain the series-unique cast, settings, links, and overarching plot threads.",
+          steps: [
+            { label: `Characters (${pChar.detail || "0"})`, done: (pChar.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Cast", redoTxt: "↻ Edit Cast", fn: "goView('characters')" },
+            { label: `Locations (${pLoc.detail || "0"})`, done: (pLoc.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Places", redoTxt: "↻ Edit Places", fn: "goView('locations')" },
+            { label: `Relationships (${pRel.detail || "0"})`, done: (pRel.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Links", redoTxt: "↻ Edit Links", fn: "goView('relationships')" },
+            { label: `Series Plotlines & Threads (${pPlot.detail || "0"})`, done: (pPlot.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Plots", redoTxt: "↻ Edit Plots", fn: "goView('plotlines')" },
+            { label: "Harmonise Series World Notes", done: (pChar.pct || 0) >= 85 && (pRel.pct || 0) >= 85, kind: "ai", doTxt: "▶ Harmonise World (AI)", redoTxt: "↻ Re-harmonise World (AI)", fn: "runPreGhostwriteHarmonise('all')" },
+          ],
+        },
       ],
     },
     {
-      num: "3", view: "plotlines", skillKey: "stage_3_plan",
-      title: "Plotlines & Chapter Beat Architecture",
-      desc: "Map cross-cutting Plotlines and generate chapter beat sheets for the active Book.",
-      steps: [
-        { label: `Plotlines & Threads (${pPlot.detail || "0"})`, done: (pPlot.pct || 0) >= 70, kind: "view", doTxt: "▶ Do Plots", redoTxt: "↻ Edit Plots", fn: "goView('plotlines')" },
-        { label: `Chapters Planned (${chPlanned} chapters)`, done: chPlanned >= 8, kind: "ai", doTxt: "▶ Do Plan Chapters (AI)", redoTxt: "↻ Redo Plan (AI)", fn: "runAutopilot('plan_all_books')" },
-      ],
-    },
-    {
-      num: "4", view: "authoring", skillKey: "stage_4_author",
-      title: "Ghostwriting (Drafting the Manuscript)",
-      desc: "Draft chapters paragraph-by-paragraph or via 1-Click Ghostwrite using Ground Rules & RAG.",
-      steps: [
-        { label: `Manuscript Drafted (${pMs.detail || "0 words"})`, done: chPlanned > 0 && chDrafted >= chPlanned && (pMs.pct || 0) >= 80, kind: "ai", doTxt: "▶ Do Ghostwrite Book (AI)", redoTxt: "↻ Redo / Expand Book (AI)", fn: "runAutopilot('ghostwrite_book')" },
-        { label: `Interactive Chapter Editor (${chDrafted}/${chPlanned} chs)`, done: chDrafted > 0, kind: "view", doTxt: "▶ Open Editor", redoTxt: "↻ Edit Chapters", fn: "goView('authoring')" },
-        { label: "Multi-Writer Ensemble Merge (Mastermind Judge)", done: !!pub.has_ensemble, kind: "ai", doTxt: "⚖️ Do Ensemble Merge (AI)", redoTxt: "⚖️ Redo Ensemble Merge (AI)", fn: "runAutopilot('ensemble_book')" },
-      ],
-    },
-    {
-      num: "5", view: "editorial", skillKey: "stage_5_edit",
-      title: "Editorial Review, Markup & Action Fixes",
-      desc: "Run Editor Styles for Narrative Markup reports, then let Ghostwriter fix open `- [ ]` actions 1-by-1.",
-      steps: [
-        { label: `Editor Style Reports (${edPopulated}/5 populated)`, done: edPopulated >= 3, kind: "ai", doTxt: "▶ Do Editor Review (AI)", redoTxt: "↻ Redo Editor Review (AI)", fn: "goView('editorial')" },
-        { label: `Open Editor Actions (${openActions} open)`, done: edPopulated > 0 && openActions === 0, kind: "ai", doTxt: "▶ Do Fix Actions (AI)", redoTxt: "↻ Re-check Actions", fn: "goView('editorial')" },
-        { label: "1-Click Batch Editor / Ghost Reconcile", done: edPopulated >= 3, kind: "ai", doTxt: "🩺 Do Reconcile Series (AI)", redoTxt: "↻ Redo Reconcile (AI)", fn: "runAutopilot('reconcile_series')" },
-        { label: "Multi-Book: Editor Review (Whole Series / All Series)", done: false, kind: "ai", doTxt: "📚 Editor Review Series", redoTxt: "📚 Editor Review Series", fn: "runAutopilot('editorial_series')" },
-      ],
-    },
-    {
-      num: "6", view: "review", skillKey: "stage_6_review",
-      title: "Reader Panel Review & Scoring",
-      desc: "Run the 5 simulated Reader Personas to get narrative feedback and /10 book scores.",
-      steps: [
-        { label: `Reader Style Scores (${rvScored}/5 scored)`, done: rvScored >= 1, kind: "ai", doTxt: "▶ Do Reader Reviews (AI)", redoTxt: "↻ Redo Reader Reviews (AI)", fn: "goView('review')" },
-        { label: "1-Click Batch Reader Score (Active Book · All 5 Styles)", done: rvScored >= 3, kind: "ai", doTxt: "👁️ Do Book Reader Score (AI)", redoTxt: "↻ Redo Book Reader Score (AI)", fn: "runAutopilot('reader_review_book', 'all')" },
-        { label: "Multi-Book: Reader Score (Whole Series / All Series)", done: false, kind: "ai", doTxt: "📚 Reader Score Series", redoTxt: "📚 Reader Score Series", fn: "runAutopilot('reader_review_series', 'auto')" },
-      ],
-    },
-    {
-      num: "7", view: "publish", skillKey: null,
-      title: "Cover, Synopsis, Audio, Publish & GitHub",
-      desc: "Generate Cover & Illustrations, Audiobook MP3s, publish to books.wallage.org.uk, export EPUB/PDF/Substack.",
-      steps: [
-        { label: "Generate Photorealistic Cover, Tease & Chapter Art", done: !!pub.has_cover, kind: "ai", doTxt: "🎨 Do Visual Pack (Book)", redoTxt: "↻ Redo Visual Pack (Book)", fn: "generateVisualPack()" },
-        { label: "Multi-Book: Visual Packs (Whole Series / All Series)", done: false, kind: "ai", doTxt: "🖼️ Visual Packs Series", redoTxt: "🖼️ Visual Packs Series", fn: "runAutopilot('visual_pack_series')" },
-        { label: `Generate British Audiobook MP3s (${pub.audio_chapters || 0}/${chDrafted} chs)`, done: chDrafted > 0 && (pub.audio_chapters || 0) >= chDrafted, kind: "proc", doTxt: "🎧 Do Audiobook MP3s (Process)", redoTxt: "↻ Redo Audiobook MP3s", fn: "runAutopilot('audiobook_book')" },
-        { label: `Publish Book & Cover (${chPub}/${chPlanned} chs public)`, done: chPub > 0 && chPub >= chDrafted, kind: "proc", doTxt: "▶ Do Publish", redoTxt: "↻ Republish / Cover", fn: "goView('publish')" },
-        { label: "Multi-Series Batch: All Authors & All Books", done: false, kind: "ai", doTxt: "🌐 Editor + Reader ALL Series", redoTxt: "🌐 Editor + Reader ALL Series", fn: "runAutopilot('editorial_all_series')" },
+      scopeKey: "book",
+      scopeBadge: "📖 BOOK SCOPE · ACTIVE BOOK ONLY",
+      scopeColor: "#f59e0b",
+      scopeTitle: activeBook ? `Book ${activeBook.book_number}: ${activeBook.title}` : "Active Book",
+      scopeSubtitle: "All drafting, editorial review/rewrite, reader review/rewrite, and media preparation run strictly on this book.",
+      rollupHtml: "",
+      stages: [
+        {
+          num: "3", view: "idea", skillKey: "stage_3_plan",
+          title: "Book Outline & Chapter Plan",
+          desc: "Shape this book's bespoke outline and chapter beat plan.",
+          steps: [
+            { label: `Active Book Outline (${pStruct.detail || ""})`, done: (pStruct.pct || 0) >= 50, kind: "ai", doTxt: "▶ Do Outline (AI)", redoTxt: "↻ Edit Outline", fn: "goView('idea');loadIdeaDoc('book')" },
+            { label: `Chapters Planned (${chPlanned} chapters)`, done: chPlanned >= 8, kind: "ai", doTxt: "▶ Plan Chapters (AI)", redoTxt: "↻ Re-plan Chapters (AI)", fn: "runAutopilot('plan_all_books')" },
+          ],
+        },
+        {
+          num: "4", view: "authoring", skillKey: "stage_4_author",
+          title: "Ghostwrite (This Book)",
+          desc: "Draft chapters paragraph-by-paragraph or via 1-Click Ghostwrite using the series bible & RAG.",
+          steps: [
+            { label: `Manuscript Drafted (${pMs.detail || "0 words"})`, done: chPlanned > 0 && chDrafted >= chPlanned && (pMs.pct || 0) >= 80, kind: "ai", doTxt: "▶ Ghostwrite Book (AI)", redoTxt: "↻ Expand / Redo Book (AI)", fn: "runAutopilot('ghostwrite_book')" },
+            { label: `Interactive Chapter Editor (${chDrafted}/${chPlanned} chs)`, done: chDrafted > 0, kind: "view", doTxt: "▶ Open Editor", redoTxt: "↻ Edit Chapters", fn: "goView('authoring')" },
+            { label: "Multi-Writer Ensemble Merge (This Book)", done: !!pub.has_ensemble, kind: "ai", doTxt: "⚖️ Ensemble Merge (AI)", redoTxt: "⚖️ Redo Ensemble (AI)", fn: "runAutopilot('ensemble_book')" },
+          ],
+        },
+        {
+          num: "5", view: "editorial", skillKey: "stage_5_edit",
+          title: "Editor Review & Rewrite (This Book)",
+          desc: "Run Editor Styles for markup reports, then rewrite/fix open `- [ ]` actions for this book.",
+          steps: [
+            { label: `Editor Style Reports (${edPopulated}/5 populated)`, done: edPopulated >= 3, kind: "ai", doTxt: "▶ Editor Review Book (AI)", redoTxt: "↻ Redo Editor Review", fn: "goView('editorial')" },
+            { label: `Open Editor Actions & Rewrite (${openActions} open)`, done: edPopulated > 0 && openActions === 0, kind: "ai", doTxt: "▶ Fix & Rewrite (AI)", redoTxt: "↻ Re-check Actions", fn: "goView('editorial')" },
+          ],
+        },
+        {
+          num: "6", view: "review", skillKey: "stage_6_review",
+          title: "Reader Review & Rewrite (This Book)",
+          desc: "Simulate the 5 Reader Personas for feedback and /10 scores, then revise chapters as needed.",
+          steps: [
+            { label: `Reader Style Scores (${rvScored}/5 scored)`, done: rvScored >= 1, kind: "ai", doTxt: "▶ Reader Review Book (AI)", redoTxt: "↻ Redo Reader Reviews", fn: "goView('review')" },
+            { label: "Batch Score This Book (All 5 Reader Styles)", done: rvScored >= 3, kind: "ai", doTxt: "👁️ Score Active Book (AI)", redoTxt: "↻ Re-score Book (AI)", fn: "runAutopilot('reader_review_book', 'all')" },
+          ],
+        },
+        {
+          num: "7", view: "publish", skillKey: null,
+          title: "Media Preparation & Publish (This Book)",
+          desc: "Generate cover, chapter artwork, British audiobook MP3s, EPUB/PDF exports, and publish.",
+          steps: [
+            { label: "Cover, Tease & Chapter Illustrations", done: !!pub.has_cover, kind: "ai", doTxt: "🎨 Visual Pack (Book)", redoTxt: "↻ Redo Visual Pack", fn: "generateVisualPack()" },
+            { label: `British Audiobook MP3s (${pub.audio_chapters || 0}/${chDrafted} chs)`, done: chDrafted > 0 && (pub.audio_chapters || 0) >= chDrafted, kind: "proc", doTxt: "🎧 Build Audiobook", redoTxt: "↻ Rebuild Audiobook", fn: "runAutopilot('audiobook_book')" },
+            { label: `Publish Book & Export EPUB/PDF (${chPub}/${chPlanned} public)`, done: chPub > 0 && chPub >= chDrafted, kind: "proc", doTxt: "▶ Publish Book", redoTxt: "↻ Republish Book", fn: "goView('publish')" },
+          ],
+        },
       ],
     },
   ];
 
+  const bookStages = scopeSections.find(sec => sec.scopeKey === "book")?.stages || [];
   let nextStep = null;
-  for (const st of stageDefs) {
+  for (const st of bookStages) {
     const todo = st.steps.find(s => !s.done);
     if (todo) { nextStep = { stage: st, step: todo }; break; }
   }
@@ -496,30 +574,30 @@ async function renderPipelineView() {
   const allBookDone = !nextStep;
   const masterHtml = `<div class="card" style="padding:14px 16px;border-color:rgba(245,158,11,0.55);background:var(--accent-soft);flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
     <div>
-      <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">🚀 Master Pipeline (Active Book Only)</div>
-      <strong style="font-size:0.95rem;">Harmonise → Plan → Ghostwrite → Editor → Reader Score</strong>
+      <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">🚀 Active Book Only · Full Cycle</div>
+      <strong style="font-size:0.95rem;">Plan → Ghostwrite → Editor Review/Rewrite → Reader Review/Rewrite</strong>
     </div>
-    <button class="btn ${allBookDone ? '' : 'primary'} sm" onclick="runAutopilot('master_write_book')">${allBookDone ? '↻ MASTER: Redo Whole Book (AI)' : '🚀 MASTER: Do Whole Book (AI)'}</button>
+    <button class="btn ${allBookDone ? '' : 'primary'} sm" onclick="runAutopilot('master_write_book')">${allBookDone ? '↻ MASTER: Redo Active Book (AI)' : '🚀 MASTER: Do Active Book (AI)'}</button>
   </div>`;
 
   const legendHtml = `<div class="btn-legend">
     <strong>Button Key:</strong>
     <span><span class="legend-dot" style="background:var(--accent);"></span><strong>Amber = AI Task</strong> (calls LLM)</span>
     <span><span class="legend-dot" style="background:#38bdf8;"></span><strong>Blue = System Process</strong> (sync / export / build)</span>
-    <span><span class="legend-dot" style="background:var(--surface-2);border:1px solid var(--border-strong);"></span><strong>Dark = Already Done (Redo) / View</strong></span>
+    <span><span class="legend-dot" style="background:var(--surface-2);border:1px solid var(--border-strong);"></span><strong>Dark = View / Redo</strong></span>
   </div>`;
 
   const nextHtml = nextStep
     ? `<div class="card" style="padding:14px 16px;border-color:rgba(245,158,11,0.45);background:var(--accent-soft);flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
         <div>
-          <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">👉 Do This Next · Stage ${nextStep.stage.num}</div>
+          <div style="font-size:0.74rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);font-weight:700;">👉 Next Book Step · Stage ${nextStep.stage.num}</div>
           <strong style="font-size:0.95rem;">${esc(nextStep.step.label)}</strong>
         </div>
         <button class="btn ${nextStep.step.kind === 'ai' ? 'primary' : nextStep.step.kind === 'proc' ? 'proc' : ''} sm" onclick="${nextStep.step.fn}">${esc(nextStep.step.doTxt)}</button>
       </div>`
-    : `<div class="card" style="padding:14px 16px;border-color:rgba(16,185,129,0.45);"><strong>✅ All Workflow Stages Complete for Active Book!</strong></div>`;
+    : `<div class="card" style="padding:14px 16px;border-color:rgba(16,185,129,0.45);"><strong>✅ All Active Book Stages Complete!</strong></div>`;
 
-  const cardsHtml = stageDefs.map(st => {
+  const renderStageCard = (st) => {
     const doneCount = st.steps.filter(s => s.done).length;
     const allDone = doneCount === st.steps.length;
     const badge = allDone
@@ -556,7 +634,21 @@ async function renderPipelineView() {
       </div>
       <div style="display:flex;flex-direction:column;gap:6px;padding-left:46px;">${stepsHtml}</div>
     </div>`;
-  }).join("");
+  };
+
+  const cardsHtml = scopeSections.map(sec => `
+    <div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid ${sec.scopeColor}55;border-left:4px solid ${sec.scopeColor};border-radius:10px;background:rgba(255,255,255,0.015);">
+      <div style="display:flex;flex-direction:column;gap:2px;">
+        <span style="font-size:0.7rem;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:${sec.scopeColor};">${sec.scopeBadge}</span>
+        <strong style="font-size:0.98rem;">${esc(sec.scopeTitle)}</strong>
+        <span style="font-size:0.8rem;color:var(--muted);">${esc(sec.scopeSubtitle)}</span>
+        ${sec.rollupHtml || ""}
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${sec.stages.map(renderStageCard).join("")}
+      </div>
+    </div>
+  `).join("");
 
   wrap.innerHTML = masterHtml + legendHtml + nextHtml + cardsHtml;
 }
@@ -621,16 +713,44 @@ function getActiveSeriesObj() {
   return allSeriesData.find(s => s.series_id === currentSeriesId) || allSeriesData[0] || null;
 }
 
+function getSeriesPoolForAuthor(aid) {
+  const a = (authorsList || []).find(x => x.id === aid);
+  const linked = Array.isArray(a?.linked_series) ? a.linked_series.filter(Boolean) : [];
+  if (linked.length && allSeriesData.some(s => linked.includes(s.series_id))) {
+    return allSeriesData.filter(s => linked.includes(s.series_id));
+  }
+  return allSeriesData;
+}
+
+function renderSeriesSelectForAuthor() {
+  const sSel = document.getElementById("seriesSelect");
+  if (!sSel) return;
+  const pool = getSeriesPoolForAuthor(currentAuthorId);
+  const others = allSeriesData.filter(s => !pool.some(p => p.series_id === s.series_id));
+  if (!pool.some(s => s.series_id === currentSeriesId) && pool.length) {
+    currentSeriesId = pool[0].series_id;
+  } else if (!allSeriesData.some(s => s.series_id === currentSeriesId) && allSeriesData.length) {
+    currentSeriesId = allSeriesData[0].series_id;
+  }
+  const opt = s => `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}</option>`;
+  if (others.length) {
+    const a = (authorsList || []).find(x => x.id === currentAuthorId);
+    const label = a?.pen_name ? `${a.pen_name}'s Series` : "Linked Series";
+    sSel.innerHTML =
+      `<optgroup label="${escAttr(label)}">${pool.map(opt).join("")}</optgroup>` +
+      `<optgroup label="Other Series">${others.map(opt).join("")}</optgroup>`;
+  } else {
+    sSel.innerHTML = allSeriesData.map(opt).join("");
+  }
+}
+
 async function refreshSeriesCatalog() {
   const data = await api("/api/series");
   allSeriesData = data.series || [];
   if (!allSeriesData.some(s => s.series_id === currentSeriesId) && allSeriesData.length) {
     currentSeriesId = allSeriesData[0].series_id;
   }
-  const sSel = document.getElementById("seriesSelect");
-  sSel.innerHTML = allSeriesData.map(s =>
-    `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}</option>`
-  ).join("");
+  renderSeriesSelectForAuthor();
 
   const activeSeries = getActiveSeriesObj();
   document.getElementById("seriesNameLabel").textContent = activeSeries ? activeSeries.title : "InkForge";
@@ -2786,6 +2906,13 @@ async function generateSingleStudioImage(kind) {
 }
 
 async function generateVisualPack(includeChapters = false) {
+  const activeSeries = getActiveSeriesObj();
+  const sBooks = activeSeries?.books || [];
+  if (!currentBookId || (sBooks.length && !sBooks.some(b => b.book_id === currentBookId))) {
+    currentBookId = sBooks[0]?.book_id || "";
+    const bSel = document.getElementById("bookSelect");
+    if (bSel && currentBookId) bSel.value = currentBookId;
+  }
   if (!currentBookId) return toast("Select a book first");
   const msg = includeChapters
     ? "Generate Photorealistic Cover, Jacket Tease, Synopsis AND ALL missing Chapter Illustrations for this book?"
@@ -4041,7 +4168,7 @@ async function loadAuthors() {
     if (listEl) {
       listEl.className = "list-items";
       listEl.innerHTML = authorsList.map(a => `
-        <div class="item-card ${a.id === currentAuthorId ? "active" : ""}" onclick="selectAuthor('${escAttr(a.id)}')">
+        <div class="item-card ${a.id === currentAuthorId ? "active" : ""}" onclick="selectAuthor('${escAttr(a.id)}', false, true)">
           <div style="display:flex;gap:10px;align-items:center;min-width:0;flex:1;">
             ${a.avatar_url ? `<img src="${escAttr(a.avatar_url)}" style="width:34px;height:34px;border-radius:50%;object-fit:cover;flex-shrink:0;">` : `<span style="flex-shrink:0;">🎭</span>`}
             <div class="item-main">
@@ -4060,13 +4187,24 @@ async function loadAuthors() {
   }
 }
 
+let _selectingAuthor = false;
+
 async function onAuthorChange(aid) {
   currentAuthorId = aid;
-  if (currentActiveView === "authors") await selectAuthor(aid);
+  renderSeriesSelectForAuthor();
   const a = authorsList.find(x => x.id === aid);
-  if (a && a.linked_series && a.linked_series.length && !a.linked_series.includes(currentSeriesId)) {
+  const linked = Array.isArray(a?.linked_series) ? a.linked_series.filter(Boolean) : [];
+  const targetSeries = (linked.length && allSeriesData.some(s => linked.includes(s.series_id)))
+    ? (linked.includes(currentSeriesId) ? currentSeriesId : linked.find(id => allSeriesData.some(s => s.series_id === id)))
+    : currentSeriesId;
+  if (targetSeries && targetSeries !== currentSeriesId) {
+    currentSeriesId = targetSeries;
     const sSel = document.getElementById("seriesSelect");
-    if (sSel) { sSel.value = a.linked_series[0]; await onSeriesChange(a.linked_series[0]); }
+    if (sSel) sSel.value = targetSeries;
+    await onSeriesChange(targetSeries);
+  }
+  if (currentActiveView === "authors" && !_selectingAuthor) {
+    await selectAuthor(aid, true);
   }
 }
 
@@ -4102,20 +4240,30 @@ function updateAuthorAgeDisplay(fallbackAge) {
   if (el) el.textContent = age ? `Age: ${age}` : "Age: —";
 }
 
-async function selectAuthor(aid) {
-  currentAuthorId = aid;
-  const sel = document.getElementById("authorSelect");
-  if (sel) sel.value = aid;
-  document.querySelectorAll("#authorList .item-card").forEach(el => {
-    const fn = el.getAttribute("onclick") || "";
-    el.classList.toggle("active", fn.includes(`'${aid}'`));
-  });
-  const aObj = authorsList.find(x => x.id === aid);
-  if (aObj && aObj.linked_series && aObj.linked_series.length && !aObj.linked_series.includes(currentSeriesId)) {
-    const sSel = document.getElementById("seriesSelect");
-    if (sSel) { sSel.value = aObj.linked_series[0]; await onSeriesChange(aObj.linked_series[0]); }
-  }
-  const data = await api(`/api/authors/${encodeURIComponent(aid)}`);
+async function selectAuthor(aid, skipSeriesSync = false, userClicked = false) {
+  if (_selectingAuthor) return;
+  _selectingAuthor = true;
+  try {
+    currentAuthorId = aid;
+    if (userClicked) mobileShowDetail();
+    const sel = document.getElementById("authorSelect");
+    if (sel) sel.value = aid;
+    document.querySelectorAll("#authorList .item-card").forEach(el => {
+      const fn = el.getAttribute("onclick") || "";
+      el.classList.toggle("active", fn.includes(`'${aid}'`));
+    });
+    renderSeriesSelectForAuthor();
+    const aObj = authorsList.find(x => x.id === aid);
+    if (!skipSeriesSync && aObj && aObj.linked_series && aObj.linked_series.length && !aObj.linked_series.includes(currentSeriesId)) {
+      const match = aObj.linked_series.find(id => allSeriesData.some(s => s.series_id === id));
+      if (match) {
+        currentSeriesId = match;
+        const sSel = document.getElementById("seriesSelect");
+        if (sSel) sSel.value = match;
+        await onSeriesChange(match);
+      }
+    }
+    const data = await api(`/api/authors/${encodeURIComponent(aid)}`);
   const m = data.meta || {};
   const h = m.handles || {};
   document.getElementById("authPenName").value = m.pen_name || aid;
@@ -4162,6 +4310,9 @@ async function selectAuthor(aid) {
       }
       return `<div class="card" style="padding:8px;width:180px;"><img src="${escAttr(item.url)}" style="width:100%;height:160px;object-fit:cover;border-radius:6px;"><small>${esc(item.filename)}</small></div>`;
     }).join("") : `<div style="color:var(--muted);padding:12px;">No media uploaded yet.</div>`;
+  }
+  } finally {
+    _selectingAuthor = false;
   }
 }
 
@@ -4349,7 +4500,7 @@ async function pushSubstackWelcome() {
 }
 
 // ---------------------------------------------------------------------------
-// Unified Background Jobs Screen (Studio + Media Worker + Embeddings)
+// Unified Background Jobs Screen (Book/Media Creation + Research Workers + Research Queue)
 // ---------------------------------------------------------------------------
 let currentJobsFilter = "all";
 let lastUnifiedJobsData = null;
@@ -4396,7 +4547,7 @@ function renderUnifiedJobs() {
 
   const toggleBtn = document.getElementById("jobsWorkerToggleBtn");
   if (toggleBtn) {
-    toggleBtn.textContent = ms.worker_paused ? "▶️ Resume Media Worker" : "⏸️ Pause Media Worker";
+    toggleBtn.textContent = ms.worker_paused ? "▶️ Resume Research Worker" : "⏸️ Pause Research Worker";
   }
 
   const runningStudio = studio.filter(j => j.status === "running").length;
@@ -4406,35 +4557,57 @@ function renderUnifiedJobs() {
   const errCount = studio.filter(j => ["error", "interrupted"].includes(j.status)).length + (ms.error || 0);
   const strip = document.getElementById("jobsQueueStrip");
   if (strip) {
-    strip.innerHTML = `
-      <span class="pill" style="border-color:#f59e0b;color:#f59e0b;">🟢 Active: <strong>${activeCount.toLocaleString()}</strong></span>
-      <span class="pill" style="border-color:#60a5fa;color:#60a5fa;">📥 Queue Size: <strong>${queuedCount.toLocaleString()}</strong></span>
-      <span class="pill" style="border-color:#38bdf8;color:#38bdf8;">⏳ Waiting (Scheduled Embeds): <strong>${queuedCount.toLocaleString()}</strong> jobs · <strong>${remChunks.toLocaleString()}</strong> chunks</span>
-      <span class="pill" style="border-color:#4ade80;color:#4ade80;">✅ Ready: <strong>${(ms.ready || 0).toLocaleString()}</strong></span>
-      <span class="pill" style="border-color:${errCount ? "#f87171" : "var(--border)"};color:${errCount ? "#f87171" : "var(--muted)"};">🔴 Errors: <strong>${errCount}</strong></span>
-      <span class="pill">🔔 Unread: <strong>${data.unread_count || 0}</strong></span>
-    `;
+    // Hide the duplicate static filter button row rendered lower down in index.html
+    document.querySelectorAll("[data-jfilter]").forEach(btn => {
+      const row = btn.parentElement;
+      if (row && row.id !== "jobsQueueStrip") row.style.display = "none";
+    });
+    const pillBtn = (filterKey, label, color) => {
+      const isAct = currentJobsFilter === filterKey;
+      const style = isAct
+        ? `background:${color};color:#0b0d12;border-color:${color};font-weight:700;cursor:pointer;`
+        : `border-color:${color};color:${color};cursor:pointer;background:transparent;`;
+      return `<button class="btn sm" data-strip-filter="${filterKey}" style="${style}" onclick="setJobsFilter('${filterKey}', this)">${label}</button>`;
+    };
+    strip.innerHTML = [
+      pillBtn("all", `All`, "#e5e7eb"),
+      pillBtn("active", `🟢 Active: ${activeCount.toLocaleString()}`, "#f59e0b"),
+      pillBtn("queued", `📥 Queued: ${queuedCount.toLocaleString()}`, "#60a5fa"),
+      pillBtn("transcribe", `🎙️ Indexed: ${(ms.ready || 0).toLocaleString()}`, "#4ade80"),
+      pillBtn("embed", `🧠 Embed (${remChunks.toLocaleString()} left)`, "#38bdf8"),
+      pillBtn("error", `🔴 Errors: ${errCount}`, errCount ? "#f87171" : "#9ca3af"),
+      pillBtn("unread", `🔔 Unread: ${data.unread_count || 0}`, (data.unread_count || 0) ? "#fbbf24" : "#9ca3af"),
+      `<label style="margin-left:auto;font-size:0.8rem;color:var(--muted);display:flex;align-items:center;gap:6px;cursor:pointer;">
+        <input type="checkbox" id="jobsScopeSeriesStrip" ${document.getElementById("jobsScopeSeries")?.checked ? "checked" : ""} onchange="const orig=document.getElementById('jobsScopeSeries');if(orig)orig.checked=this.checked;loadUnifiedJobs();" /> Active series only
+      </label>`,
+    ].join("");
   }
 
-  const combined = [
-    ...worker.map(w => ({ ...w, _kind: "worker" })),
-    ...studio.map(j => ({ ...j, _kind: "studio" })),
-    ...media.map(m => ({ ...m, _kind: "media" })),
-  ].filter(item => {
+  const filterItem = item => {
     const st = item.status;
-    if (currentJobsFilter === "active") return ["running", "processing", "queued"].includes(st);
+    if (currentJobsFilter === "active") return item._kind !== "worker" && ["running", "processing"].includes(st);
+    if (currentJobsFilter === "queued") return st === "queued";
     if (currentJobsFilter === "scheduled") return st === "scheduled" || !!item.depends_on;
     if (currentJobsFilter === "transcribe") return item.job_type === "transcribe" || item.job_type === "extract" || item.job_id === "media-transcriber";
     if (currentJobsFilter === "embed") return item.job_type === "embed" || item.job_id === "research-embedder";
     if (currentJobsFilter === "error") return ["error", "interrupted", "blocked"].includes(st);
     if (currentJobsFilter === "unread") return !item.acknowledged && ["done", "ready", "error", "interrupted"].includes(st);
     return true;
+  };
+
+  const studioFiltered = studio.map(j => ({ ...j, _kind: "studio" })).filter(filterItem);
+  const workerFiltered = worker.map(w => ({ ...w, _kind: "worker" })).filter(filterItem);
+  // In "all" view, show only active/queued/error media rows so finished history never floods the screen
+  const mediaFiltered = media.map(m => ({ ...m, _kind: "media" })).filter(m => {
+    if (!filterItem(m)) return false;
+    if (currentJobsFilter === "all") return ["queued", "processing", "running", "error", "blocked"].includes(m.status);
+    return true;
   });
 
   const box = document.getElementById("unifiedJobsContainer");
   if (!box) return;
-  if (!combined.length) {
-    box.innerHTML = `<div class="card" style="padding:18px;color:var(--muted);">No jobs match this filter.</div>`;
+  if (!studioFiltered.length && !workerFiltered.length && !mediaFiltered.length) {
+    box.innerHTML = `<div class="card" style="padding:18px;color:var(--muted);">Clean — no jobs match this filter.</div>`;
     return;
   }
 
@@ -4448,7 +4621,7 @@ function renderUnifiedJobs() {
     return "#9ca3af";
   };
 
-  box.innerHTML = combined.map(item => {
+  const renderCard = item => {
     const isWorker = item._kind === "worker";
     const isStudio = item._kind === "studio";
     const id = item.job_id;
@@ -4458,7 +4631,7 @@ function renderUnifiedJobs() {
     const tag = isWorker
       ? "⚙️ Worker"
       : (isStudio
-        ? "🤖 Studio"
+        ? "🤖 Book / Studio"
         : (item.job_type === "embed"
           ? "🧠 Embed"
           : (item.job_type === "transcribe" ? "🎙️ Transcribe" : "📄 Extract")));
@@ -4495,7 +4668,22 @@ function renderUnifiedJobs() {
         ${detailText ? `<details ${item.error ? "open" : ""}><summary style="cursor:pointer;font-size:0.78rem;color:var(--accent);">View output / details</summary><pre style="white-space:pre-wrap;font-size:0.76rem;margin:6px 0 0;max-height:220px;overflow:auto;background:rgba(0,0,0,0.22);padding:8px;border-radius:6px;">${escapeHtml(detailText)}</pre></details>` : ""}
       </div>
     `;
-  }).join("");
+  };
+
+  const section = (title, subtitle, color, items) => items.length ? `
+    <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid ${color}44;border-left:4px solid ${color};border-radius:10px;background:rgba(255,255,255,0.015);">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:6px;">
+        <strong style="font-size:0.86rem;letter-spacing:0.04em;text-transform:uppercase;color:${color};">${title} (${items.length})</strong>
+        <span style="font-size:0.76rem;color:var(--muted);">${subtitle}</span>
+      </div>
+      ${items.map(renderCard).join("")}
+    </div>` : "";
+
+  box.innerHTML = [
+    section("⚡ Active Book & Media Jobs", "Ghostwriting, Ensemble, Editorial, Reader, Audio, Images, Avatars & Videos", "#f59e0b", studioFiltered),
+    section("🌐 Site-Wide Research Workers", "Global Research Transcriber & pgvector Embedder (independent of books)", "#38bdf8", workerFiltered),
+    section("🔬 Research Ingestion Queue", "Transcriptions, Extractions & Embeddings — queued, active, or errored only", "#60a5fa", mediaFiltered),
+  ].filter(Boolean).join("");
 }
 
 async function acknowledgeJob(kind, id) {

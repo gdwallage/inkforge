@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -64,9 +65,14 @@ AUDIOBOOKS_DIR = Path(os.getenv("AUDIOBOOKS_DIR", "/srv/audiobooks"))
 PUBLISHED_AUDIO_DIR = PUBLISHED_DIR / "audio"
 PUBLISHED_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
-import threading
-
 _GIT_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def slugify(s: str) -> str:
+    out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
+    while "--" in out:
+        out = out.replace("--", "-")
+    return out or "item"
 _GIT_LOCKS_GUARD = threading.Lock()
 
 # Single-flight TTL cache for expensive full-table scans on the 25 GB research_chunks table.
@@ -213,6 +219,46 @@ async def on_startup():
         print(f"[inkforge-git] Scheduled auto-pull every {GIT_AUTO_PULL_SECONDS}s")
     asyncio.create_task(_scheduler_loop())
     print("[inkforge-scheduler] Nightly job scheduler started")
+
+    async def _auto_recover_on_startup():
+        await asyncio.sleep(5)
+        try:
+            res = await recover_interrupted_jobs(include_errors=False)
+            if res.get("recovered"):
+                print(f"[inkforge-recover] Auto-restarted {res['recovered']} interrupted job(s): {res['job_ids']}")
+        except Exception as e:
+            print(f"[inkforge-recover] Auto-recovery warning: {e}")
+
+    asyncio.create_task(_auto_recover_on_startup())
+    asyncio.create_task(_image_queue_poller_loop())
+    print("[inkforge-images] Async batch image queue poller started")
+    asyncio.create_task(_kaggle_poller_loop())
+    print("[inkforge-kaggle] Automated Kaggle GPU batch poller started")
+
+
+EDGE_TTS_VOICES: Dict[str, str] = {
+    "edge_libby": "en-GB-LibbyNeural",
+    "edge_sonia": "en-GB-SoniaNeural",
+    "edge_ryan": "en-GB-RyanNeural",
+    "edge_maisie": "en-GB-MaisieNeural",
+    "edge_thomas": "en-GB-ThomasNeural",
+}
+
+
+async def _synthesize_edge_tts_bytes(text: str, voice_key: str) -> bytes:
+    """Free neural UK TTS via edge-tts (zero API key, zero GPU). Returns MP3 bytes or b'' if unavailable."""
+    try:
+        import edge_tts
+        voice_name = EDGE_TTS_VOICES.get(voice_key, "en-GB-LibbyNeural")
+        comm = edge_tts.Communicate(text, voice_name)
+        buf = bytearray()
+        async for chunk in comm.stream():
+            if chunk.get("type") == "audio" and chunk.get("data"):
+                buf.extend(chunk["data"])
+        return bytes(buf)
+    except Exception as e:
+        print(f"[inkforge-tts] edge-tts unavailable/fallback ({voice_key}): {e}")
+        return b""
 
 
 @app.get("/health")
@@ -476,8 +522,35 @@ def get_readiness_dashboard(series_id: str = "suburban-secrets", book_id: str = 
     }
 
 
-@app.get("/api/series")
-def list_series():
+_SERIES_LIST_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_SERIES_LIST_CACHE_FILE = WORKSPACE_DIR / ".inkforge_series_cache.json"
+_SERIES_LIST_TTL_SECONDS = float(os.environ.get("SERIES_LIST_CACHE_TTL", "120"))
+_CHAPTER_META_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+_SERIES_CACHE_LOCK = threading.Lock()
+_SERIES_REFRESHING = False
+
+
+def _load_series_cache_from_disk() -> None:
+    try:
+        if _SERIES_LIST_CACHE_FILE.exists():
+            data = json.loads(_SERIES_LIST_CACHE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("series"), list):
+                with _SERIES_CACHE_LOCK:
+                    _SERIES_LIST_CACHE["data"] = data
+                    _SERIES_LIST_CACHE["ts"] = 0.0  # Serve instantly, refresh in background
+    except Exception:
+        pass
+
+
+_load_series_cache_from_disk()
+
+
+def _invalidate_series_cache() -> None:
+    with _SERIES_CACHE_LOCK:
+        _SERIES_LIST_CACHE["ts"] = 0.0
+
+
+def _build_series_list_payload() -> Dict[str, Any]:
     result = []
     if not BOOKS_DIR.exists():
         return {"series": result}
@@ -498,21 +571,10 @@ def list_series():
             chapters = []
             total_words = 0
             if ch_dir.exists():
-                for ch in sorted(ch_dir.glob("*.md")):
-                    c_meta, c_body = parse_frontmatter(ch.read_text(encoding="utf-8", errors="ignore"))
-                    wc = word_count(c_body)
+                for idx_c, ch in enumerate(sorted(ch_dir.glob("*.md")), start=1):
+                    entry, wc = _get_cached_chapter_entry(ch, idx_c)
                     total_words += wc
-                    chapters.append({
-                        "file": ch.name,
-                        "chapter_number": c_meta.get("chapter_number", len(chapters) + 1),
-                        "title": c_meta.get("title", ch.stem),
-                        "pov": c_meta.get("pov", ""),
-                        "tone": c_meta.get("tone", ""),
-                        "heat_level": c_meta.get("heat_level", 0),
-                        "status": c_meta.get("status", "draft"),
-                        "published": bool(c_meta.get("published", False)),
-                        "word_count": wc,
-                    })
+                    chapters.append(entry)
                 chapters.sort(key=lambda c: (int(c.get("chapter_number") or 999), c.get("file") or ""))
             books.append({
                 "book_id": b_dir.name,
@@ -542,7 +604,91 @@ def list_series():
             "books": books,
             "kb_files": kb_files,
         })
-    return {"series": result}
+    payload = {"series": result}
+    try:
+        _SERIES_LIST_CACHE_FILE.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception:
+        pass
+    return payload
+
+
+def _refresh_series_cache_bg() -> None:
+    global _SERIES_REFRESHING
+    try:
+        payload = _build_series_list_payload()
+        with _SERIES_CACHE_LOCK:
+            _SERIES_LIST_CACHE["data"] = payload
+            _SERIES_LIST_CACHE["ts"] = time.time()
+    finally:
+        with _SERIES_CACHE_LOCK:
+            _SERIES_REFRESHING = False
+
+
+def _schedule_series_cache_refresh() -> None:
+    global _SERIES_REFRESHING
+    with _SERIES_CACHE_LOCK:
+        if _SERIES_REFRESHING:
+            return
+        _SERIES_REFRESHING = True
+    threading.Thread(target=_refresh_series_cache_bg, daemon=True).start()
+
+
+def _get_cached_chapter_entry(ch: Path, fallback_idx: int) -> Tuple[Dict[str, Any], int]:
+    """Stat-keyed cache for chapter metadata/word_count so list_series doesn't re-read 1,600+ files."""
+    key = str(ch)
+    try:
+        st = ch.stat()
+        cached = _CHAPTER_META_CACHE.get(key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            entry = cached[2]
+            return entry, int(entry.get("word_count") or 0)
+        c_meta, c_body = parse_frontmatter(ch.read_text(encoding="utf-8", errors="ignore"))
+        wc = word_count(c_body)
+        entry = {
+            "file": ch.name,
+            "chapter_number": c_meta.get("chapter_number", fallback_idx),
+            "title": c_meta.get("title", ch.stem),
+            "pov": c_meta.get("pov", ""),
+            "tone": c_meta.get("tone", ""),
+            "heat_level": c_meta.get("heat_level", 0),
+            "status": c_meta.get("status", "draft"),
+            "published": bool(c_meta.get("published", False)),
+            "word_count": wc,
+        }
+        _CHAPTER_META_CACHE[key] = (st.st_mtime_ns, st.st_size, entry)
+        return entry, wc
+    except Exception:
+        return {
+            "file": ch.name,
+            "chapter_number": fallback_idx,
+            "title": ch.stem,
+            "pov": "",
+            "tone": "",
+            "heat_level": 0,
+            "status": "draft",
+            "published": False,
+            "word_count": 0,
+        }, 0
+
+
+@app.get("/api/series")
+def list_series(refresh: bool = False):
+    now = time.time()
+    with _SERIES_CACHE_LOCK:
+        cached = _SERIES_LIST_CACHE["data"]
+        age = now - float(_SERIES_LIST_CACHE["ts"])
+    if cached is not None and not refresh:
+        if age >= _SERIES_LIST_TTL_SECONDS:
+            _schedule_series_cache_refresh()
+        return cached
+    if refresh and cached is not None:
+        _schedule_series_cache_refresh()
+        return cached
+    payload = _build_series_list_payload()
+    with _SERIES_CACHE_LOCK:
+        _SERIES_LIST_CACHE["ts"] = time.time()
+        _SERIES_LIST_CACHE["data"] = payload
+    return payload
 
 
 @app.get("/api/files")
@@ -1307,8 +1453,16 @@ class ReaderReviewReq(BaseModel):
     model: Optional[str] = None
 
 
+RESEARCH_FIRST_GATE_ENABLED = os.environ.get("RESEARCH_FIRST_GATE", "0").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _get_research_backlog_status() -> Dict[str, Any]:
-    """Business rule: checks whether all research transcription and vector embedding are complete."""
+    """Reports research transcription & embedding backlog.
+
+    When RESEARCH_FIRST_GATE=1 is explicitly enabled, blocks authoring/media jobs
+    until research reaches 100%. By default (0), background research runs asynchronously
+    in very-background mode without blocking author, bible, media, or ghostwriting work.
+    """
     queued = processing = error = unembedded = 0
     try:
         with get_conn() as conn:
@@ -1323,8 +1477,22 @@ def _get_research_backlog_status() -> Dict[str, Any]:
             total_c, embedded_c = _get_cached_chunk_counts(conn)
             unembedded = max(0, total_c - embedded_c)
     except Exception as e:
+        if not RESEARCH_FIRST_GATE_ENABLED:
+            return {
+                "complete": True,
+                "gate_enforced": False,
+                "background_mode": True,
+                "queued": 0,
+                "processing": 0,
+                "error": 0,
+                "unembedded_chunks": 0,
+                "message": "",
+                "background_note": f"Background research status unavailable ({e}); authoring proceeds unblocked.",
+            }
         return {
             "complete": False,
+            "gate_enforced": True,
+            "background_mode": False,
             "queued": 0,
             "processing": 0,
             "error": 0,
@@ -1332,24 +1500,42 @@ def _get_research_backlog_status() -> Dict[str, Any]:
             "message": f"Unable to verify research pipeline status ({e}); holding job until research status is confirmed.",
         }
     outstanding = queued + processing + error + unembedded
-    complete = outstanding == 0
+    research_done = outstanding == 0
+    parts = []
+    if queued:
+        parts.append(f"{queued} queued")
+    if processing:
+        parts.append(f"{processing} processing")
+    if error:
+        parts.append(f"{error} error")
+    if unembedded:
+        parts.append(f"{unembedded} unembedded chunks")
+    if not RESEARCH_FIRST_GATE_ENABLED:
+        return {
+            "complete": True,
+            "research_complete": research_done,
+            "gate_enforced": False,
+            "background_mode": True,
+            "queued": queued,
+            "processing": processing,
+            "error": error,
+            "unembedded_chunks": unembedded,
+            "message": "",
+            "background_note": (
+                f"Background research running silently ({', '.join(parts)})." if parts else "Background research 100% complete."
+            ),
+        }
     msg = ""
-    if not complete:
-        parts = []
-        if queued:
-            parts.append(f"{queued} queued")
-        if processing:
-            parts.append(f"{processing} processing")
-        if error:
-            parts.append(f"{error} error")
-        if unembedded:
-            parts.append(f"{unembedded} unembedded chunks")
+    if not research_done:
         msg = (
             "Research-First Business Rule: All research transcription and vector embedding must be 100% complete "
             f"before ghostwriting, review, or media creation jobs can run ({', '.join(parts)})."
         )
     return {
-        "complete": complete,
+        "complete": research_done,
+        "research_complete": research_done,
+        "gate_enforced": True,
+        "background_mode": False,
         "queued": queued,
         "processing": processing,
         "error": error,
@@ -1359,6 +1545,8 @@ def _get_research_backlog_status() -> Dict[str, Any]:
 
 
 def _assert_research_complete(action_label: str = "This job") -> None:
+    if not RESEARCH_FIRST_GATE_ENABLED:
+        return
     st = _get_research_backlog_status()
     if not st["complete"]:
         raise HTTPException(status_code=409, detail=f"{action_label} blocked — {st['message']}")
@@ -3403,28 +3591,22 @@ async def _embed_query(text: str) -> Optional[List[float]]:
         return None
 
 
-async def _search_research_chunks(series_id: str, query: str, limit: int = 8) -> List[Dict[str, Any]]:
-    """
-    100% global (independent of author, series, or book) Hybrid Search:
-    Combines GIN full-text / exact keyword matching (scored 0.90–0.99) with pgvector semantic search.
-    """
-    q_clean = query.strip()
-    if not q_clean:
-        return []
-    emb = await _embed_query(q_clean)
+def _search_research_chunks_sync(q_clean: str, emb: Optional[List[float]], limit: int = 8) -> List[Dict[str, Any]]:
+    """Blocking Postgres hybrid search helper executed in a worker thread via asyncio.to_thread."""
     merged: Dict[tuple, Dict[str, Any]] = {}
     q_low = q_clean.lower()
     terms = [t for t in re.findall(r"[a-z0-9']+", q_low) if len(t) >= 3]
 
     try:
         with get_conn() as conn:
+            conn.execute("SET statement_timeout = '10s'")
             # 1. Fast GIN Full-Text + Exact Keyword Match (independent of series_id)
             fts_rows = conn.execute(
                 """
                 SELECT rc.media_item_id, rc.chunk_index, rc.content, mi.title, mi.media_type, mi.source_path,
                        ts_rank_cd(to_tsvector('english', rc.content), websearch_to_tsquery('english', %s)) AS fts_rank,
                        CASE WHEN rc.embedding IS NOT NULL AND %s::vector IS NOT NULL
-                            THEN 1 - (rc.embedding <=> %s::vector) ELSE 0.5 END AS vec_sim
+                            THEN 1 - ((rc.embedding::halfvec(768)) <=> (%s::vector::halfvec(768))) ELSE 0.5 END AS vec_sim
                 FROM research_chunks rc
                 JOIN media_items mi ON mi.id = rc.media_item_id
                 WHERE to_tsvector('english', rc.content) @@ websearch_to_tsquery('english', %s)
@@ -3458,11 +3640,11 @@ async def _search_research_chunks(series_id: str, query: str, limit: int = 8) ->
                 vec_rows = conn.execute(
                     """
                     SELECT rc.media_item_id, rc.chunk_index, rc.content, mi.title, mi.media_type, mi.source_path,
-                           1 - (rc.embedding <=> %s::vector) AS score
+                           1 - ((rc.embedding::halfvec(768)) <=> (%s::vector::halfvec(768))) AS score
                     FROM research_chunks rc
                     JOIN media_items mi ON mi.id = rc.media_item_id
                     WHERE rc.embedding IS NOT NULL
-                    ORDER BY rc.embedding <=> %s::vector
+                    ORDER BY (rc.embedding::halfvec(768)) <=> (%s::vector::halfvec(768))
                     LIMIT %s
                     """,
                     (emb, emb, max(limit * 2, 16)),
@@ -3483,6 +3665,19 @@ async def _search_research_chunks(series_id: str, query: str, limit: int = 8) ->
 
     ranked = sorted(merged.values(), key=lambda x: x["score"], reverse=True)
     return ranked[:limit]
+
+
+async def _search_research_chunks(series_id: str, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """
+    100% global (independent of author, series, or book) Hybrid Search:
+    Combines GIN full-text / exact keyword matching (scored 0.90–0.99) with pgvector semantic search.
+    Offloads blocking Postgres calls to a worker thread so FastAPI's event loop never stalls.
+    """
+    q_clean = query.strip()
+    if not q_clean:
+        return []
+    emb = await _embed_query(q_clean)
+    return await asyncio.to_thread(_search_research_chunks_sync, q_clean, emb, limit)
 
 
 def _extract_character_rag_queries(body: str) -> List[str]:
@@ -3681,12 +3876,6 @@ async def ai_seed_series(req: SeedSeriesReq):
         plan = json.loads(raw_out[start : end + 1])
     except Exception as e:
         raise HTTPException(502, f"Could not parse seeded series JSON: {e}")
-
-    def slugify(s: str) -> str:
-        out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
-        while "--" in out:
-            out = out.replace("--", "-")
-        return out or "item"
 
     counts = {"books": 0, "characters": 0, "locations": 0, "relationships": 0, "plotlines": 0}
 
@@ -4135,10 +4324,10 @@ async def _prepare_ghostwrite_context(
         "Use strict British English spelling and idiom. Never add meta-commentary, scene headers, or editorial notes.",
     ]
     if auth_info.get("persona_summary"):
-        sys_parts.append("=== ACTIVE AUTHOR PERSONA ===\n" + auth_info["persona_summary"])
+        sys_parts.append("=== ACTIVE AUTHOR PERSONA ===\n" + auth_info["persona_summary"][:2000])
     if skill_blocks:
-        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(skill_blocks))
-    sys_parts.append("=== FULL STORY WORLD & COLLATERAL ===\n" + _load_series_context(series_id, compact=True))
+        sys_parts.append("=== ACTIVE SKILLS ===\n" + "\n\n".join(b[:1800] for b in skill_blocks))
+    sys_parts.append("=== STORY WORLD & COLLATERAL (COMPACT) ===\n" + _load_series_context(series_id, compact=True)[:4500])
     target = safe_subpath(BOOKS_DIR, chapter_path)
     book_dir = target.parent.parent
     out_meta: Dict[str, Any] = {}
@@ -4146,17 +4335,17 @@ async def _prepare_ghostwrite_context(
     if (book_dir / "outline.md").exists():
         out_meta, out_body = parse_frontmatter((book_dir / "outline.md").read_text(encoding="utf-8", errors="ignore"))
     story_bible_json = build_story_bible_json(series_id, book_dir, meta, auth_info, outline_meta=out_meta, outline_body=out_body)
-    sys_parts.append("=== STRICT JSON STORY BIBLE (OBEY EXACTLY — NO DRIFT) ===\n" + story_bible_json)
+    sys_parts.append("=== STRICT JSON STORY BIBLE (OBEY EXACTLY — NO DRIFT) ===\n" + story_bible_json[:4000])
     active_haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), direction or "", body[-3500:]])
     active_dossiers = _collect_active_character_dossiers(series_id, active_haystack, pov_name=str(meta.get("pov") or ""))
     if active_dossiers:
-        sys_parts.append("=== ACTIVE CHARACTER DOSSIERS (IN THIS CHAPTER) ===\n" + active_dossiers)
+        sys_parts.append("=== ACTIVE CHARACTER DOSSIERS (IN THIS CHAPTER) ===\n" + active_dossiers[:3500])
     rolling_sums = _load_rolling_summaries(book_dir, target.stem, limit=2)
     if rolling_sums:
-        sys_parts.append("=== ROLLING PRIOR CHAPTER SUMMARIES ===\n" + rolling_sums)
+        sys_parts.append("=== ROLLING PRIOR CHAPTER SUMMARIES ===\n" + rolling_sums[:2000])
     cont_win = _build_chapter_continuity_window(target)
     if cont_win:
-        sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win)
+        sys_parts.append("=== LIVE BOOK OUTLINE & NEIGHBOURING CHAPTERS (DYNAMIC CONTINUITY) ===\n" + cont_win[:4500])
 
     book_id_guess = next((p for p in Path(chapter_path).parts if p.startswith("book-")), "")
     linked_reviews = _collect_linked_reviews(
@@ -4223,7 +4412,7 @@ async def _prepare_ghostwrite_context(
         rag_stats["kw_kept"] = len(kw_hits)
         rag_stats["scene_query"] = scene_q[:180]
 
-        all_scene_hits = hits + kw_hits[:6]
+        all_scene_hits = (hits + kw_hits[:2])[:3]
         if all_scene_hits:
             rag_sources = [
                 {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3), "keyword": h.get("matched_keyword", "")}
@@ -4232,11 +4421,11 @@ async def _prepare_ghostwrite_context(
             sys_parts.append(
                 "=== KEYWORD & PLOT-GROUNDED RESEARCH EXCERPTS (CLONE & BLEND INTO STORY TEXT) ===\n"
                 "Adapt and blend the sensory details, dialogue cadence, procedural accuracy, and emotional beats from these research excerpts seamlessly into the author's voice (do NOT copy verbatim):\n\n"
-                + "\n\n".join(f"[{h['title']}{(' · kw: ' + h['matched_keyword']) if h.get('matched_keyword') else ''}]\n{h['content']}" for h in all_scene_hits)
+                + "\n\n".join(f"[{h['title']}{(' · kw: ' + h['matched_keyword']) if h.get('matched_keyword') else ''}]\n{str(h['content'])[:500]}" for h in all_scene_hits)
             )
 
         haystack = "\n".join([str(meta.get("pov") or ""), str(meta.get("title") or ""), beat_txt, clean_dir, body[-2500:]])
-        char_hits, rag_pending = await _collect_character_rag_hits(series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=2, max_total=6)
+        char_hits, rag_pending = await _collect_character_rag_hits(series_id, haystack, pov_name=str(meta.get("pov") or ""), limit_per_query=1, max_total=2)
         rag_stats["char_kept"] = len(char_hits)
         rag_stats["pending"] = len(rag_pending)
         if char_hits:
@@ -4252,13 +4441,30 @@ async def _prepare_ghostwrite_context(
                     existing_titles.add(h["title"])
             sys_parts.append(
                 "=== CHARACTER-GROUNDED RESEARCH EXCERPTS (pgvector RAG) ===\n"
-                + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{h['content']}" for h in char_hits)
+                + "\n\n".join(f"[{h.get('character', 'Cast')} ← {h['title']}]\n{str(h['content'])[:500]}" for h in char_hits)
             )
         if rag_pending:
             sys_parts.append(
                 "=== PENDING VECTOR QUERIES (FALLBACK TO CHARACTER DOSSIER GROUNDING) ===\n"
                 + "\n".join(f"- [{p['character']}] {p['query']} (vectors not yet embedded; rely on local dossier directives)" for p in rag_pending)
             )
+
+    # Hard context-budget cap for 12GB-VRAM local LLMs (default 24,000 chars ~ 6,000 tokens)
+    _max_sys_chars = int(os.environ.get("GHOSTWRITE_SYS_MAX_CHARS", "24000"))
+    _kept_parts: List[str] = []
+    _used = 0
+    for _p in sys_parts:
+        _rem = _max_sys_chars - _used
+        if _rem <= 200:
+            break
+        if len(_p) <= _rem:
+            _kept_parts.append(_p)
+            _used += len(_p) + 2
+        else:
+            _kept_parts.append(_p[:_rem].rstrip() + "\n...[trimmed for context budget]")
+            _used = _max_sys_chars
+            break
+    sys_parts = _kept_parts
 
     body_exp, _ = await _expand_rag_placeholders(series_id, body)
     dir_exp, _ = await _expand_rag_placeholders(series_id, direction)
@@ -4312,6 +4518,51 @@ def clear_ghostwriter_audit():
     if _GHOSTWRITE_AUDIT_FILE.exists():
         _GHOSTWRITE_AUDIT_FILE.unlink()
     return {"cleared": True}
+
+
+_HARD_PROMPT_TAG_RE = re.compile(
+    r"\[/?(?:SYSTEM_PROMPT|SYSTEM|SYS|USER_PROMPT|USER|ASSISTANT|INST|PROMPT|BEGIN|CONTINUE|END(?:\s+OF\s+(?:SEGMENT|PART|CHAPTER|SCENE|SECTION|OUTPUT|TEXT))?(?:\s*\d+)?)\s*\]"
+    r"|<\|[^>]{1,40}\|>"
+    r"|(?:={2,}|-{3,})\s*(?:END|START|BEGIN)(?:\s+OF\s+(?:SEGMENT|PART|CHAPTER|SCENE|SECTION))?[^=\n-]{0,30}(?:={2,}|-{3,})",
+    re.IGNORECASE,
+)
+_INLINE_WORDCOUNT_RE = re.compile(r"\s*\(\s*~?\s*\d[\d,]*\s*(?:words?|w)\s*\)", re.IGNORECASE)
+_END_OF_CH_LINE_RE = re.compile(r"^\s*(?:the\s+)?end\s+of\s+(?:chapter|segment|part|scene)\b.*$", re.IGNORECASE)
+_HEADING_LINE_RE = re.compile(r"^\s*#{1,6}\s+.*$")
+
+
+def _hard_clean_prose_segment(text: str, strip_all_headings: bool = True) -> str:
+    """Aggressively strip leaked prompt tags, segment markers, word counts, and artificial headings."""
+    if not text:
+        return ""
+    s = sanitize_prose(text, strip_duplicate_paras=True, strip_chapter_heading=True)
+    # Remove planning/focus blocks anywhere in the segment
+    s = re.sub(
+        r"(?:^|\n)#{1,6}\s*(?:Scene\s+Focus|Scene\s+Beats?|Chapter\s+Outline|Beat\s+Sheet|Beat\s+Plan|Novella\s+Premise|Author\s+Note|Editorial\s+Note)\b[\s\S]*?(?=\n#{1,6}\s|\Z)",
+        "\n",
+        s,
+        flags=re.IGNORECASE,
+    )
+    cleaned_lines: List[str] = []
+    for line in s.replace("\r\n", "\n").splitlines():
+        ls = line.strip()
+        if not ls:
+            cleaned_lines.append("")
+            continue
+        if strip_all_headings and _HEADING_LINE_RE.match(ls):
+            continue
+        if _END_OF_CH_LINE_RE.match(ls):
+            continue
+        line = _HARD_PROMPT_TAG_RE.sub("", line)
+        line = _INLINE_WORDCOUNT_RE.sub("", line)
+        line = line.rstrip()
+        if not line.strip():
+            continue
+        if _END_OF_CH_LINE_RE.match(line.strip()):
+            continue
+        cleaned_lines.append(line)
+    out = re.sub(r"\n{3,}", "\n\n", "\n".join(cleaned_lines)).strip()
+    return out
 
 
 @app.post("/api/ai/ghostwrite")
@@ -4525,7 +4776,7 @@ async def ai_ghostwrite(req: GhostwriteReq):
             )
             resp.raise_for_status()
             data = resp.json()
-            prose = sanitize_prose(data["choices"][0]["message"]["content"].strip(), strip_duplicate_paras=True, strip_chapter_heading=True)
+            prose = _hard_clean_prose_segment(data["choices"][0]["message"]["content"].strip(), strip_all_headings=(req.action in {"paragraphs", "full_scene", "rewrite_ending"}))
             usage = data.get("usage") or {}
             model_used_name = data.get("model", selected_model)
             _record_ghostwrite_audit({
@@ -5529,12 +5780,6 @@ async def _run_augment_job(
         existing_ctx = _load_series_context(series_id)[:5000]
         user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED DESIGN MATERIAL ({title}) ===\n{working_material[:16000]}"
 
-        def slugify(s: str) -> str:
-            out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
-            while "--" in out:
-                out = out.replace("--", "-")
-            return out or "item"
-
         # Save raw uploaded material to kb/research/ immediately
         raw_ref = safe_subpath(BOOKS_DIR, f"{series_id}/kb/research/{slug}.md")
         raw_ref.parent.mkdir(parents=True, exist_ok=True)
@@ -6043,6 +6288,7 @@ async def recover_interrupted_jobs(include_errors: bool = False):
         running_keys.add(key)
         res = await resume_studio_job(jid)
         recovered.append(res.get("job_id", ""))
+        AUGMENT_JOBS.pop(jid, None)
     _save_persisted_jobs()
     return {"recovered": len(recovered), "job_ids": recovered}
 
@@ -6742,7 +6988,6 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
 
             if req.action == "master_write_book" and job_id not in CANCELLED_JOBS:
                 job["progress"] = f"MASTER [1/4]: Harmonising Story World for {s_id}..."
-                await _run_harmonise_job(job_id + "-harm", s_id, "all", "planner-deep") if False else None
                 try:
                     harm_id = uuid.uuid4().hex[:12]
                     AUGMENT_JOBS[harm_id] = {"job_id": harm_id, "status": "running", "progress": "", "summary": "", "error": None}
@@ -6848,7 +7093,11 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                                             series_id=s_id,
                                             chapter_path=rel_path,
                                             action="paragraphs",
-                                            direction=f"Segment {seg} of {segs} for this chapter. Continue strictly AFTER the last paragraph already written—do NOT repeat, re-summarise, or restart earlier beats. Obey the JSON Story Bible (POV, tense, locked character names, genre) and output ONLY clean prose with zero labels or word-count notes.",
+                                            direction=(
+                                                "Continue seamlessly from the last sentence already written—do NOT repeat, re-summarise, or restart earlier beats. "
+                                                "Obey the Story Bible (POV, tense, locked character names, genre). "
+                                                "Output ONLY clean continuous story prose: NO headings, NO chapter titles, NO scene labels, NO word counts, NO brackets or tags, NO 'End of...' markers."
+                                            ),
                                             heat_level=heat,
                                             model=req.model or "smart",
                                             skill_ids=wf_plan.get("stage_4_author", []),
@@ -6868,7 +7117,8 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
                             if seg == 1:
                                 b_now = re.sub(r"\n*##\s*(?:Scene Focus|Scene Beats\s*&\s*Plot)\s*\n+[^\n]*(?:\n|$)", "\n", b_now, flags=re.IGNORECASE)
                                 b_now = re.sub(r"\n*<!--[\s\S]*?-->\s*\n*", "\n\n", b_now).strip()
-                            new_b, _dups_stripped = dedupe_append_prose(b_now, res["prose"])
+                            seg_clean = _hard_clean_prose_segment(res["prose"], strip_all_headings=True)
+                            new_b, _dups_stripped = dedupe_append_prose(b_now, seg_clean)
                             cf.write_text(dump_frontmatter(m_now, new_b), encoding="utf-8")
                         completed_items.append(f"Drafted {b_id}/{cf.name}")
 
@@ -7097,6 +7347,15 @@ async def _run_autopilot_job(job_id: str, req: AutopilotReq):
 @app.post("/api/autopilot/run")
 async def start_autopilot(req: AutopilotReq):
     _assert_research_complete(f"Autopilot ({req.action})")
+    for existing in AUGMENT_JOBS.values():
+        if (
+            existing.get("status") == "running"
+            and existing.get("series_id") == req.series_id
+            and existing.get("book_id") == req.book_id
+            and existing.get("action") == req.action
+            and existing.get("job_id") not in CANCELLED_JOBS
+        ):
+            return {"job_id": existing["job_id"], "status": "running", "deduplicated": True}
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
@@ -7284,12 +7543,6 @@ async def _run_single_ontology_pass(job_id: str, series_id: str, target_kind: st
         s_dir = safe_subpath(BOOKS_DIR, series_id)
         existing_ctx = _load_series_context(series_id)[:5000]
         user_mat = (f"Author Goal: {instruction}\n\n" if instruction else "") + f"=== UPLOADED MATERIAL ({title}) ===\n{combined[:18000]}"
-
-        def slugify(s: str) -> str:
-            out = "".join(c if c.isalnum() or c == "-" else "-" for c in str(s).lower()).strip("-")
-            while "--" in out:
-                out = out.replace("--", "-")
-            return out or "item"
 
         prompts = {
             "characters": 'Extract ALL new AND enriched existing characters from the uploaded biographies/notes. NEVER write "Not specified" or "Not explicitly detailed"—leave unknown fields "". RICHLY ELABORATE EVERY FIELD with concrete multi-paragraph detail (NOT 1-line blurbs): public_face (physicality, daytime wardrobe, social facade), secret_life (psychology, nocturnal/private identity, scents, romantic/erotic desires & past lovers), voice (speech cadence, accent, quotes, mannerisms, music), arc (book-by-book evolution & goals), backstory (exhaustive dates, places, career, family). Return ONLY a JSON array: [{"name":"","age":"","role":"","public_face":"","secret_life":"","voice":"","arc":"","backstory":""}]',
@@ -8650,9 +8903,6 @@ async def create_custom_voice(req: CustomVoiceCreateReq):
     }
     json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     # Pre-cache preview MP3
-    preview_mp3 = _shape_audio_ffmpeg(
-        (await preview_narrator_voice(VoicePreviewReq(voice=vid, text=sample_sentence))) and b"" or b"",
-    ) if False else None
     cache_file = PUBLISHED_AUDIO_DIR / "_previews" / f"{vid}.mp3"
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     if shutil.which("ffmpeg"):
@@ -9707,7 +9957,7 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
                 "height": sh_h,
                 "n": 1,
             },
-            "models": ["AlbedoBase XL (SDXL)", "AbsoluteReality", "Deliberate"],
+            "models": ["AbsoluteReality", "Deliberate", "AlbedoBase XL (SDXL)"],
             "r2": True,
         }
         headers_sh = {"apikey": os.getenv("STABLE_HORDE_API_KEY", "0000000000"), "Client-Agent": "InkForge:1.0:studio"}
@@ -9715,8 +9965,8 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
             sub = await client.post("https://stablehorde.net/api/v2/generate/async", json=horde_payload, headers=headers_sh)
             sub.raise_for_status()
             gen_id = sub.json()["id"]
-            for _ in range(45):
-                await asyncio.sleep(2.5)
+            for _ in range(90):
+                await asyncio.sleep(3.0)
                 chk = await client.get(f"https://stablehorde.net/api/v2/generate/check/{gen_id}", headers=headers_sh)
                 if chk.status_code == 200 and chk.json().get("done"):
                     break
@@ -9741,6 +9991,601 @@ async def _generate_photorealistic_bytes(prompt: str, width: int = 1024, height:
     out = io.BytesIO()
     im.save(out, format="JPEG", quality=92, optimize=True)
     return out.getvalue()
+
+
+_IMAGE_QUEUE_FILE = WORKSPACE_DIR / ".inkforge_image_queue.json"
+_IMAGE_QUEUE_LOCK = threading.Lock()
+
+
+def _load_image_queue() -> List[Dict[str, Any]]:
+    try:
+        if _IMAGE_QUEUE_FILE.exists():
+            data = json.loads(_IMAGE_QUEUE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_image_queue(items: List[Dict[str, Any]]) -> None:
+    try:
+        _IMAGE_QUEUE_FILE.write_text(json.dumps(items[-200:], indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+class EnqueueImageReq(BaseModel):
+    series_id: str = "velvet-and-vice"
+    book_id: str
+    target_rel: str = "assets/cover.jpg"
+    prompt: str
+    width: int = 576
+    height: int = 896
+    label: str = ""
+
+
+async def _enqueue_horde_image(
+    prompt: str,
+    target_path: Path,
+    width: int = 576,
+    height: int = 896,
+    label: str = "",
+    series_id: str = "",
+    book_id: str = "",
+    job_id: str = "",
+) -> Dict[str, Any]:
+    """Submit an image job to Stable Horde asynchronously and persist it — never blocks or times out."""
+    orient_hint = "wide horizontal 16:9 cinematic landscape framing, " if width > height else "vertical 2:3 book cover framing, "
+    sh_w = 896 if width > height else 576
+    sh_h = 512 if width > height else 896
+    payload = {
+        "prompt": f"{orient_hint}{prompt}, photorealistic 35mm film photography, dramatic cinematic lighting, fully clothed ### nsfw, nude, naked, erotic, lingerie, cleavage, topless, bare skin, sensual, cartoon, anime, text, watermark, logo, signature, blurry, deformed",
+        "nsfw": False,
+        "censor_nsfw": True,
+        "params": {"sampler_name": "k_dpmpp_2m", "cfg_scale": 7.0, "steps": 24, "width": sh_w, "height": sh_h, "n": 1},
+        "models": ["AbsoluteReality", "Deliberate", "AlbedoBase XL (SDXL)"],
+        "r2": True,
+    }
+    headers = {"apikey": os.getenv("STABLE_HORDE_API_KEY", "0000000000"), "Client-Agent": "InkForge:1.0:studio"}
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        sub = await client.post("https://stablehorde.net/api/v2/generate/async", json=payload, headers=headers)
+        sub.raise_for_status()
+        gen_id = sub.json()["id"]
+    item = {
+        "id": uuid.uuid4().hex[:12],
+        "gen_id": gen_id,
+        "job_id": job_id,
+        "series_id": series_id,
+        "book_id": book_id,
+        "target_path": str(target_path),
+        "label": label or target_path.name,
+        "status": "queued",
+        "queue_position": None,
+        "wait_time": None,
+        "error": None,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    with _IMAGE_QUEUE_LOCK:
+        q = _load_image_queue()
+        q.append(item)
+        _save_image_queue(q)
+    return item
+
+
+async def _image_queue_poller_loop() -> None:
+    """Background poller (every 30s) completing Stable Horde async image jobs across restarts."""
+    from PIL import Image
+
+    while True:
+        await asyncio.sleep(30)
+        with _IMAGE_QUEUE_LOCK:
+            q = _load_image_queue()
+        pending = [it for it in q if it.get("status") == "queued" and it.get("gen_id")]
+        if not pending:
+            continue
+        headers = {"apikey": os.getenv("STABLE_HORDE_API_KEY", "0000000000"), "Client-Agent": "InkForge:1.0:studio"}
+        changed = False
+        rebuild_needed = False
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            for it in pending:
+                gid = it["gen_id"]
+                try:
+                    chk = await client.get(f"https://stablehorde.net/api/v2/generate/check/{gid}", headers=headers)
+                    if chk.status_code == 404:
+                        it["status"] = "error"
+                        it["error"] = "Expired on Stable Horde queue"
+                        changed = True
+                        continue
+                    if chk.status_code != 200:
+                        continue
+                    cj = chk.json()
+                    it["queue_position"] = cj.get("queue_position")
+                    it["wait_time"] = cj.get("wait_time")
+                    changed = True
+                    jid = it.get("job_id")
+                    if jid and jid in AUGMENT_JOBS and not cj.get("done"):
+                        pos = cj.get("queue_position")
+                        wt = int(cj.get("wait_time") or 0)
+                        AUGMENT_JOBS[jid]["progress"] = f"Async Horde Queue · pos #{pos} · ~{max(1, wt // 60)}m ETA ({it.get('label')})"
+                    if cj.get("faulted"):
+                        it["status"] = "error"
+                        it["error"] = "Stable Horde generation faulted"
+                        if jid and jid in AUGMENT_JOBS:
+                            AUGMENT_JOBS[jid].update(status="error", progress="Failed", error=it["error"])
+                        continue
+                    if cj.get("done"):
+                        st = await client.get(f"https://stablehorde.net/api/v2/generate/status/{gid}", headers=headers)
+                        st.raise_for_status()
+                        gens = st.json().get("generations") or []
+                        if not gens or not gens[0].get("img"):
+                            it["status"] = "error"
+                            it["error"] = "No image returned by Stable Horde"
+                            continue
+                        img_ref = gens[0]["img"]
+                        if img_ref.startswith("http"):
+                            dl = await client.get(img_ref, follow_redirects=True)
+                            dl.raise_for_status()
+                            raw = dl.content
+                        else:
+                            import base64
+                            raw = base64.b64decode(img_ref)
+                        im = Image.open(io.BytesIO(raw)).convert("RGB")
+                        out = io.BytesIO()
+                        im.save(out, format="JPEG", quality=92, optimize=True)
+                        tp = Path(it["target_path"])
+                        tp.parent.mkdir(parents=True, exist_ok=True)
+                        tp.write_bytes(out.getvalue())
+                        it["status"] = "done"
+                        it["completed_at"] = datetime.utcnow().isoformat() + "Z"
+                        if tp.name.startswith("cover."):
+                            rebuild_needed = True
+                        if jid and jid in AUGMENT_JOBS:
+                            AUGMENT_JOBS[jid].update(status="done", progress="Async Image Complete!", summary=f"Saved {tp.name} ({len(out.getvalue()):,} B)")
+                        print(f"[inkforge-images] Saved async image: {tp}")
+                except Exception as e:
+                    print(f"[inkforge-images] Poll warning ({gid}): {e}")
+        if changed:
+            with _IMAGE_QUEUE_LOCK:
+                _save_image_queue(q)
+            _save_persisted_jobs()
+        if rebuild_needed:
+            try:
+                await asyncio.to_thread(rebuild_published_snapshot)
+            except Exception as e:
+                print(f"[inkforge-images] Snapshot rebuild warning: {e}")
+
+
+@app.get("/api/images/queue")
+def list_image_queue():
+    items = _load_image_queue()
+    return {
+        "queued": sum(1 for i in items if i.get("status") == "queued"),
+        "done": sum(1 for i in items if i.get("status") == "done"),
+        "error": sum(1 for i in items if i.get("status") == "error"),
+        "items": list(reversed(items[-50:])),
+    }
+
+
+@app.post("/api/images/enqueue")
+async def enqueue_image(req: EnqueueImageReq):
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    tp = safe_subpath(b_dir, req.target_rel)
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "action": "async_image",
+        "title": f"Async Image: {req.label or tp.name}",
+        "target": "image_queue",
+        "status": "running",
+        "progress": "Submitting to Stable Horde async queue...",
+        "summary": "",
+        "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    item = await _enqueue_horde_image(
+        req.prompt, tp, req.width, req.height, req.label or tp.name, req.series_id, req.book_id, job_id
+    )
+    AUGMENT_JOBS[job_id]["progress"] = f"Queued on Stable Horde (id: {item['gen_id'][:8]}) — polling in background"
+    _save_persisted_jobs()
+    return {"job_id": job_id, "queue_item": item}
+
+
+class KaggleExportReq(BaseModel):
+    series_id: str = "velvet-and-vice"
+    book_id: str
+    include_chapters: bool = True
+    only_missing: bool = True
+
+
+@app.post("/api/batch/kaggle/export")
+def export_kaggle_batch(req: KaggleExportReq):
+    """Export a self-contained batch_manifest.json of cover + chapter prompts for a Kaggle 2xT4 GPU notebook."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, f"Book not found: {req.series_id}/{req.book_id}")
+    out_f = b_dir / "outline.md"
+    bmeta, _ = parse_frontmatter(out_f.read_text(encoding="utf-8", errors="ignore")) if out_f.exists() else ({}, "")
+    title = str(bmeta.get("title") or req.book_id)
+    genre = str(bmeta.get("genre") or "contemporary British fiction")
+    setting = str(bmeta.get("primary_setting") or "London, UK")
+
+    tasks: List[Dict[str, Any]] = []
+    has_cover = (b_dir / "assets/cover.jpg").exists() or (b_dir / "assets/cover.png").exists()
+    if not (req.only_missing and has_cover):
+        tasks.append({
+            "kind": "cover",
+            "out_rel": "cover.jpg",
+            "width": 768,
+            "height": 1152,
+            "prompt": (
+                f"editorial photorealistic 35mm film book cover photograph for '{title}', "
+                f"{genre}, set in {setting}, moody cinematic lighting, shallow depth of field, "
+                "tasteful atmospheric composition, no text, no title, no watermark, no logo"
+            ),
+        })
+    if req.include_chapters:
+        ch_dir = b_dir / "chapters"
+        if ch_dir.exists():
+            for ch in sorted(ch_dir.glob("*.md")):
+                existing = (b_dir / "assets/chapters" / f"{ch.stem}.jpg").exists() or (b_dir / "assets/chapters" / f"{ch.stem}.png").exists()
+                if req.only_missing and existing:
+                    continue
+                cmeta, _ = parse_frontmatter(ch.read_text(encoding="utf-8", errors="ignore"))
+                ctitle = str(cmeta.get("title") or ch.stem)
+                cset = str(cmeta.get("setting") or setting)
+                ctone = str(cmeta.get("tone") or genre)
+                tasks.append({
+                    "kind": "chapter",
+                    "out_rel": f"chapters/{ch.stem}.jpg",
+                    "width": 1024,
+                    "height": 576,
+                    "prompt": (
+                        f"wide horizontal 16:9 photorealistic 35mm film scene for chapter '{ctitle}', "
+                        f"set in {cset}, mood: {ctone}, dramatic natural lighting, shallow depth of field, "
+                        "tasteful atmospheric British interior/location photography, no text, no watermark"
+                    ),
+                })
+
+    k_dir = PUBLISHED_DIR / "kaggle" / req.book_id
+    k_dir.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "schema": "inkforge-kaggle-batch-v1",
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "title": title,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+        "task_count": len(tasks),
+        "tasks": tasks,
+    }
+    mf_path = k_dir / "batch_manifest.json"
+    mf_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return {
+        "ok": True,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "task_count": len(tasks),
+        "manifest_path": str(mf_path),
+        "download_url": f"/api/batch/kaggle/manifest/{req.book_id}",
+    }
+
+
+@app.get("/api/batch/kaggle/manifest/{book_id}")
+def download_kaggle_manifest(book_id: str):
+    mf_path = safe_subpath(PUBLISHED_DIR / "kaggle", f"{book_id}/batch_manifest.json")
+    if not mf_path.exists():
+        raise HTTPException(404, "Batch manifest not found — run POST /api/batch/kaggle/export first")
+    return FileResponse(mf_path, media_type="application/json", filename=f"{book_id}-batch_manifest.json")
+
+
+@app.post("/api/batch/kaggle/import")
+async def import_kaggle_batch(
+    series_id: str = Form(...),
+    book_id: str = Form(...),
+    file: UploadFile = File(...),
+):
+    """Upload outputs.zip from a Kaggle batch run to install cover/chapters/audio and republish."""
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    if not b_dir.exists():
+        raise HTTPException(404, f"Book not found: {series_id}/{book_id}")
+    raw = await file.read()
+    installed: List[str] = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = info.filename.replace("\\", "/").lstrip("/")
+            if ".." in rel.split("/"):
+                continue
+            ext = Path(rel).suffix.lower()
+            data = zf.read(info)
+            if rel in ("cover.jpg", "cover.jpeg", "cover.png") and ext in {".jpg", ".jpeg", ".png"}:
+                dest = b_dir / "assets" / f"cover{'.png' if ext == '.png' else '.jpg'}"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"assets/{dest.name}")
+            elif rel.startswith("chapters/") and ext in {".jpg", ".jpeg", ".png", ".webp"}:
+                dest = b_dir / "assets" / "chapters" / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"assets/chapters/{dest.name}")
+            elif rel.startswith("audio/") and ext == ".mp3":
+                dest = PUBLISHED_AUDIO_DIR / series_id / book_id / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"audio/{dest.name}")
+    if installed:
+        await asyncio.to_thread(rebuild_published_snapshot)
+    return {"ok": True, "installed_count": len(installed), "installed": installed}
+
+
+_KAGGLE_JOBS_FILE = WORKSPACE_DIR / ".inkforge_kaggle_jobs.json"
+_KAGGLE_JOBS_LOCK = threading.Lock()
+
+
+def _kaggle_headers() -> Tuple[str, Dict[str, str]]:
+    user = os.getenv("KAGGLE_USERNAME", "").strip()
+    key = os.getenv("KAGGLE_KEY", "").strip()
+    tok = os.getenv("KAGGLE_API_TOKEN", "").strip()
+    if user and key:
+        import base64
+        b64 = base64.b64encode(f"{user}:{key}".encode()).decode()
+        return user, {"Authorization": f"Basic {b64}", "User-Agent": "InkForge/1.0"}
+    if user and tok:
+        return user, {"Authorization": f"Bearer {tok}", "User-Agent": "InkForge/1.0"}
+    raise HTTPException(400, "KAGGLE_USERNAME and KAGGLE_KEY (or KAGGLE_API_TOKEN) must be configured in .env")
+
+
+def _load_kaggle_jobs() -> List[Dict[str, Any]]:
+    try:
+        if _KAGGLE_JOBS_FILE.exists():
+            data = json.loads(_KAGGLE_JOBS_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return data
+    except Exception:
+        pass
+    return []
+
+
+def _save_kaggle_jobs(items: List[Dict[str, Any]]) -> None:
+    try:
+        _KAGGLE_JOBS_FILE.write_text(json.dumps(items[-100:], indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _build_kaggle_kernel_script(manifest: Dict[str, Any]) -> str:
+    manifest_json = json.dumps(manifest)
+    return f'''import json, os, zipfile
+from pathlib import Path
+
+os.system("pip install -q diffusers transformers accelerate safetensors pillow")
+
+import torch
+from diffusers import StableDiffusionXLPipeline, DPMSolverMultistepScheduler
+
+manifest = json.loads({manifest_json!r})
+tasks = manifest.get("tasks", [])
+print(f"InkForge Kaggle GPU batch: {{len(tasks)}} tasks for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
+
+pipe = StableDiffusionXLPipeline.from_pretrained(
+    "stabilityai/stable-diffusion-xl-base-1.0",
+    torch_dtype=torch.float16,
+    use_safetensors=True,
+    variant="fp16",
+)
+pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)
+pipe.to("cuda")
+pipe.enable_attention_slicing()
+
+out_root = Path("/kaggle/working/batch_out")
+out_root.mkdir(parents=True, exist_ok=True)
+neg = (
+    "text, title, watermark, logo, signature, blurry, lowres, deformed, bad anatomy, "
+    "cartoon, anime, 3d render, cgi, explicit nudity"
+)
+
+for idx, t in enumerate(tasks, start=1):
+    dest = out_root / t["out_rel"]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    w, h = int(t.get("width", 1024)), int(t.get("height", 576))
+    print(f"[{{idx}}/{{len(tasks)}}] {{t['out_rel']}} ({{w}}x{{h}})")
+    img = pipe(prompt=t["prompt"], negative_prompt=neg, width=w, height=h, num_inference_steps=26, guidance_scale=6.5).images[0]
+    img.convert("RGB").save(dest, format="JPEG", quality=92, optimize=True)
+
+zip_path = Path("/kaggle/working/outputs.zip")
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for f in sorted(out_root.rglob("*")):
+        if f.is_file():
+            zf.write(f, f.relative_to(out_root).as_posix())
+print(f"DONE: {{zip_path}} ({{zip_path.stat().st_size:,}} B)")
+'''
+
+
+def _install_kaggle_zip(series_id: str, book_id: str, raw: bytes) -> List[str]:
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    installed: List[str] = []
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = info.filename.replace("\\", "/").lstrip("/")
+            if ".." in rel.split("/"):
+                continue
+            ext = Path(rel).suffix.lower()
+            data = zf.read(info)
+            if rel in ("cover.jpg", "cover.jpeg", "cover.png") and ext in {".jpg", ".jpeg", ".png"}:
+                dest = b_dir / "assets" / f"cover{'.png' if ext == '.png' else '.jpg'}"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"assets/{dest.name}")
+            elif rel.startswith("chapters/") and ext in {".jpg", ".jpeg", ".png", ".webp"}:
+                dest = b_dir / "assets" / "chapters" / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"assets/chapters/{dest.name}")
+            elif rel.startswith("audio/") and ext == ".mp3":
+                dest = PUBLISHED_AUDIO_DIR / series_id / book_id / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"audio/{dest.name}")
+    return installed
+
+
+@app.post("/api/batch/kaggle/run")
+async def run_kaggle_batch(req: KaggleExportReq):
+    """Export manifest, push a private GPU kernel to Kaggle, and poll/import outputs automatically."""
+    user, headers = _kaggle_headers()
+    exp = export_kaggle_batch(req)
+    mf = json.loads(Path(exp["manifest_path"]).read_text(encoding="utf-8"))
+    if not mf.get("tasks"):
+        return {"ok": True, "skipped": "No missing cover or chapter images to generate", "task_count": 0}
+
+    short_book = slugify(req.book_id)[:34].rstrip("-")
+    kernel_slug = f"inkforge-{short_book}-media"
+    full_slug = f"{user}/{kernel_slug}"
+    script_src = _build_kaggle_kernel_script(mf)
+    push_payload = {
+        "slug": full_slug,
+        "newTitle": f"InkForge Media {req.book_id}",
+        "text": script_src,
+        "language": "python",
+        "kernelType": "script",
+        "isPrivate": True,
+        "enableGpu": True,
+        "enableInternet": True,
+        "datasetDataSources": [],
+        "competitionDataSources": [],
+        "kernelDataSources": [],
+        "categoryIds": [],
+    }
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        r = await client.post("https://www.kaggle.com/api/v1/kernels/push", json=push_payload, headers=headers)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Kaggle push failed ({r.status_code}): {r.text[:400]}")
+        push_res = r.json()
+        if push_res.get("hasError") or push_res.get("error"):
+            raise HTTPException(409, f"Kaggle rejected notebook run: {push_res.get('error') or push_res.get('errorNullable')}")
+
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "action": "kaggle_batch",
+        "title": f"Kaggle GPU Media: {req.book_id}",
+        "target": "kaggle",
+        "status": "running",
+        "progress": f"Pushed {len(mf['tasks'])} tasks to Kaggle GPU ({full_slug})...",
+        "summary": "",
+        "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    k_item = {
+        "job_id": job_id,
+        "user": user,
+        "kernel_slug": kernel_slug,
+        "full_slug": full_slug,
+        "url": push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}",
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "task_count": len(mf["tasks"]),
+        "status": "running",
+        "kaggle_status": "queued",
+        "installed_count": 0,
+        "error": None,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    with _KAGGLE_JOBS_LOCK:
+        jobs = _load_kaggle_jobs()
+        jobs.append(k_item)
+        _save_kaggle_jobs(jobs)
+    _save_persisted_jobs()
+    return {"ok": True, "job_id": job_id, "kaggle": k_item}
+
+
+@app.get("/api/batch/kaggle/jobs")
+def list_kaggle_jobs():
+    return {"jobs": list(reversed(_load_kaggle_jobs()[-50:]))}
+
+
+async def _kaggle_poller_loop() -> None:
+    """Poll running Kaggle GPU kernels every 45s; auto-download outputs.zip & republish on completion."""
+    while True:
+        await asyncio.sleep(45)
+        try:
+            user, headers = _kaggle_headers()
+        except HTTPException:
+            continue
+        with _KAGGLE_JOBS_LOCK:
+            jobs = _load_kaggle_jobs()
+        active = [j for j in jobs if j.get("status") == "running" and j.get("kernel_slug")]
+        if not active:
+            continue
+        changed = False
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            for kj in active:
+                slug = kj["kernel_slug"]
+                jid = kj.get("job_id")
+                try:
+                    sr = await client.get(
+                        "https://www.kaggle.com/api/v1/kernels/status",
+                        params={"userName": kj.get("user", user), "kernelSlug": slug},
+                        headers=headers,
+                    )
+                    if sr.status_code != 200:
+                        continue
+                    sj = sr.json()
+                    k_st = str(sj.get("status") or "").lower()
+                    kj["kaggle_status"] = k_st
+                    changed = True
+                    if jid and jid in AUGMENT_JOBS:
+                        AUGMENT_JOBS[jid]["progress"] = f"Kaggle GPU ({kj['task_count']} imgs): {k_st.upper()} · {kj.get('url', '')}"
+                    if k_st in ("error", "cancelacknowledged", "cancelled"):
+                        kj["status"] = "error"
+                        kj["error"] = sj.get("failureMessage") or f"Kaggle status: {k_st}"
+                        if jid and jid in AUGMENT_JOBS:
+                            AUGMENT_JOBS[jid].update(status="error", progress="Failed", error=kj["error"])
+                    elif k_st == "complete":
+                        out_r = await client.get(
+                            "https://www.kaggle.com/api/v1/kernels/output",
+                            params={"userName": kj.get("user", user), "kernelSlug": slug},
+                            headers=headers,
+                        )
+                        out_r.raise_for_status()
+                        files = out_r.json().get("files") or []
+                        zip_file = next((f for f in files if str(f.get("fileName", "")).endswith("outputs.zip")), None)
+                        if not zip_file or not zip_file.get("url"):
+                            kj["status"] = "error"
+                            kj["error"] = f"outputs.zip missing in Kaggle output ({len(files)} files)"
+                            if jid and jid in AUGMENT_JOBS:
+                                AUGMENT_JOBS[jid].update(status="error", progress="Failed", error=kj["error"])
+                            continue
+                        dl = await client.get(zip_file["url"], follow_redirects=True, timeout=180.0)
+                        dl.raise_for_status()
+                        installed = _install_kaggle_zip(kj["series_id"], kj["book_id"], dl.content)
+                        kj["status"] = "done"
+                        kj["installed_count"] = len(installed)
+                        kj["completed_at"] = datetime.utcnow().isoformat() + "Z"
+                        if installed:
+                            await asyncio.to_thread(rebuild_published_snapshot)
+                        if jid and jid in AUGMENT_JOBS:
+                            AUGMENT_JOBS[jid].update(
+                                status="done",
+                                progress=f"Installed {len(installed)} Kaggle GPU assets & republished!",
+                                summary="\n".join(installed[:40]),
+                            )
+                        print(f"[inkforge-kaggle] Installed {len(installed)} assets for {kj['book_id']}")
+                except Exception as e:
+                    print(f"[inkforge-kaggle] Poll warning ({slug}): {e}")
+        if changed:
+            with _KAGGLE_JOBS_LOCK:
+                _save_kaggle_jobs(jobs)
+            _save_persisted_jobs()
 
 
 @app.get("/api/images/list")
@@ -10007,9 +10852,21 @@ async def start_single_image_job(req: GenerateImageReq):
 @app.post("/api/images/generate-book-pack")
 async def start_visual_pack(req: VisualPackReq):
     _assert_research_complete("Visual Pack Generation")
+    for existing in AUGMENT_JOBS.values():
+        if (
+            existing.get("status") == "running"
+            and existing.get("target") == "visual_pack"
+            and existing.get("series_id") == req.series_id
+            and existing.get("book_id") == req.book_id
+            and existing.get("job_id") not in CANCELLED_JOBS
+        ):
+            return {"job_id": existing["job_id"], "status": "running", "deduplicated": True}
     job_id = uuid.uuid4().hex[:12]
     AUGMENT_JOBS[job_id] = {
         "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": req.book_id,
+        "action": "visual_pack_book",
         "title": f"Visual Pack: {req.book_id}",
         "target": "visual_pack",
         "status": "running",
@@ -10017,7 +10874,10 @@ async def start_visual_pack(req: VisualPackReq):
         "thoughts": [],
         "summary": "",
         "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
     }
+    _save_persisted_jobs()
     asyncio.create_task(_run_visual_pack_job(job_id, req))
     return {"job_id": job_id, "status": "running"}
 

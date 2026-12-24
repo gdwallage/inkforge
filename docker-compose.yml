@@ -21,10 +21,21 @@ services:
     - VIBEVOICE_BASE_URL=${VIBEVOICE_BASE_URL:-http://vibevoice:8881/v1}
     - VIBEVOICE_GPU_URL=${VIBEVOICE_GPU_URL:-http://192.168.1.5:8881/v1}
     - AUDIOBOOKS_DIR=${AUDIOBOOKS_DIR:-/srv/audiobooks}
+    - STABLE_HORDE_API_KEY=${STABLE_HORDE_API_KEY:-0000000000}
+    - KAGGLE_USERNAME=${KAGGLE_USERNAME:-}
+    - KAGGLE_KEY=${KAGGLE_KEY:-}
+    - KAGGLE_API_TOKEN=${KAGGLE_API_TOKEN:-}
     volumes:
     - /opt/docker-stacks/inkforge:/workspace
     - /srv/media:/srv/media:ro
     - /srv/media/audiobooks:/srv/audiobooks
+    - /opt/docker-stacks/inkforge/app/studio-api/app/main.py:/app/app/main.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/app/workspace.py:/app/app/workspace.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/app/db.py:/app/app/db.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/app/publisher.py:/app/app/publisher.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/app/sanitizer.py:/app/app/sanitizer.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/app/substack.py:/app/app/substack.py:ro
+    - /opt/docker-stacks/inkforge/app/studio-api/static/app.js:/app/static/app.js:ro
     networks:
     - zone_internal
     - zone_dmz
@@ -33,9 +44,9 @@ services:
       - CMD-SHELL
       - curl -sf http://127.0.0.1:8000/health || exit 1
       interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 15s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
     deploy:
       replicas: 1
       placement:
@@ -70,6 +81,7 @@ services:
     - MEDIA_DIR=/srv/media
     volumes:
     - /srv/media:/srv/media:ro
+    - /opt/docker-stacks/inkforge/app/media-worker/worker.py:/app/worker.py:ro
     networks:
     - zone_internal
     deploy:
@@ -108,7 +120,8 @@ services:
     - NVIDIA_DRIVER_CAPABILITIES=all
     - MEDIA_DIR=/srv/media
     volumes:
-    - /srv/media:/srv/media:ro
+    - /srv/media:/srv/media:rw
+    - /opt/docker-stacks/inkforge/app/media-worker/worker.py:/app/worker.py:ro
     - whisper_cache:/root/.cache/huggingface
     networks:
     - zone_internal
@@ -146,9 +159,9 @@ services:
       - CMD-SHELL
       - python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')" || exit 1
       interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      timeout: 15s
+      retries: 5
+      start_period: 90s
     deploy:
       replicas: 1
       placement:

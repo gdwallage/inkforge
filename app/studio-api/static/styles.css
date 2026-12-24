@@ -537,6 +537,7 @@ th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; }
   .item-card { padding: 14px 16px; background: var(--surface); }
 
   .detail-pane { padding: 16px 14px; display: none; background: var(--bg); }
+  #view-visuals > .detail-pane { display: flex; }
   .author-main { padding: 12px; display: none; background: var(--bg); }
 
   body.mobile-detail .list-pane { display: none; }

@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,10 +34,14 @@ def dump_frontmatter(meta: Dict[str, Any], body: str) -> str:
     return f"---\n{fm}\n---\n\n{body.lstrip()}"
 
 
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", flags=re.DOTALL)
+_WORD_TOKEN_RE = re.compile(r"\b[\w'-]+\b")
+
+
 def word_count(text: str) -> int:
     # Strip HTML comments before counting words
-    cleaned = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
-    return len(re.findall(r"\b[\w'-]+\b", cleaned))
+    cleaned = _HTML_COMMENT_RE.sub("", text)
+    return len(_WORD_TOKEN_RE.findall(cleaned))
 
 
 def safe_subpath(base: Path, rel: str) -> Path:
@@ -56,7 +61,14 @@ EXCLUDED_VENDOR_SKILLS = {
 }
 
 
-def discover_skills() -> List[Dict[str, Any]]:
+_SKILLS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_SKILLS_CACHE_TTL = float(os.getenv("SKILLS_CACHE_TTL", "60"))
+
+
+def discover_skills(force_refresh: bool = False) -> List[Dict[str, Any]]:
+    now = time.time()
+    if not force_refresh and _SKILLS_CACHE["data"] is not None and (now - float(_SKILLS_CACHE["ts"])) < _SKILLS_CACHE_TTL:
+        return _SKILLS_CACHE["data"]
     skills: List[Dict[str, Any]] = []
     if not SKILLS_DIR.exists():
         return skills
@@ -100,6 +112,8 @@ def discover_skills() -> List[Dict[str, Any]]:
             "content": raw,
             "body": body,
         })
+    _SKILLS_CACHE["ts"] = time.time()
+    _SKILLS_CACHE["data"] = skills
     return skills
 
 
@@ -131,13 +145,17 @@ US_PATTERNS = [
 ]
 
 
+_COMPILED_SLOP_PATTERNS = [(re.compile(p, flags=re.IGNORECASE), label) for p, label in SLOP_PATTERNS]
+_COMPILED_US_PATTERNS = [(re.compile(p), label) for p, label in US_PATTERNS]
+
+
 def lint_prose(text: str) -> Dict[str, Any]:
     findings = []
-    for pattern, label in SLOP_PATTERNS:
-        for m in re.finditer(pattern, text, flags=re.IGNORECASE):
+    for regex, label in _COMPILED_SLOP_PATTERNS:
+        for m in regex.finditer(text):
             findings.append({"category": "slop", "match": m.group(0), "note": label})
-    for pattern, label in US_PATTERNS:
-        for m in re.finditer(pattern, text):
+    for regex, label in _COMPILED_US_PATTERNS:
+        for m in regex.finditer(text):
             findings.append({"category": "uk-voice", "match": m.group(0), "note": label})
     wc = max(word_count(text), 1)
     score = max(0, 100 - len(findings) * 6)

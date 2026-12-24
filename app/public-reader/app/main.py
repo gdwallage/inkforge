@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import os
 from pathlib import Path
@@ -7,17 +8,45 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from xml.sax.saxutils import escape as xml_escape
 
+
+def _h(s: Any) -> str:
+    return html_lib.escape(str(s or ""), quote=True)
+
+
+def _page_shell(title: str, body_html: str, breadcrumbs: str = "") -> str:
+    crumb_bar = f'<nav style="font-family:-apple-system,sans-serif;font-size:0.84rem;color:var(--muted);margin-bottom:18px;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">{breadcrumbs}</nav>' if breadcrumbs else ""
+    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{_h(title)} — {_h(SITE_TITLE)}</title>{BASE_STYLE}</head><body>
+    <header>
+      <a href="/" style="font-size:1.18rem;font-weight:700;letter-spacing:0.02em;color:var(--text);">{_h(SITE_TITLE)}</a>
+      <div class="controls">
+        <a href="/feed.xml" style="font-size:0.82rem;align-self:center;margin-right:6px;">RSS</a>
+        <button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button>
+      </div>
+    </header>
+    <main>{crumb_bar}{body_html}</main></body></html>"""
+
 PUBLISHED_DIR = Path(os.getenv("PUBLISHED_DIR", "/published"))
 SITE_TITLE = os.getenv("PUBLIC_SITE_TITLE", "InkForge Books")
 
 app = FastAPI(title="InkForge Public Reader", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+_CATALOG_CACHE: Dict[str, Any] = {"mtime_ns": -1, "data": None}
+_BOOK_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
 def load_catalog() -> Dict[str, Any]:
     cat_file = PUBLISHED_DIR / "catalog.json"
     if not cat_file.exists():
         return {"updated_at": None, "books": []}
-    return json.loads(cat_file.read_text(encoding="utf-8"))
+    mtime_ns = cat_file.stat().st_mtime_ns
+    if _CATALOG_CACHE["data"] is not None and _CATALOG_CACHE["mtime_ns"] == mtime_ns:
+        return _CATALOG_CACHE["data"]
+    data = json.loads(cat_file.read_text(encoding="utf-8"))
+    _CATALOG_CACHE["mtime_ns"] = mtime_ns
+    _CATALOG_CACHE["data"] = data
+    return data
 
 
 def load_book(book_id: str) -> Dict[str, Any]:
@@ -25,7 +54,13 @@ def load_book(book_id: str) -> Dict[str, Any]:
     book_file = PUBLISHED_DIR / "books" / f"{safe_id}.json"
     if not book_file.exists():
         raise HTTPException(404, "Book not found")
-    return json.loads(book_file.read_text(encoding="utf-8"))
+    mtime_ns = book_file.stat().st_mtime_ns
+    cached = _BOOK_CACHE.get(safe_id)
+    if cached is not None and cached["mtime_ns"] == mtime_ns:
+        return cached["data"]
+    data = json.loads(book_file.read_text(encoding="utf-8"))
+    _BOOK_CACHE[safe_id] = {"mtime_ns": mtime_ns, "data": data}
+    return data
 
 
 BASE_STYLE = """
@@ -75,105 +110,119 @@ def home():
     books = cat.get("books", [])
 
     author_cards = "".join(f"""
-      <div class="card" style="display:flex;gap:16px;align-items:flex-start;cursor:pointer;" onclick="filterBy('author','{a['pen_name']}')">
-        {f'<img src="{a["avatar_url"]}" alt="{a["pen_name"]}" style="width:68px;height:68px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;" />' if a.get('avatar_url') else f'<div style="width:68px;height:68px;border-radius:50%;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:1.4rem;font-weight:700;flex-shrink:0;">{a["pen_name"][:1]}</div>'}
-        <div style="min-width:0;">
+      <a class="card" href="/author/{_h(a['id'])}" style="display:flex;gap:18px;align-items:flex-start;color:inherit;">
+        {f'<img src="{_h(a["avatar_url"])}" alt="{_h(a["pen_name"])}" style="width:76px;height:76px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;" />' if a.get('avatar_url') else f'<div style="width:76px;height:76px;border-radius:50%;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:1.5rem;font-weight:700;flex-shrink:0;">{_h(a["pen_name"][:1])}</div>'}
+        <div style="min-width:0;flex:1;">
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <strong style="font-size:1.1rem;">{a['pen_name']}</strong>
-            {f'<span class="tag">{a["location"]}</span>' if a.get('location') else ''}
+            <strong style="font-size:1.22rem;">{_h(a['pen_name'])}</strong>
+            {f'<span class="tag">{_h(a["location"])}</span>' if a.get('location') else ''}
           </div>
-          {f'<div style="color:var(--accent);font-style:italic;font-size:0.86rem;margin:4px 0;">{a["tagline"]}</div>' if a.get('tagline') else ''}
-          <p style="color:var(--muted);font-size:0.86rem;line-height:1.5;margin:6px 0 8px;">{a.get('bio','')}</p>
+          {f'<div style="color:var(--accent);font-style:italic;font-size:0.9rem;margin:6px 0;">{_h(a["tagline"])}</div>' if a.get('tagline') else ''}
+          {f'<p style="color:var(--muted);font-size:0.88rem;line-height:1.55;margin:6px 0 10px;">{_h(a["bio"])}</p>' if a.get('bio') else ''}
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            {"".join(f'<span class="tag">{s.replace("-", " ").title()}</span>' for s in (a.get("linked_series") or []))}
+            <span class="tag">{len(a.get("linked_series") or [])} series</span>
+            <span class="tag">{sum(1 for b in books if str(b.get("author","")).lower() == str(a.get("pen_name","")).lower())} published</span>
           </div>
         </div>
-      </div>""" for a in authors)
+      </a>""" for a in authors)
+
+    body = f"""
+      <div style="margin-bottom:26px;">
+        <h1 style="margin:0 0 6px;font-size:2rem;">Authors</h1>
+        <p style="color:var(--muted);margin:0;font-size:1rem;">Choose an author to browse their series and published books.</p>
+      </div>
+      <div class="authors-grid">{author_cards or '<div class="card"><h3>No authors published yet.</h3></div>'}</div>
+      <p style="margin-top:24px;font-family:-apple-system,sans-serif;font-size:0.82rem;color:var(--muted);">{len(authors)} Authors · {len(series_list)} Series · {len(books)} Published Books</p>
+    """
+    return _page_shell("Authors", body)
+
+
+@app.get("/author/{author_id}", response_class=HTMLResponse)
+def author_page(author_id: str):
+    cat = load_catalog()
+    authors = cat.get("authors", [])
+    a = next((x for x in authors if x.get("id") == author_id), None)
+    if not a:
+        raise HTTPException(404, "Author not found")
+    linked = set(a.get("linked_series") or [])
+    a_series = [s for s in cat.get("series", []) if s.get("series_id") in linked]
 
     series_cards = "".join(f"""
-      <div class="card" style="cursor:pointer;" onclick="filterBy('series','{s['series_id']}')">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-          <small style="color:var(--accent);font-family:-apple-system,sans-serif;font-weight:600;">{s.get('author','')}</small>
-          <span class="tag">{s.get('published_books',0)} published · {s.get('total_books',0)} planned</span>
+      <a class="card" href="/series/{_h(s['series_id'])}" style="display:flex;flex-direction:column;gap:6px;color:inherit;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <strong style="font-size:1.25rem;">{_h(s['title'])}</strong>
+          <span class="tag">{s.get('published_books',0)} published · {s.get('total_books',0)} total</span>
         </div>
-        <h3 style="margin:4px 0 6px;font-size:1.22rem;">{s['title']}</h3>
-        {f'<div style="font-family:-apple-system,sans-serif;font-size:0.78rem;color:var(--muted);margin-bottom:6px;">{s["genre"]}</div>' if s.get('genre') else ''}
-        <p style="color:var(--muted);font-size:0.84rem;line-height:1.5;margin:0;">{s.get('setting','')}</p>
-      </div>""" for s in series_list)
+        {f'<div style="font-family:-apple-system,sans-serif;font-size:0.8rem;color:var(--accent);">{_h(s["genre"])}</div>' if s.get('genre') else ''}
+        {f'<p style="color:var(--muted);font-size:0.88rem;line-height:1.5;margin:4px 0 0;">{_h(s["setting"])}</p>' if s.get('setting') else ''}
+      </a>""" for s in a_series)
 
-    if not books:
-        book_cards = """<div class="card"><h3>Coming Soon</h3><p style="color:var(--muted);">No books have been published yet. Check back soon for upcoming releases.</p></div>"""
+    header = f"""
+      <div class="card" style="display:flex;gap:22px;align-items:flex-start;flex-wrap:wrap;margin-bottom:26px;">
+        {f'<img src="{_h(a["avatar_url"])}" alt="{_h(a["pen_name"])}" style="width:110px;height:110px;border-radius:50%;object-fit:cover;border:2px solid var(--accent);flex-shrink:0;" />' if a.get('avatar_url') else ''}
+        <div style="flex:1;min-width:220px;">
+          <h1 style="margin:0 0 6px;font-size:1.9rem;">{_h(a['pen_name'])}</h1>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            {f'<span class="tag">{_h(a["location"])}</span>' if a.get('location') else ''}
+            {f'<span class="tag">Age {_h(a["age"])}</span>' if a.get('age') else ''}
+          </div>
+          {f'<p style="color:var(--accent);font-style:italic;margin:6px 0 10px;">{_h(a["tagline"])}</p>' if a.get('tagline') else ''}
+          {f'<p style="color:var(--muted);line-height:1.6;margin:0;">{_h(a["bio"])}</p>' if a.get('bio') else ''}
+        </div>
+      </div>
+      <div class="section-title">Series by {_h(a['pen_name'])}</div>
+      <div class="series-grid">{series_cards or '<div class="card"><p style="color:var(--muted);">No series linked yet.</p></div>'}</div>
+    """
+    crumbs = f'<a href="/">Authors</a> <span>/</span> <span>{_h(a["pen_name"])}</span>'
+    return _page_shell(a["pen_name"], header, crumbs)
+
+
+@app.get("/series/{series_id}", response_class=HTMLResponse)
+def series_page(series_id: str):
+    cat = load_catalog()
+    s = next((x for x in cat.get("series", []) if x.get("series_id") == series_id), None)
+    if not s:
+        raise HTTPException(404, "Series not found")
+    author_name = str(s.get("author") or "")
+    author_obj = next((a for a in cat.get("authors", []) if str(a.get("pen_name","")).lower() == author_name.lower() or series_id in (a.get("linked_series") or [])), None)
+    s_books = [b for b in cat.get("books", []) if b.get("series_id") == series_id]
+
+    if not s_books:
+        book_cards = """<div class="card"><h3>Coming Soon</h3><p style="color:var(--muted);">No books in this series have been published yet.</p></div>"""
     else:
         book_cards = "".join(f"""
-        <div class="card book-card" data-author="{b.get('author','')}" data-series="{b.get('series_id','')}" data-search="{(b['title'] + ' ' + b.get('author','') + ' ' + b.get('series_title','') + ' ' + b.get('blurb','')).lower().replace('"', '')}" style="display:flex;flex-direction:column;">
-          {f'<a href="/book/{b["book_id"]}"><img src="{b["cover_url"]}" alt="{b["title"]} cover" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;margin-bottom:12px;" /></a>' if b.get('cover_url') else ''}
+        <div class="card book-card" style="display:flex;flex-direction:column;">
+          {f'<a href="/book/{_h(b["book_id"])}"><img src="{_h(b["cover_url"])}" alt="{_h(b["title"])} cover" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:8px;margin-bottom:12px;" /></a>' if b.get('cover_url') else ''}
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')} · {b.get('author','')}</small>
+            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">Book {b.get('book_number',1)}</small>
             {"<span class='badge'>18+ Mature</span>" if b.get('adult_content') else ""}
           </div>
-          <h2 style="margin:8px 0 6px;font-size:1.25rem;line-height:1.3;">{b['title']}</h2>
-          {f'<p style="color:var(--accent);font-style:italic;font-size:0.9rem;margin:2px 0 8px;">{b["jacket_tease"]}</p>' if b.get('jacket_tease') else ''}
-          <p style="color:var(--muted);font-size:0.87rem;line-height:1.55;flex:1;">{b.get('blurb','')}</p>
+          <h2 style="margin:8px 0 6px;font-size:1.25rem;line-height:1.3;">{_h(b['title'])}</h2>
+          {f'<p style="color:var(--accent);font-style:italic;font-size:0.9rem;margin:2px 0 8px;">{_h(b["jacket_tease"])}</p>' if b.get('jacket_tease') else ''}
+          <p style="color:var(--muted);font-size:0.87rem;line-height:1.55;flex:1;">{_h(b.get('blurb',''))}</p>
           <p style="font-size:0.8rem;color:var(--muted);font-family:-apple-system,sans-serif;margin:8px 0 12px;">{b.get('chapter_count',0)} chapters · {b.get('total_words',0):,} words {"· 🎧 Audiobook" if b.get('has_audio') else ""}{" · 🖼️ Illustrated" if b.get('has_images') else ""}</p>
           <div style="display:flex;gap:10px;">
-            <a class="btn" href="/book/{b['book_id']}">Read Now</a>
-            {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>EPUB</a>" if b.get('has_epub') else ""}
+            <a class="btn" href="/book/{_h(b['book_id'])}">Read Now</a>
+            {"<a class='btn' style='background:#334155;' href='" + _h(b['epub_url']) + "'>EPUB</a>" if b.get('has_epub') else ""}
           </div>
-        </div>""" for b in books)
+        </div>""" for b in s_books)
 
-    author_pills = "".join(f"""<button class="pill" data-kind="author" data-val="{a['pen_name']}" onclick="filterBy('author','{a['pen_name']}',this)">{a['pen_name']}</button>""" for a in authors)
-    series_pills = "".join(f"""<button class="pill" data-kind="series" data-val="{s['series_id']}" onclick="filterBy('series','{s['series_id']}',this)">{s['title']}</button>""" for s in series_list)
-
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{SITE_TITLE}</title>{BASE_STYLE}
-    <script>
-      let curFilter = {{ kind: 'all', val: '' }};
-      function applyFilters() {{
-        const q = (document.getElementById('bookSearch')?.value || '').trim().toLowerCase();
-        document.querySelectorAll('.book-card').forEach(el => {{
-          const okKind = curFilter.kind === 'all' || (curFilter.kind === 'author' && el.dataset.author === curFilter.val) || (curFilter.kind === 'series' && el.dataset.series === curFilter.val);
-          const okQ = !q || (el.dataset.search || '').includes(q);
-          el.style.display = (okKind && okQ) ? 'flex' : 'none';
-        }});
-      }}
-      function filterBy(kind, val, btn) {{
-        curFilter = {{ kind, val }};
-        document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
-        if (btn) btn.classList.add('active');
-        else {{
-          const match = Array.from(document.querySelectorAll('.pill')).find(p => p.dataset.kind === kind && p.dataset.val === val);
-          if (match) match.classList.add('active');
-        }}
-        applyFilters();
-        document.getElementById('booksSection')?.scrollIntoView({{ behavior: 'smooth', block: 'start' }});
-      }}
-    </script></head><body>
-    <header>
-      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
-        <strong style="font-size:1.25rem;letter-spacing:0.02em;">{SITE_TITLE}</strong>
-        <span class="tag">{len(authors)} Authors · {len(series_list)} Series · {len(books)} Published</span>
-      </div>
-      <div class="controls">
-        <a href="/feed.xml" style="font-size:0.82rem;align-self:center;margin-right:6px;">RSS</a>
-        <button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button>
-      </div>
-    </header>
-    <main>
+    body = f"""
       <div style="margin-bottom:24px;">
-        <h1 style="margin:0 0 6px;font-size:2rem;">Original Fiction &amp; Serialised Worlds</h1>
-        <p style="color:var(--muted);margin:0;font-size:1rem;">Browse by author, explore ongoing series, or jump straight into published editions.</p>
+        <h1 style="margin:0 0 6px;font-size:2rem;">{_h(s['title'])}</h1>
+        {f'<div style="color:var(--accent);font-family:-apple-system,sans-serif;font-size:0.9rem;margin-bottom:6px;">{_h(s["genre"])}</div>' if s.get('genre') else ''}
+        {f'<p style="color:var(--muted);margin:0;">{_h(s["setting"])}</p>' if s.get('setting') else ''}
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <span class="tag">{len(s_books)} published · {s.get('total_books',0)} total in series</span>
+          {f'<a class="tag" href="/author/{_h(author_obj["id"])}">By {_h(author_obj["pen_name"])}</a>' if author_obj else ''}
+        </div>
       </div>
-      {f'<div class="section-title">Authors</div><div class="authors-grid">{author_cards}</div>' if authors else ''}
-      {f'<div class="section-title">Series</div><div class="series-grid">{series_cards}</div>' if series_list else ''}
-      <div id="booksSection" class="section-title">Published Books</div>
-      <div class="filter-bar">
-        <button class="pill active" data-kind="all" data-val="" onclick="filterBy('all','',this)">All Books ({len(books)})</button>
-        {author_pills}
-        {series_pills}
-        <input id="bookSearch" class="search-inp" type="search" placeholder="Search books, authors, series..." oninput="applyFilters()" />
-      </div>
+      <div class="section-title">Published Books</div>
       <div class="books-grid">{book_cards}</div>
-    </main></body></html>"""
+    """
+    author_crumb = f'<a href="/author/{_h(author_obj["id"])}">{_h(author_obj["pen_name"])}</a> <span>/</span> ' if author_obj else ""
+    crumbs = f'<a href="/">Authors</a> <span>/</span> {author_crumb}<span>{_h(s["title"])}</span>'
+    return _page_shell(s["title"], body, crumbs)
 
 
 @app.get("/book/{book_id}", response_class=HTMLResponse)
@@ -201,26 +250,51 @@ def book_page(book_id: str):
         else ""
     )
 
-    return f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>{b['title']} — {SITE_TITLE}</title>{BASE_STYLE}</head><body>
-    <header><a href="/">← {SITE_TITLE}</a>
-      <div class="controls"><button onclick="setTheme('')">Dark</button><button onclick="setTheme('sepia')">Sepia</button><button onclick="setTheme('light')">Light</button></div>
-    </header>
-    <main class="reader-body">
-      <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;margin-bottom:28px;padding-bottom:24px;border-bottom:1px solid var(--border);">
-        {cover_html}
-        <div style="flex:1;min-width:240px;">
-          <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{b.get('series_title','')} · {b.get('author','')}</small>
-          <h1 style="margin:6px 0 10px;">{b['title']}</h1>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
-            {f"<a class='btn' href='/book/{book_id}/{chapters[0]['slug']}'>Start Reading</a>" if chapters else ""}
-            {"<a class='btn' style='background:#334155;' href='" + b['epub_url'] + "'>Download EPUB</a>" if b.get('has_epub') else ""}
+    cat = load_catalog()
+    author_name = str(b.get("author") or "").strip()
+    author_obj = next(
+        (a for a in cat.get("authors", []) if str(a.get("pen_name") or "").strip().lower() == author_name.lower()),
+        None,
+    )
+    author_bio = str((author_obj or {}).get("bio") or "").strip()
+    author_avatar = (author_obj or {}).get("avatar_url") or ""
+    author_card_html = (
+        f'<div style="margin-top:28px;padding:18px;border:1px solid var(--border);border-radius:12px;background:var(--card);display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;">'
+        + (f'<img src="{_h(author_avatar)}" alt="{_h(author_name)}" style="width:68px;height:68px;border-radius:50%;object-fit:cover;flex-shrink:0;" />' if author_avatar else "")
+        + f'<div style="flex:1;min-width:200px;"><strong style="font-family:-apple-system,sans-serif;font-size:0.78rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent);">About the Author</strong>'
+        + f'<h3 style="margin:4px 0 6px;">' + (f'<a href="/author/{_h(author_obj["id"])}" style="color:var(--text);">{_h(author_name)}</a>' if author_obj else _h(author_name)) + '</h3>'
+        + f'<p style="color:var(--muted);margin:0;font-size:0.95rem;line-height:1.55;">{_h(author_bio)}</p></div></div>'
+        if author_bio
+        else ""
+    )
+    crumbs_parts = ['<a href="/">Authors</a>']
+    if author_obj:
+        crumbs_parts.append(f'<a href="/author/{_h(author_obj["id"])}">{_h(author_obj["pen_name"])}</a>')
+    if b.get("series_id"):
+        crumbs_parts.append(f'<a href="/series/{_h(b["series_id"])}">{_h(b.get("series_title") or b["series_id"])}</a>')
+    crumbs_parts.append(f'<span>{_h(b["title"])}</span>')
+    crumbs_html = " <span>/</span> ".join(crumbs_parts)
+
+    book_body = f"""
+      <div class="reader-body">
+        <div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-start;margin-bottom:28px;padding-bottom:24px;border-bottom:1px solid var(--border);">
+          {cover_html}
+          <div style="flex:1;min-width:240px;">
+            <small style="color:var(--muted);font-family:-apple-system,sans-serif;">{_h(b.get('series_title',''))} · {_h(b.get('author',''))}</small>
+            <h1 style="margin:6px 0 10px;">{_h(b['title'])}</h1>
+            {tease_html}
+            {blurb_html}
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px;">
+              {f"<a class='btn' href='/book/{_h(book_id)}/{_h(chapters[0]['slug'])}'>Start Reading</a>" if chapters else ""}
+              {"<a class='btn' style='background:#334155;' href='" + _h(b['epub_url']) + "'>Download EPUB</a>" if b.get('has_epub') else ""}
+            </div>
           </div>
         </div>
-      </div>
-      <h3>Chapters</h3>
-      {ch_list}
-    </main></body></html>"""
+        <h3>Chapters</h3>
+        {ch_list}
+        {author_card_html}
+      </div>"""
+    return _page_shell(b["title"], book_body, crumbs_html)
 
 
 @app.get("/book/{book_id}/{slug}", response_class=HTMLResponse)
@@ -267,17 +341,19 @@ def chapter_page(book_id: str, slug: str):
 @app.get("/covers/{filename}")
 def get_cover_image(filename: str):
     safe_name = Path(filename).name
-    target = (PUBLISHED_DIR / "covers" / safe_name).resolve()
-    if not str(target).startswith(str((PUBLISHED_DIR / "covers").resolve())) or not target.exists():
+    covers_root = (PUBLISHED_DIR / "covers").resolve()
+    target = (covers_root / safe_name).resolve()
+    if not target.is_relative_to(covers_root) or not target.exists():
         raise HTTPException(404, "Cover not found")
-    return FileResponse(target, media_type="image/jpeg")
+    return FileResponse(target)
 
 
 @app.get("/authors/{filename}")
 def get_author_image(filename: str):
     safe_name = Path(filename).name
-    target = (PUBLISHED_DIR / "authors" / safe_name).resolve()
-    if not str(target).startswith(str((PUBLISHED_DIR / "authors").resolve())) or not target.exists():
+    authors_root = (PUBLISHED_DIR / "authors").resolve()
+    target = (authors_root / safe_name).resolve()
+    if not target.is_relative_to(authors_root) or not target.exists():
         raise HTTPException(404, "Author image not found")
     return FileResponse(target)
 
@@ -286,16 +362,16 @@ def get_author_image(filename: str):
 def get_chapter_image(rel_path: str):
     img_root = (PUBLISHED_DIR / "images").resolve()
     target = (img_root / rel_path).resolve()
-    if not str(target).startswith(str(img_root)) or not target.exists() or not target.is_file():
+    if not target.is_relative_to(img_root) or not target.exists() or not target.is_file():
         raise HTTPException(404, "Image not found")
-    return FileResponse(target, media_type="image/jpeg")
+    return FileResponse(target)
 
 
 @app.get("/audio/{rel_path:path}")
 def stream_audio(rel_path: str):
     audio_root = (PUBLISHED_DIR / "audio").resolve()
     target = (audio_root / rel_path).resolve()
-    if not str(target).startswith(str(audio_root)) or not target.exists() or not target.is_file():
+    if not target.is_relative_to(audio_root) or not target.exists() or not target.is_file():
         raise HTTPException(404, "Audio not found")
     return FileResponse(target, media_type="audio/mpeg", filename=target.name)
 

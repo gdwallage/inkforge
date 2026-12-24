@@ -1,4 +1,3 @@
-import json
 import os
 import re
 import subprocess
@@ -165,24 +164,27 @@ def extract_book_text(path: Path) -> str:
     raise ValueError(f"Unsupported book extension: {ext}")
 
 
+_SRT_TS_RE = re.compile(r"(\d{1,2}:)?(\d{2}):(\d{2})[.,]\d{3}\s*-->")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
 def _parse_srt_or_vtt(raw: str) -> str:
     """Convert SRT/VTT/ASS subtitle text into clean [MM:SS] lines without markup."""
     lines_out = []
     cur_ts = ""
     last_txt = ""
-    ts_re = re.compile(r"(\d{1,2}:)?(\d{2}):(\d{2})[.,]\d{3}\s*-->")
     for raw_line in raw.splitlines():
         line = raw_line.strip()
         if not line or line.isdigit() or line.upper().startswith(("WEBVTT", "KIND:", "LANGUAGE:", "STYLE", "NOTE")):
             continue
-        m = ts_re.search(line)
+        m = _SRT_TS_RE.search(line)
         if m:
             hrs = int(m.group(1)[:-1]) if m.group(1) else 0
             mins = hrs * 60 + int(m.group(2))
             secs = int(m.group(3))
             cur_ts = f"[{mins:02d}:{secs:02d}] "
             continue
-        txt = re.sub(r"<[^>]+>", "", line).replace("&nbsp;", " ").strip()
+        txt = _HTML_TAG_RE.sub("", line).replace("&nbsp;", " ").strip()
         if not txt or txt.lower() == last_txt.lower():
             continue
         last_txt = txt
@@ -290,7 +292,7 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
             "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
             str(wav_path),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
         if proc.returncode != 0:
             # Fallback to plain extraction with corrupt-frame tolerance & no filter reinit
             cmd_plain = [
@@ -317,6 +319,8 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                     raise RuntimeError(f"ffmpeg failed: {proc2.stderr[-500:]}")
 
         model = get_whisper()
+        whisper_lang = os.getenv("WHISPER_LANGUAGE", "en").strip() or None
+        whisper_beam_size = int(os.getenv("WHISPER_BEAM_SIZE", "1"))
         lines = []
         srt_cues: List[tuple[float, float, str]] = []
         last_txt = ""
@@ -335,11 +339,10 @@ def extract_and_transcribe(path: Path) -> tuple[str, float]:
                 audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
                 offset_sec = processed_frames / float(sr)
                 processed_frames += len(audio)
-                lang = os.getenv("WHISPER_LANGUAGE", "en").strip() or None
                 segments, _info = model.transcribe(
                     audio,
-                    language=lang,
-                    beam_size=int(os.getenv("WHISPER_BEAM_SIZE", "1")),
+                    language=whisper_lang,
+                    beam_size=whisper_beam_size,
                     condition_on_previous_text=False,
                     repetition_penalty=1.15,
                     no_repeat_ngram_size=3,

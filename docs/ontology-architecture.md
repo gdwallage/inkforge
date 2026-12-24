@@ -4,10 +4,14 @@
 
 ```text
 +=============================================================================+
-|  LAYER 2 — STORY, PLOTS & SECRETS (Draws ON Layer 1)                        |
-|  • Books & Chapters (book-1..book-5, 120 chapters)                          |
+|  LAYER 2 — STORY, PLOTS, SECRETS & TIMELINES (Draws ON Layer 1)             |
+|  • Books & Chapters (book outlines + chapter manuscripts)                   |
 |  • Plotlines & Story Threads (kb/plotlines/*.md)                            |
-|  • Secrets & Knowledge Asymmetry (kb/secrets/matrix.md — SEC-01..SEC-10)    |
+|  • Secrets & Knowledge Asymmetry (kb/secrets/matrix.md)                     |
+|  • Timelines (chronological pacing linking people, places & plots):         |
+|      - Author Timeline:  authors/<author-id>/timeline.md (birth → present)  |
+|      - Series Timeline:  books/<series-id>/kb/timeline.md (book pacing)     |
+|      - Book Timeline:    books/<series-id>/<book-id>/timeline.md (beats)    |
 |  • Story Links (blackmails, investigates, extorted_at, holds_evidence)      |
 +=============================================================================+
                                       ▲

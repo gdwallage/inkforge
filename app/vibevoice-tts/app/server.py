@@ -14,8 +14,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from pydantic import BaseModel
 from scipy.io import wavfile
-from transformers.cache_utils import DynamicCache
-from transformers.modeling_outputs import BaseModelOutputWithPast
 from vibevoice.modular.modeling_vibevoice_streaming_inference import (
     VibeVoiceStreamingForConditionalGenerationInference,
 )
@@ -41,15 +39,23 @@ _loading: bool = False
 _last_used_at: float = 0.0
 
 
+_VOICES_CACHE: Dict[str, object] = {"mtime_ns": -1, "data": {}}
+
+
 def _discover_voices() -> Dict[str, Path]:
-    out: Dict[str, Path] = {}
     if not VOICES_DIR.exists():
-        return out
+        return {}
+    mtime_ns = VOICES_DIR.stat().st_mtime_ns
+    if _VOICES_CACHE["mtime_ns"] == mtime_ns and _VOICES_CACHE["data"]:
+        return _VOICES_CACHE["data"]  # type: ignore[return-value]
+    out: Dict[str, Path] = {}
     for p in sorted(VOICES_DIR.glob("*.pt")):
         stem = p.stem
         short = stem.split("_")[0].split("-")[-1].lower()
         out[short] = p
         out[stem.lower()] = p
+    _VOICES_CACHE["mtime_ns"] = mtime_ns
+    _VOICES_CACHE["data"] = out
     return out
 
 
@@ -94,24 +100,26 @@ def _ensure_loaded():
 
 
 def _unload_model():
-    global _processor, _model
+    global _processor, _model, _clone_model, _clone_processor
     with _model_lock:
-        if _model is None and _processor is None:
+        if _model is None and _processor is None and _clone_model is None and _clone_processor is None:
             return False
         _model = None
         _processor = None
+        _clone_model = None
+        _clone_processor = None
         _voice_cache.clear()
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        print("Unloaded idle VibeVoice model from memory", flush=True)
+        print("Unloaded idle VibeVoice model(s) from memory", flush=True)
         return True
 
 
 def _idle_reaper_loop():
     while True:
         time.sleep(30)
-        if IDLE_UNLOAD_SECONDS > 0 and _model is not None and _last_used_at > 0:
+        if IDLE_UNLOAD_SECONDS > 0 and (_model is not None or _clone_model is not None) and _last_used_at > 0:
             if (time.monotonic() - _last_used_at) >= IDLE_UNLOAD_SECONDS:
                 _unload_model()
 
@@ -257,10 +265,11 @@ def synthesize(req: SpeechReq):
         if not v_path or not v_path.exists():
             raise HTTPException(404, f"Voice preset not found: {req.voice}")
 
+        cache_key = str(v_path)
         with _model_lock:
-            if v_key not in _voice_cache:
-                _voice_cache[v_key] = torch.load(v_path, map_location=_DEVICE, weights_only=False)
-            cached_prompt = _voice_cache[v_key]
+            if cache_key not in _voice_cache:
+                _voice_cache[cache_key] = torch.load(v_path, map_location=_DEVICE, weights_only=False)
+            cached_prompt = _voice_cache[cache_key]
 
             inputs = _processor.process_input_with_cached_prompt(
                 text=clean_script,

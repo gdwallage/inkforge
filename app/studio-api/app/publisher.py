@@ -1,10 +1,12 @@
+import urllib.parse
 import html as html_lib
 import json
+import mimetypes
 import os
 import re
 import shutil
 import markdown
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from ebooklib import epub
@@ -12,6 +14,45 @@ from fpdf import FPDF
 
 from .workspace import BOOKS_DIR, PUBLISHED_DIR, parse_frontmatter, safe_subpath, word_count
 from .sanitizer import sanitize_prose
+
+_AUTHOR_BIO_RE = re.compile(
+    r"##\s*\d*\.\s*Back of the Book (?:Author )?Bios?[\s\S]*?(?:\n>\s*|\n\n)([^\n#][^\n]+)",
+    re.IGNORECASE,
+)
+
+
+def _extract_author_bio(body: str) -> str:
+    m = _AUTHOR_BIO_RE.search(body)
+    if not m:
+        return ""
+    bio = m.group(1).strip().lstrip(">").strip()
+    bio = re.sub(r"\*\*([^*]+)\*\*", r"\1", bio)
+    bio = re.sub(r"\*([^*]+)\*", r"\1", bio)
+    return bio
+
+
+def _safe_filename_part(s: Any) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|]+', " ", str(s or "").strip())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _format_export_filename(author: str, series_title: str, book_number: Any, title: str, ext: str) -> str:
+    """Audiobookshelf-friendly naming: 'Author - Series 01 - Title.ext'."""
+    try:
+        seq = f"{int(book_number):02d}"
+    except (TypeError, ValueError):
+        seq = "01"
+    a = _safe_filename_part(author) or "Unknown Author"
+    s = _safe_filename_part(series_title) or "Standalone"
+    t = _safe_filename_part(title) or "Untitled"
+    return f"{a} - {s} {seq} - {t}.{ext.lstrip('.')}"
+
+
+def _safe_chapter_sort_key(ch: Dict[str, Any]) -> tuple[int, str]:
+    try:
+        return (int(ch.get("chapter_number") or 999), str(ch.get("slug") or ""))
+    except (TypeError, ValueError):
+        return (999, str(ch.get("slug") or ""))
 
 
 def _find_book_cover(book_dir: Path) -> Optional[Path]:
@@ -90,7 +131,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         c_meta, c_body = parse_frontmatter(ch_file.read_text(encoding="utf-8", errors="ignore"))
                         if not c_meta.get("published", False):
                             continue
-                        clean_body = sanitize_prose(c_body, strip_duplicate_paras=True)
+                        clean_body = sanitize_prose(c_body, strip_duplicate_paras=True, strip_chapter_heading=True)
                         wc = word_count(clean_body)
                         total_words += wc
                         html = markdown.markdown(clean_body, extensions=["extra", "smarty"])
@@ -121,7 +162,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             "markdown": c_body,
                         })
 
-                pub_chapters.sort(key=lambda c: c["chapter_number"])
+                pub_chapters.sort(key=_safe_chapter_sort_key)
 
                 jacket_tease = str(b_meta.get("jacket_tease") or "").strip()
                 blurb = str(b_meta.get("blurb") or "").strip()
@@ -129,7 +170,13 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                 author = _resolve_series_author(series_id, b_meta)
 
                 # Build downloadable EPUB with Cover, Jacket/Synopsis Page, and Chapter Illustrations
-                epub_filename = f"{book_id}.epub"
+                epub_filename = _format_export_filename(
+                    author,
+                    s_meta.get("title", series_id),
+                    b_meta.get("book_number", 1),
+                    b_meta.get("title", book_id),
+                    "epub",
+                )
                 epub_path = exports_dir / epub_filename
                 has_epub = False
                 if pub_chapters:
@@ -140,7 +187,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     book_epub.add_author(author)
 
                     if cover_src:
-                        book_epub.set_cover("cover.jpg", cover_src.read_bytes())
+                        book_epub.set_cover(f"cover{cover_src.suffix.lower() or '.jpg'}", cover_src.read_bytes())
 
                     spine = ["nav"]
                     toc = []
@@ -166,7 +213,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             ep_img = epub.EpubImage(
                                 uid=f"img-{ch['slug']}",
                                 file_name=ep_img_name,
-                                media_type="image/jpeg",
+                                media_type=mimetypes.guess_type(img_p.name)[0] or "image/jpeg",
                                 content=img_p.read_bytes(),
                             )
                             book_epub.add_item(ep_img)
@@ -181,6 +228,26 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         book_epub.add_item(c)
                         spine.append(c)
                         toc.append(c)
+
+                    # Back-matter About the Author page
+                    author_bio_ep = ""
+                    authors_base = Path(os.getenv("AUTHORS_DIR", str(Path(os.getenv("WORKSPACE_DIR", "/workspace")) / "authors")))
+                    if authors_base.exists():
+                        for _pf in sorted(authors_base.glob("*/persona.md")):
+                            _am, _ab = parse_frontmatter(_pf.read_text(encoding="utf-8", errors="ignore"))
+                            _pen = str(_am.get("pen_name") or "").strip()
+                            if _pen.lower() == author.lower() or series_id in (_am.get("linked_series") or []):
+                                author_bio_ep = _extract_author_bio(_ab)
+                                break
+                    if author_bio_ep:
+                        about_ep = epub.EpubHtml(title="About the Author", file_name="about-author.xhtml", lang="en")
+                        about_ep.content = (
+                            f"<h1>About {html_lib.escape(author)}</h1>"
+                            f"<p>{html_lib.escape(author_bio_ep)}</p>"
+                        )
+                        book_epub.add_item(about_ep)
+                        spine.append(about_ep)
+                        toc.append(about_ep)
 
                     book_epub.toc = tuple(toc)
                     book_epub.add_item(epub.EpubNcx())
@@ -207,7 +274,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "has_epub": has_epub,
                     "has_audio": has_audio,
                     "has_images": has_images,
-                    "epub_url": f"/exports/{epub_filename}" if has_epub else None,
+                    "epub_url": f"/exports/{urllib.parse.quote(epub_filename)}" if has_epub else None,
                     "chapters": [
                         {
                             "slug": c["slug"],
@@ -256,10 +323,7 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
             aid = str(am.get("id") or pf.parent.name).strip()
             pen = str(am.get("pen_name") or aid.replace("-", " ").title()).strip()
             # Extract Back of the Book Bio snippet
-            bio = ""
-            m_bio = re.search(r"##\s*2\.\s*Back of the Book Bios?\s*\n+([^\n#]+)", abody, re.IGNORECASE)
-            if m_bio:
-                bio = m_bio.group(1).strip()
+            bio = _extract_author_bio(abody)
             avatar_url = None
             av_name = str(am.get("avatar_image") or "").strip()
             media_dir = pf.parent / "media"
@@ -278,7 +342,6 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
             calc_age = str(am.get("age") or "")
             if dob_s:
                 try:
-                    from datetime import date
                     bd = date.fromisoformat(dob_s[:10])
                     td = datetime.now(timezone.utc).date()
                     calc_age = str(td.year - bd.year - ((td.month, td.day) < (bd.month, bd.day)))
@@ -446,6 +509,15 @@ def build_illustrated_book_pdf(series_id: str, book_id: str) -> Path:
     PUBLISHED_DIR.mkdir(parents=True, exist_ok=True)
     exports_dir = PUBLISHED_DIR / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
-    out_pdf = exports_dir / f"{book_id}.pdf"
+    s_bible = BOOKS_DIR / series_id / "series-bible.md"
+    s_meta, _ = parse_frontmatter(s_bible.read_text(encoding="utf-8", errors="ignore")) if s_bible.exists() else ({}, "")
+    pdf_filename = _format_export_filename(
+        author,
+        s_meta.get("title", series_id),
+        b_meta.get("book_number", 1),
+        title,
+        "pdf",
+    )
+    out_pdf = exports_dir / pdf_filename
     pdf.output(str(out_pdf))
     return out_pdf

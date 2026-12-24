@@ -126,6 +126,8 @@ async def ingest_substack_post(
 ) -> Dict[str, Any]:
     chunks = _chunk_text(text)
     source_key = f"substack:{link or title}"
+    # Compute embeddings before opening the DB connection so psycopg isn't held idle across async I/O
+    embeddings = [await embed_fn(ch) for ch in chunks]
     with get_conn() as conn:
         row = conn.execute(
             """
@@ -140,8 +142,7 @@ async def ingest_substack_post(
         ).fetchone()
         item_id = row[0]
         conn.execute("DELETE FROM research_chunks WHERE media_item_id = %s", (item_id,))
-        for idx, ch in enumerate(chunks):
-            emb = await embed_fn(ch)
+        for idx, (ch, emb) in enumerate(zip(chunks, embeddings)):
             conn.execute(
                 """
                 INSERT INTO research_chunks (media_item_id, series_id, chunk_index, content, embedding)
@@ -168,14 +169,15 @@ def format_chapter_for_substack(rel_path: str, public_base_url: str, include_foo
     # Prepend chapter illustration (or book cover) if generated
     book_dir = target.parent.parent
     book_id = book_dir.name
-    ch_img = book_dir / "assets" / "chapters" / f"{target.stem}.jpg"
-    cover_img = book_dir / "assets" / "cover.jpg"
+    from .publisher import _find_book_cover, _find_chapter_image
+    ch_img = _find_chapter_image(book_dir, target.stem)
+    cover_img = _find_book_cover(book_dir)
     base_pub = public_base_url.rstrip("/")
     img_md = ""
-    if ch_img.exists():
-        img_md = f"![{full_title}]({base_pub}/images/{book_id}/{target.stem}.jpg)\n\n"
-    elif cover_img.exists():
-        img_md = f"![{book_dir.name} Cover]({base_pub}/covers/{book_id}.jpg)\n\n"
+    if ch_img:
+        img_md = f"![{full_title}]({base_pub}/images/{book_id}/{ch_img.name})\n\n"
+    elif cover_img:
+        img_md = f"![{book_dir.name} Cover]({base_pub}/covers/{book_id}{cover_img.suffix.lower()})\n\n"
     if img_md:
         clean_md = img_md + clean_md
 

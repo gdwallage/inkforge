@@ -10,7 +10,9 @@ from typing import Any, Dict, List, Optional, Tuple
 _META_LINE_PATTERNS = [
     # Word count / token notes
     re.compile(r"^\s*\*{0,2}(?:rewritten\s+|revised\s+)?(?:scene\s+\d+\s+)?word\s+count\s*[:\-–].*$", re.IGNORECASE),
-    re.compile(r"^\s*\(\s*~?\s*\d[\d,]*\s*words?\s*\)\s*$", re.IGNORECASE),
+    re.compile(r"^\s*\(\s*~?\s*\d[\d,]*\s*(?:words?|w)\s*\)\s*$", re.IGNORECASE),
+    re.compile(r"^\s*(?:the\s+)?end\s+of\s+(?:chapter|segment|part|scene)\b.*$", re.IGNORECASE),
+    re.compile(r"^\s*(?:={2,}|-{3,})\s*(?:END|START|BEGIN)(?:\s+OF\s+(?:SEGMENT|PART|CHAPTER|SCENE|SECTION))?[^=\n-]{0,30}(?:={2,}|-{3,})\s*$", re.IGNORECASE),
     # Scene rewrite / revision scaffolding headers
     re.compile(r"^\s*\*{0,2}(?:rewritten|revised|expanded|merged)\s+scene\s+\d+.*$", re.IGNORECASE),
     re.compile(r"^\s*#{1,6}\s*(?:rewritten|revised|expanded|merged)\s+scene\s+\d+.*$", re.IGNORECASE),
@@ -21,6 +23,13 @@ _META_LINE_PATTERNS = [
     re.compile(r"^\s*\*{0,2}(?:Sensory\s+detail|Internal\s+monologue|Author\s+note|Author\s+Direction|Task|POV\s+note|Beat\s+note|Stage\s+direction|Weave\s+findings)s?\s*[:\-–].*$", re.IGNORECASE),
     re.compile(r"^\s*Here\s+(?:is|are)\s+(?:the\s+)?(?:rewritten|revised|updated|key\s+changes|expanded)\s+.*[:.]\s*$", re.IGNORECASE),
 ]
+
+_INLINE_PROMPT_TAG_RE = re.compile(
+    r"\[/?(?:SYSTEM_PROMPT|SYSTEM|SYS|USER_PROMPT|USER|ASSISTANT|INST|PROMPT|BEGIN|CONTINUE|END(?:\s+OF\s+(?:SEGMENT|PART|CHAPTER|SCENE|SECTION|OUTPUT|TEXT))?(?:\s*\d+)?)\s*\]"
+    r"|<\|[^>]{1,40}\|>",
+    re.IGNORECASE,
+)
+_INLINE_WORDCOUNT_RE = re.compile(r"\s*\(\s*~?\s*\d[\d,]*\s*(?:words?|w)\s*\)", re.IGNORECASE)
 
 _META_BLOCK_PATTERNS = [
     # HTML comments
@@ -43,6 +52,11 @@ _CLICHE_ENDINGS = [
     "heart full of hope",
     "turned the page to",
     "a sense of contentment wash over",
+    "no challenge too great",
+    "no obstacle insurmountable",
+    "we would face it together",
+    "face whatever lay ahead",
+    "found my person",
 ]
 
 
@@ -98,11 +112,15 @@ def sanitize_prose(text: str, strip_duplicate_paras: bool = True, strip_chapter_
 
     kept_lines: List[str] = []
     for line in s.splitlines():
-        if strip_chapter_heading and re.match(r"^\s*#\s+Chapter\s+\d+", line, flags=re.IGNORECASE):
+        if strip_chapter_heading and re.match(r"^\s*#{1,6}\s+", line):
             continue
         if any(p.match(line) for p in _META_LINE_PATTERNS):
             continue
-        kept_lines.append(line)
+        line = _INLINE_PROMPT_TAG_RE.sub("", line)
+        line = _INLINE_WORDCOUNT_RE.sub("", line)
+        if not line.strip() and kept_lines and not kept_lines[-1].strip():
+            continue
+        kept_lines.append(line.rstrip())
 
     s = "\n".join(kept_lines)
     # Remove trailing meta instruction sentences that occasionally sit inline
