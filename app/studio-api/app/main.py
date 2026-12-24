@@ -9228,7 +9228,7 @@ async def generate_book_intro_audio(req: BookIntroReq):
     book_title = str(om.get("title") or req.book_id)
     book_num = om.get("book_number") or ""
     series_title = str(sm.get("title") or req.series_id.replace("-", " ").title())
-    author = _resolve_series_author(req.series_id, om)
+    author = str(om.get("author") or _resolve_series_author_info(req.series_id).get("pen_name") or "InkForge Author").strip()
     voice_id = (req.voice or "").strip()
     if not voice_id or voice_id == "auto":
         voice_id = _resolve_series_author_voice(req.series_id)
@@ -10517,7 +10517,7 @@ def _sync_abs_book_metadata(series_id: str, book_id: str, narrator_label: str = 
     title = str(om.get("title") or book_id)
     series_title = str(sm.get("title") or series_id.replace("-", " ").title())
     seq = str(om.get("book_number") or 1)
-    author = _resolve_series_author(series_id, om)
+    author = str(om.get("author") or _resolve_series_author_info(series_id).get("pen_name") or "InkForge Author").strip()
     blurb = str(om.get("blurb") or om.get("jacket_tease") or f"Book {seq} of {series_title} by {author}.").strip()
     is_explicit = bool(om.get("adult_content", False) or sm.get("adult_content", False))
     genre_str = str(om.get("genre") or sm.get("genre") or "Audiobook").strip()
@@ -10880,7 +10880,7 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
     book_title = str(om.get("title") or req.book_id)
     series_title = str(sm.get("title") or req.series_id.replace("-", " ").title())
     book_num = om.get("book_number") or 1
-    author = _resolve_series_author(req.series_id, om)
+    author = str(om.get("author") or _resolve_series_author_info(req.series_id).get("pen_name") or "InkForge Author").strip()
     tease = str(om.get("jacket_tease") or "").strip()
     intro_text = ""
     if req.include_intro:
