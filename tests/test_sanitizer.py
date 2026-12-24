@@ -95,6 +95,19 @@ class SanitizerTests(unittest.TestCase):
         self.assertEqual(data["love_interest_lock"], "Marcus")
         self.assertEqual(data["forbidden_character_names"], ["Callum", "Devon"])
 
+    def test_build_story_bible_json_blog_series_omits_fiction_locks(self):
+        raw = build_story_bible_json(
+            series_id="linkedin-tech-and-ai",
+            book_dir=Path("/workspace/books/linkedin-tech-and-ai/collection-01"),
+            meta={"series_type": "blog", "pov": "1st person 'I'"},
+            auth_info={"pen_name": "Gary Wallage", "setting": "LinkedIn"},
+            outline_meta={"book_number": 1, "title": "LinkedIn Dispatches"},
+        )
+        data = json.loads(raw)
+        self.assertEqual(data["series_type"], "blog")
+        self.assertNotIn("love_interest_lock", data)
+        self.assertNotIn("forbidden_character_names", data)
+
 
 class ContinuityAuditorTests(unittest.TestCase):
     def test_cross_chapter_echo_detection(self):

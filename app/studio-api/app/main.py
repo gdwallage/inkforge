@@ -596,8 +596,15 @@ def _build_series_list_payload() -> Dict[str, Any]:
                 if ".trash" in f.parts:
                     continue
                 kb_files.append(f.relative_to(kb_dir).as_posix())
+        s_type = str(meta.get("series_type") or "fiction").strip().lower()
+        if s_type not in ("fiction", "non_fiction", "blog", "photography_blog"):
+            s_type = "fiction"
+        is_fiction = s_type == "fiction"
         result.append({
             "series_id": s_dir.name,
+            "series_type": s_type,
+            "uses_fiction_kb": is_fiction,
+            "unit_label": "Post" if s_type == "blog" else ("Essay" if s_type == "photography_blog" else "Chapter"),
             "title": meta.get("title", s_dir.name),
             "genre": meta.get("genre", ""),
             "setting": meta.get("setting", ""),
@@ -10487,7 +10494,97 @@ def _install_kaggle_zip(series_id: str, book_id: str, raw: bytes) -> List[str]:
                     except Exception:
                         pass
                 installed.append(f"audio/{dest.name}")
+    if any(x.startswith("audio/") for x in installed):
+        try:
+            _sync_abs_book_metadata(series_id, book_id)
+        except Exception as _abs_e:
+            print(f"[ABS] Metadata/tag sync warning for {series_id}/{book_id}: {_abs_e}")
     return installed
+
+
+def _sync_abs_book_metadata(series_id: str, book_id: str, narrator_label: str = "InkForge AI Narrator") -> None:
+    """Write Audiobookshelf metadata.json/desc.txt/reader.txt, copy cover.jpg, and embed ID3v2.3 tags into MP3s."""
+    if not AUDIOBOOKS_DIR.exists():
+        return
+    abs_dir = AUDIOBOOKS_DIR / "InkForge" / series_id / book_id
+    if not abs_dir.exists():
+        return
+    b_dir = safe_subpath(BOOKS_DIR, f"{series_id}/{book_id}")
+    s_dir = safe_subpath(BOOKS_DIR, series_id)
+    om, _ = parse_frontmatter((b_dir / "outline.md").read_text(encoding="utf-8", errors="ignore")) if (b_dir / "outline.md").exists() else ({}, "")
+    sm, _ = parse_frontmatter((s_dir / "series-bible.md").read_text(encoding="utf-8", errors="ignore")) if (s_dir / "series-bible.md").exists() else ({}, "")
+
+    title = str(om.get("title") or book_id)
+    series_title = str(sm.get("title") or series_id.replace("-", " ").title())
+    seq = str(om.get("book_number") or 1)
+    author = _resolve_series_author(series_id, om)
+    blurb = str(om.get("blurb") or om.get("jacket_tease") or f"Book {seq} of {series_title} by {author}.").strip()
+    is_explicit = bool(om.get("adult_content", False) or sm.get("adult_content", False))
+    genre_str = str(om.get("genre") or sm.get("genre") or "Audiobook").strip()
+
+    cover_dst = abs_dir / "cover.jpg"
+    for cand in (b_dir / "assets/cover.jpg", b_dir / "assets/cover.png"):
+        if cand.exists() and cand.is_file():
+            shutil.copy2(cand, cover_dst)
+            break
+
+    abs_meta = {
+        "tags": [t.strip() for t in re.split(r"[,/|]+", genre_str) if t.strip()][:6],
+        "chapters": [],
+        "title": title,
+        "subtitle": f"Book {seq} of {series_title}",
+        "authors": [author],
+        "narrators": [narrator_label],
+        "series": [f"{series_title} #{seq}"],
+        "genres": [genre_str],
+        "publishedYear": str(datetime.utcnow().year),
+        "publisher": str((om.get("front_back_matter") or {}).get("imprint") or "InkForge Press"),
+        "description": blurb,
+        "language": "en",
+        "explicit": is_explicit,
+        "abridged": False,
+    }
+    (abs_dir / "metadata.json").write_text(json.dumps(abs_meta, indent=2, ensure_ascii=False), encoding="utf-8")
+    (abs_dir / "desc.txt").write_text(blurb, encoding="utf-8")
+    (abs_dir / "reader.txt").write_text(narrator_label, encoding="utf-8")
+
+    if not shutil.which("ffmpeg"):
+        return
+    mp3s = sorted(abs_dir.glob("*.mp3"))
+    total = len(mp3s)
+    for idx, mp3 in enumerate(mp3s, start=1):
+        ch_title = "Opening Credits & Intro" if mp3.stem == "00-intro" else mp3.stem.replace("-", " ").title()
+        ch_md = b_dir / "chapters" / f"{mp3.stem}.md"
+        if ch_md.exists():
+            cm, _ = parse_frontmatter(ch_md.read_text(encoding="utf-8", errors="ignore"))
+            if cm.get("title"):
+                ch_title = f"Chapter {cm.get('chapter_number', idx)}: {cm['title']}"
+        tmp = mp3.with_suffix(".tagged.mp3")
+        cmd = ["ffmpeg", "-y", "-i", str(mp3)]
+        if cover_dst.exists():
+            cmd += [
+                "-i", str(cover_dst), "-map", "0:a", "-map", "1:v",
+                "-c:a", "copy", "-c:v", "copy", "-id3v2_version", "3",
+                "-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)",
+            ]
+        else:
+            cmd += ["-c:a", "copy", "-id3v2_version", "3"]
+        cmd += [
+            "-metadata", f"title={ch_title}",
+            "-metadata", f"artist={author}",
+            "-metadata", f"album_artist={author}",
+            "-metadata", f"album={title}",
+            "-metadata", f"track={idx}/{total}",
+            "-metadata", f"genre=Audiobook",
+            "-metadata", f"date={datetime.utcnow().year}",
+            "-metadata", f"composer={narrator_label}",
+            "-metadata", f"comment={blurb[:250]}",
+            "-metadata", f"SERIES={series_title}",
+            "-metadata", f"SERIES-PART={seq}",
+            str(tmp),
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        tmp.replace(mp3)
 
 
 _VV_TO_KOKORO_MAP = {
@@ -10513,6 +10610,11 @@ class KaggleAudiobookReq(BaseModel):
     series_id: str = "velvet-and-vice"
     book_id: str
     voice: str = "auto"
+    engine: str = "chatterbox"  # chatterbox | vibevoice | kokoro
+    exaggeration: float = 0.55
+    cfg_weight: float = 0.45
+    include_intro: bool = True
+    theme_music: bool = True
     speed: float = 1.0
     only_missing: bool = True
 
@@ -10522,38 +10624,87 @@ def _build_kaggle_audiobook_script(manifest: Dict[str, Any]) -> str:
     return f'''import json, os, re, subprocess, urllib.request, zipfile
 from pathlib import Path
 
-subprocess.run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq espeak-ng ffmpeg >/dev/null 2>&1"], check=False)
+subprocess.run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq espeak-ng ffmpeg git >/dev/null 2>&1"], check=False)
 subprocess.run(["pip", "install", "-q", "kokoro-onnx", "onnxruntime-gpu", "soundfile", "numpy"], check=True)
 
 import numpy as np
 import soundfile as sf
-from kokoro_onnx import Kokoro
-
-model_dir = Path("/kaggle/working/kokoro_model")
-model_dir.mkdir(parents=True, exist_ok=True)
-model_onnx = model_dir / "kokoro-v1.0.onnx"
-voices_bin = model_dir / "voices-v1.0.bin"
-base_rel = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-if not model_onnx.exists():
-    print("Downloading kokoro-v1.0.onnx...")
-    urllib.request.urlretrieve(f"{{base_rel}}/kokoro-v1.0.onnx", str(model_onnx))
-if not voices_bin.exists():
-    print("Downloading voices-v1.0.bin...")
-    urllib.request.urlretrieve(f"{{base_rel}}/voices-v1.0.bin", str(voices_bin))
-
-os.environ.setdefault("ONNX_PROVIDER", "CUDAExecutionProvider")
-kokoro = Kokoro(str(model_onnx), str(voices_bin))
 
 manifest = json.loads({manifest_json!r})
+engine_req = str(manifest.get("engine") or "chatterbox").lower()
+exaggeration = float(manifest.get("exaggeration", 0.55))
+cfg_weight = float(manifest.get("cfg_weight", 0.45))
+theme_music = bool(manifest.get("theme_music", True))
 chapters = manifest.get("chapters", [])
+intro_text = str(manifest.get("intro_text") or "").strip()
 speed = max(0.75, min(float(manifest.get("speed", 1.0)), 1.35))
-print(f"InkForge Kaggle GPU Audiobook (kokoro-onnx): {{len(chapters)}} chapters for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
+print(f"InkForge Kaggle GPU Audiobook: engine={{engine_req}}, {{len(chapters)}} chapters for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
 
-def split_chunks(txt: str, max_chars: int = 420):
+# --- Engine Loader with guaranteed Kokoro-ONNX fallback ---
+active_engine = "kokoro"
+chatter_model = None
+vv_model = None
+vv_proc = None
+vv_voices = {{}}
+kokoro = None
+
+if engine_req == "chatterbox":
+    try:
+        subprocess.run(["pip", "install", "-q", "chatterbox-tts"], check=True)
+        import torch
+        from chatterbox.tts import ChatterboxTTS
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        chatter_model = ChatterboxTTS.from_pretrained(device=dev)
+        active_engine = "chatterbox"
+        print(f"Loaded Chatterbox-TTS on {{dev}} (exaggeration={{exaggeration}}, cfg_weight={{cfg_weight}})")
+    except Exception as exc:
+        print(f"WARN: Chatterbox-TTS unavailable ({{exc}}); falling back to kokoro-onnx")
+
+elif engine_req == "vibevoice":
+    try:
+        subprocess.run(["bash", "-lc", "git clone --depth 1 https://github.com/microsoft/VibeVoice.git /tmp/vibevoice && pip install -q -e /tmp/vibevoice"], check=True)
+        import torch
+        from vibevoice.modular.modeling_vibevoice_streaming_inference import VibeVoiceStreamingForConditionalGenerationInference
+        from vibevoice.processor.vibevoice_streaming_processor import VibeVoiceStreamingProcessor
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        dtype = torch.float16 if dev == "cuda" else torch.float32
+        vv_proc = VibeVoiceStreamingProcessor.from_pretrained("microsoft/VibeVoice-Realtime-0.5B")
+        vv_model = VibeVoiceStreamingForConditionalGenerationInference.from_pretrained(
+            "microsoft/VibeVoice-Realtime-0.5B", torch_dtype=dtype, device_map=dev, attn_implementation="sdpa"
+        )
+        vv_model.eval()
+        vv_model.set_ddpm_inference_steps(num_steps=5)
+        vdir = Path("/tmp/vibevoice/demo/voices/streaming_model")
+        for p in sorted(vdir.glob("*.pt")):
+            vv_voices[p.stem.split("_")[0].split("-")[-1].lower()] = p
+        active_engine = "vibevoice"
+        print(f"Loaded VibeVoice-Realtime-0.5B on {{dev}} ({{len(vv_voices)}} presets)")
+    except Exception as exc:
+        print(f"WARN: VibeVoice unavailable ({{exc}}); falling back to kokoro-onnx")
+
+if active_engine == "kokoro":
+    from kokoro_onnx import Kokoro
+    model_dir = Path("/kaggle/working/kokoro_model")
+    model_dir.mkdir(parents=True, exist_ok=True)
+    model_onnx = model_dir / "kokoro-v1.0.onnx"
+    voices_bin = model_dir / "voices-v1.0.bin"
+    base_rel = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+    if not model_onnx.exists():
+        urllib.request.urlretrieve(f"{{base_rel}}/kokoro-v1.0.onnx", str(model_onnx))
+    if not voices_bin.exists():
+        urllib.request.urlretrieve(f"{{base_rel}}/voices-v1.0.bin", str(voices_bin))
+    os.environ.setdefault("ONNX_PROVIDER", "CUDAExecutionProvider")
+    kokoro = Kokoro(str(model_onnx), str(voices_bin))
+    print("Loaded Kokoro-ONNX fallback")
+
+def split_chunks(txt: str, max_chars: int = 320):
     chunks = []
     for para in re.split(r"\\n+", txt.strip()):
         para = para.strip()
         if not para:
+            continue
+        if para in ("---", "***", "* * *"):
+            chunks.append("__SCENE_BREAK__")
             continue
         if len(para) <= max_chars:
             chunks.append(para)
@@ -10567,56 +10718,136 @@ def split_chunks(txt: str, max_chars: int = 420):
                 cur = (cur + " " + sent).strip() if cur else sent
         if cur:
             chunks.append(cur.strip())
+        chunks.append("__PARA_BREAK__")
     return chunks
+
+def synth_chunk(text: str, voice: str):
+    if active_engine == "chatterbox":
+        wav_t = chatter_model.generate(text, exaggeration=exaggeration, cfg_weight=cfg_weight)
+        arr = wav_t.squeeze().detach().cpu().numpy().astype(np.float32)
+        return arr, int(chatter_model.sr)
+    if active_engine == "vibevoice":
+        import copy, torch
+        vkey = voice.replace("vv_", "").replace("bf_", "").replace("bm_", "").lower()
+        vpath = vv_voices.get(vkey) or next(iter(vv_voices.values()))
+        prefill = torch.load(vpath, map_location=vv_model.device, weights_only=False)
+        inputs = vv_proc.process_input_with_cached_prompt(text=text, cached_prompt=prefill, padding=True, return_tensors="pt", return_attention_mask=True)
+        for k, v in list(inputs.items()):
+            if torch.is_tensor(v):
+                inputs[k] = v.to(vv_model.device)
+        with torch.no_grad():
+            out = vv_model.generate(**inputs, max_new_tokens=900, cfg_scale=1.5, tokenizer=vv_proc.tokenizer, generation_config={{"do_sample": False}}, all_prefilled_outputs=copy.deepcopy(prefill))
+        arr = out.speech_outputs[0].squeeze().detach().cpu().numpy().astype(np.float32)
+        return arr, 24000
+    lang = "en-gb" if voice.startswith(("bf_", "bm_")) else "en-us"
+    samples, sr = kokoro.create(text, voice=voice, speed=speed, lang=lang)
+    return np.asarray(samples, dtype=np.float32), int(sr)
+
+def make_theme_pad(out_wav: Path, duration_s: float):
+    # Warm low-passed ambient minor-9th chord swell (zero copyright risk)
+    fade_out_s = max(0.5, duration_s - 2.5)
+    expr = (
+        "0.22*sin(2*PI*220*t)+0.16*sin(2*PI*261.63*t)+0.14*sin(2*PI*329.63*t)"
+        "+0.12*sin(2*PI*392.00*t)+0.08*sin(2*PI*493.88*t)"
+    )
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", f"aevalsrc={{expr}}:s=24000:d={{duration_s:.2f}}",
+        "-af", f"lowpass=f=780,aecho=0.8:0.7:60:0.35,afade=t=in:st=0:d=1.6,afade=t=out:st={{fade_out_s:.2f}}:d=2.4,volume=0.22",
+        str(out_wav),
+    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+# ACX / Audible condenser-mic mastering chain (-18 LUFS, warm lows, smooth highs)
+ACX_FILTER = (
+    "highpass=f=70,equalizer=f=180:t=q:w=1.2:g=2.0,treble=g=-2.5:f=7500,"
+    "acompressor=threshold=-20dB:ratio=2.5:attack=12:release=140,"
+    "loudnorm=I=-18:TP=-1.5:LRA=11"
+)
 
 out_dir = Path("/kaggle/working/batch_out/audio")
 out_dir.mkdir(parents=True, exist_ok=True)
 tmp_dir = Path("/kaggle/working/tmp_wav")
 tmp_dir.mkdir(parents=True, exist_ok=True)
 
-for idx, ch in enumerate(chapters, start=1):
-    slug = ch["slug"]
-    voice = ch.get("voice") or "bf_emma"
-    lang = "en-gb" if voice.startswith(("bf_", "bm_")) else "en-us"
-    parts = split_chunks(ch["text"])
-    print(f"[{{idx}}/{{len(chapters)}}] Narrating {{slug}} ({{len(parts)}} chunks, voice={{voice}}, lang={{lang}})...")
+def render_track(slug: str, text: str, voice: str, is_intro: bool = False):
+    parts = split_chunks(text, max_chars=(260 if active_engine == "chatterbox" else 380))
     wavs = []
     sr = 24000
     for p in parts:
-        samples, sr = kokoro.create(p, voice=voice, speed=speed, lang=lang)
-        if samples is not None and len(samples) > 0:
-            wavs.append(np.asarray(samples, dtype=np.float32))
-            wavs.append(np.zeros(int(sr * 0.18), dtype=np.float32))
+        if p == "__SCENE_BREAK__":
+            wavs.append(np.zeros(int(sr * 1.2), dtype=np.float32))
+            continue
+        if p == "__PARA_BREAK__":
+            wavs.append(np.zeros(int(sr * 0.42), dtype=np.float32))
+            continue
+        arr, sr = synth_chunk(p, voice)
+        if arr is not None and len(arr) > 0:
+            wavs.append(arr)
+            wavs.append(np.zeros(int(sr * 0.22), dtype=np.float32))
     if not wavs:
-        print(f"  WARN: empty audio for {{slug}}")
-        continue
+        return
+    wavs.append(np.zeros(int(sr * 1.5), dtype=np.float32))
     full_wav = np.concatenate(wavs)
-    wav_path = tmp_dir / f"{{slug}}.wav"
+    raw_wav = tmp_dir / f"{{slug}}_raw.wav"
     mp3_path = out_dir / f"{{slug}}.mp3"
-    sf.write(str(wav_path), full_wav, sr)
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(wav_path), "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    wav_path.unlink(missing_ok=True)
-    print(f"  -> {{mp3_path.name}} ({{mp3_path.stat().st_size:,}} B)")
+    sf.write(str(raw_wav), full_wav, sr)
+
+    if theme_music and is_intro:
+        dur = len(full_wav) / float(sr) + 4.0
+        pad_wav = tmp_dir / f"{{slug}}_pad.wav"
+        make_theme_pad(pad_wav, dur)
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(raw_wav), "-i", str(pad_wav),
+            "-filter_complex",
+            f"[0:a]adelay=2400|2400,{{ACX_FILTER}}[v];[1:a]volume=0.85[m];[v][m]amix=inputs=2:duration=longest:dropout_transition=2,loudnorm=I=-18:TP=-1.5:LRA=11[out]",
+            "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "192k", str(mp3_path),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pad_wav.unlink(missing_ok=True)
+    elif theme_music:
+        sting_wav = tmp_dir / f"{{slug}}_sting.wav"
+        make_theme_pad(sting_wav, 3.2)
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(raw_wav), "-i", str(sting_wav),
+            "-filter_complex",
+            f"[0:a]adelay=1400|1400,{{ACX_FILTER}}[v];[1:a]volume=0.55[m];[v][m]amix=inputs=2:duration=longest:dropout_transition=2,loudnorm=I=-18:TP=-1.5:LRA=11[out]",
+            "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "192k", str(mp3_path),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        sting_wav.unlink(missing_ok=True)
+    else:
+        subprocess.run([
+            "ffmpeg", "-y", "-i", str(raw_wav), "-af", ACX_FILTER,
+            "-c:a", "libmp3lame", "-b:a", "192k", str(mp3_path),
+        ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    raw_wav.unlink(missing_ok=True)
+    print(f"  -> {{mp3_path.name}} ({{mp3_path.stat().st_size:,}} B, engine={{active_engine}})")
+
+if intro_text:
+    print("[0] Rendering Audible-style spoken intro + theme swell...")
+    render_track("00-intro", intro_text, manifest.get("voice") or "bf_emma", is_intro=True)
+
+for idx, ch in enumerate(chapters, start=1):
+    print(f"[{{idx}}/{{len(chapters)}}] Narrating {{ch['slug']}}...")
+    render_track(ch["slug"], ch["text"], ch.get("voice") or manifest.get("voice") or "bf_emma", is_intro=False)
 
 zip_path = Path("/kaggle/working/outputs.zip")
 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for f in sorted(out_dir.glob("*.mp3")):
         zf.write(f, f"audio/{{f.name}}")
-print(f"DONE: {{zip_path}} ({{zip_path.stat().st_size:,}} B)")
+print(f"DONE: {{zip_path}} ({{zip_path.stat().st_size:,}} B, active_engine={{active_engine}})")
 '''
 
 
 @app.post("/api/batch/kaggle/audiobook")
 async def run_kaggle_audiobook(req: KaggleAudiobookReq):
-    """Push a private Kokoro-82M GPU notebook to Kaggle to narrate an entire book and auto-import MP3s."""
+    """Push a private Chatterbox/VibeVoice/Kokoro GPU notebook to Kaggle with Audible intro, theme music & ACX mastering."""
     user, headers = _kaggle_headers()
     b_dir = safe_subpath(BOOKS_DIR, f"{req.series_id}/{req.book_id}")
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
     ch_dir = b_dir / "chapters"
     if not ch_dir.exists():
         raise HTTPException(404, f"Book chapters not found: {req.series_id}/{req.book_id}")
+
+    om, _ = parse_frontmatter((b_dir / "outline.md").read_text(encoding="utf-8", errors="ignore")) if (b_dir / "outline.md").exists() else ({}, "")
+    sm, _ = parse_frontmatter((s_dir / "series-bible.md").read_text(encoding="utf-8", errors="ignore")) if (s_dir / "series-bible.md").exists() else ({}, "")
 
     raw_voice = (req.voice or "").strip()
     if not raw_voice or raw_voice == "auto":
@@ -10646,10 +10877,31 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
     if not chapters_payload:
         return {"ok": True, "skipped": "No missing chapters to narrate", "task_count": 0}
 
+    book_title = str(om.get("title") or req.book_id)
+    series_title = str(sm.get("title") or req.series_id.replace("-", " ").title())
+    book_num = om.get("book_number") or 1
+    author = _resolve_series_author(req.series_id, om)
+    tease = str(om.get("jacket_tease") or "").strip()
+    intro_text = ""
+    if req.include_intro:
+        intro_parts = [
+            f"This is {book_title}.",
+            f"Book {book_num} of {series_title}.",
+            f"Written by {author}.",
+        ]
+        if tease:
+            intro_parts.append(tease)
+        intro_text = " ".join(intro_parts)
+
     manifest = {
-        "schema": "inkforge-kaggle-audiobook-v1",
+        "schema": "inkforge-kaggle-audiobook-v2",
         "series_id": req.series_id,
         "book_id": req.book_id,
+        "engine": (req.engine or "chatterbox").strip().lower(),
+        "exaggeration": req.exaggeration,
+        "cfg_weight": req.cfg_weight,
+        "theme_music": req.theme_music,
+        "intro_text": intro_text,
         "voice": kokoro_voice,
         "speed": req.speed,
         "chapters": chapters_payload,

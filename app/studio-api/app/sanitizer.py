@@ -179,8 +179,33 @@ def build_story_bible_json(
     series_arc_phase = str(om.get("series_arc_phase") or f"Book {book_num} of an ongoing series").strip()
     tense = str(om.get("tense") or "past").strip()
 
+    series_type = str(om.get("series_type") or meta.get("series_type") or "fiction").strip().lower()
+    if series_type in ("non_fiction", "blog", "photography_blog"):
+        nf_bible: Dict[str, Any] = {
+            "series_id": series_id,
+            "series_type": series_type,
+            "book_number": book_num,
+            "title": title,
+            "author_persona": auth_info.get("pen_name") or "Author",
+            "genre": str(om.get("genre") or auth_info.get("genre") or "Non-Fiction"),
+            "domain_focus": str(om.get("primary_setting") or setting),
+            "pov_lock": {
+                "mode": "FIRST_PERSON_PRACTITIONER" if is_first_person else pov_raw,
+                "author": auth_info.get("pen_name") or pov_raw,
+            },
+            "tense_lock": f"{tense}_tense_consistent",
+            "negative_constraints": [
+                "NO word-count notes, scene labels, or prompt instructions in output.",
+                "NO duplicate or repeated paragraphs.",
+                "NO fictional characters, invented scenes, or romance/thriller tropes — keep strictly factual and practitioner-grounded.",
+                "NO corporate buzzword filler or Hallmark/AI wrap-up endings ('in conclusion', 'only time will tell', 'unlock the full potential').",
+            ],
+        }
+        return json.dumps(nf_bible, indent=2, ensure_ascii=False)
+
     bible: Dict[str, Any] = {
         "series_id": series_id,
+        "series_type": "fiction",
         "book_number": book_num,
         "book_title": title,
         "author_persona": auth_info.get("pen_name") or "Author",

@@ -722,6 +722,18 @@ function getSeriesPoolForAuthor(aid) {
   return allSeriesData;
 }
 
+function applySeriesTypeUI(seriesObj) {
+  const sType = (seriesObj?.series_type || "fiction").toLowerCase();
+  const isFiction = sType === "fiction";
+  const fictionViews = new Set(["characters", "locations", "relationships", "plotlines", "world"]);
+  document.querySelectorAll("[data-view], [data-bnav]").forEach(el => {
+    const v = el.dataset.view || el.dataset.bnav || "";
+    if (fictionViews.has(v)) {
+      el.style.display = isFiction ? "" : "none";
+    }
+  });
+}
+
 function renderSeriesSelectForAuthor() {
   const sSel = document.getElementById("seriesSelect");
   if (!sSel) return;
@@ -732,7 +744,8 @@ function renderSeriesSelectForAuthor() {
   } else if (!allSeriesData.some(s => s.series_id === currentSeriesId) && allSeriesData.length) {
     currentSeriesId = allSeriesData[0].series_id;
   }
-  const opt = s => `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}</option>`;
+  const typeBadge = t => t === "blog" ? " [Blog]" : (t === "photography_blog" ? " [Photo Blog]" : (t === "non_fiction" ? " [Non-Fiction]" : ""));
+  const opt = s => `<option value="${escAttr(s.series_id)}" ${s.series_id === currentSeriesId ? "selected" : ""}>${esc(s.title)}${typeBadge(s.series_type)}</option>`;
   if (others.length) {
     const a = (authorsList || []).find(x => x.id === currentAuthorId);
     const label = a?.pen_name ? `${a.pen_name}'s Series` : "Linked Series";
@@ -742,6 +755,7 @@ function renderSeriesSelectForAuthor() {
   } else {
     sSel.innerHTML = allSeriesData.map(opt).join("");
   }
+  applySeriesTypeUI(getActiveSeriesObj());
 }
 
 async function refreshSeriesCatalog() {
