@@ -13,7 +13,7 @@ from ebooklib import epub
 from fpdf import FPDF
 
 from .workspace import BOOKS_DIR, PUBLISHED_DIR, parse_frontmatter, safe_subpath, word_count
-from .sanitizer import sanitize_prose
+from .sanitizer import audit_manuscript_continuity, sanitize_prose
 
 _AUTHOR_BIO_RE = re.compile(
     r"##\s*\d*\.\s*Back of the Book (?:Author )?Bios?[\s\S]*?(?:\n>\s*|\n\n)([^\n#][^\n]+)",
@@ -228,6 +228,24 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
 
                 pub_chapters.sort(key=_safe_chapter_sort_key)
 
+                # Pre-publish continuity, echo, prop-drift & pacing audit
+                qa_report = audit_manuscript_continuity(
+                    chapters=[
+                        {"slug": c["slug"], "chapter_number": c["chapter_number"], "text": c["markdown"]}
+                        for c in pub_chapters
+                    ],
+                    story_bible=b_meta,
+                    target_min_words=int((b_meta.get("pacing_and_heat_bounds") or {}).get("target_min_words", 0) or 0),
+                    target_max_words=int((b_meta.get("pacing_and_heat_bounds") or {}).get("target_max_words", 0) or 0),
+                )
+                if os.getenv("INKFORGE_STRICT_QA", "").strip().lower() in ("1", "true", "yes") and not qa_report["clean"]:
+                    raise ValueError(
+                        f"Pre-publish QA failed for {series_id}/{book_id}: "
+                        f"echoes={len(qa_report['cross_chapter_echoes'])}, "
+                        f"prop_drift={len(qa_report['prop_wardrobe_drift'])}, "
+                        f"pacing_issues={len(qa_report['pacing']['out_of_bounds']) + len(qa_report['pacing']['abstract_endings'])}"
+                    )
+
                 jacket_tease = str(b_meta.get("jacket_tease") or "").strip()
                 blurb = str(b_meta.get("blurb") or "").strip()
 
@@ -362,6 +380,14 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     "has_epub": has_epub,
                     "has_audio": has_audio,
                     "has_images": has_images,
+                    "qa_summary": {
+                        "clean": qa_report["clean"],
+                        "cross_chapter_echoes": len(qa_report["cross_chapter_echoes"]),
+                        "prop_wardrobe_drift": len(qa_report["prop_wardrobe_drift"]),
+                        "forbidden_name_hits": len(qa_report["forbidden_name_hits"]),
+                        "abstract_endings": len(qa_report["pacing"]["abstract_endings"]),
+                        "out_of_bounds": len(qa_report["pacing"]["out_of_bounds"]),
+                    },
                     "epub_url": f"/exports/{urllib.parse.quote(epub_filename)}" if has_epub else None,
                     "chapters": [
                         {
