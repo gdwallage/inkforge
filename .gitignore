@@ -34,3 +34,7 @@ authors/
 # Runtime published snapshots & job state (generated, never in code repo)
 published/
 .inkforge_jobs.json
+.inkforge_kaggle_jobs.json
+.inkforge_schedules.json
+.inkforge_ghostwrite_audit.jsonl
+.inkforge_series_cache.json

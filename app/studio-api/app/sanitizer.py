@@ -245,3 +245,234 @@ def audit_prose_issues(text: str, protagonist_name: str = "") -> Dict[str, Any]:
         "rain_weather_crutch_hits": weather_hits,
         "clean": (dup_count == 0 and len(leaked) == 0 and pov_drift_hits == 0 and len(cliches) == 0),
     }
+
+
+_ECHO_STOPWORDS = {
+    "the", "and", "that", "this", "with", "from", "into", "over", "under", "was",
+    "were", "have", "has", "had", "for", "not", "but", "she", "her", "his", "him",
+    "they", "them", "their", "you", "your", "said", "asked", "told", "out", "off",
+    "back", "down", "there", "here", "when", "what", "where", "which", "who",
+    "would", "could", "should", "been", "being", "about", "like", "just", "then",
+}
+
+_ABSTRACT_ENDING_PATTERNS = [
+    re.compile(r"\b(?:everything|nothing)\s+would\s+ever\s+be\s+the\s+same\b", re.IGNORECASE),
+    re.compile(r"\bready\s+(?:to\s+face|for)\s+(?:whatever|the\s+future|what\s+came)\b", re.IGNORECASE),
+    re.compile(r"\bfor\s+the\s+first\s+time\s+in\s+(?:a\s+long\s+time|years|months)\b", re.IGNORECASE),
+    re.compile(r"\b(?:somehow|deep\s+down)\s*,?\s+(?:i|she|he)\s+knew\b", re.IGNORECASE),
+    re.compile(r"\ba\s+quiet\s+(?:promise|certainty|understanding)\b", re.IGNORECASE),
+]
+
+
+def _extract_chapter_text(chapter: Dict[str, Any]) -> str:
+    return str(chapter.get("text") or chapter.get("body") or chapter.get("markdown") or "")
+
+
+def audit_cross_chapter_echoes(
+    chapters: List[Dict[str, Any]],
+    min_words: int = 7,
+    max_results: int = 20,
+) -> List[Dict[str, Any]]:
+    """Detect repeated n-gram phrases/lines occurring in 2+ distinct chapters."""
+    if min_words < 4:
+        min_words = 4
+    phrase_locs: Dict[str, List[str]] = {}
+    for idx, ch in enumerate(chapters, start=1):
+        label = str(ch.get("slug") or ch.get("chapter_number") or f"ch{idx}")
+        tokens = re.findall(r"[a-z0-9']+", _extract_chapter_text(ch).lower())
+        seen_in_ch = set()
+        for i in range(0, max(0, len(tokens) - min_words + 1)):
+            gram = tokens[i : i + min_words]
+            content_words = [t for t in gram if len(t) > 2 and t not in _ECHO_STOPWORDS]
+            if len(content_words) < max(3, min_words // 2):
+                continue
+            phrase = " ".join(gram)
+            if phrase in seen_in_ch:
+                continue
+            seen_in_ch.add(phrase)
+            phrase_locs.setdefault(phrase, []).append(label)
+
+    # Keep only phrases appearing in at least 2 distinct chapters, preferring longest/most frequent
+    repeated = [
+        {"phrase": phrase, "chapters": locs, "count": len(locs)}
+        for phrase, locs in phrase_locs.items()
+        if len(locs) >= 2
+    ]
+    repeated.sort(key=lambda r: (-r["count"], r["phrase"]))
+
+    # Collapse overlapping adjacent n-grams that share the exact same chapter set
+    deduped: List[Dict[str, Any]] = []
+    seen_sigs: List[Tuple[Tuple[str, ...], str]] = []
+    for item in repeated:
+        sig_ch = tuple(item["chapters"])
+        p = item["phrase"]
+        words = p.split()
+        # Skip if 5+ word prefix/suffix already reported for same chapter list
+        is_overlap = any(
+            ch_t == sig_ch and (" ".join(words[:5]) in prev_p or " ".join(words[-5:]) in prev_p)
+            for ch_t, prev_p in seen_sigs
+        )
+        if is_overlap:
+            continue
+        seen_sigs.append((sig_ch, p))
+        deduped.append(item)
+        if len(deduped) >= max_results:
+            break
+    return deduped
+
+
+def audit_prop_wardrobe_drift(
+    text: str,
+    locked_props: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Flag sentences using forbidden variants of locked Story Bible props/wardrobe."""
+    if not text or not locked_props:
+        return []
+    findings: List[Dict[str, Any]] = []
+    lines = text.splitlines()
+    for prop_key, spec in locked_props.items():
+        if not isinstance(spec, dict):
+            continue
+        canonical = str(spec.get("canonical") or "").strip()
+        forbidden = spec.get("forbidden") or []
+        if isinstance(forbidden, str):
+            forbidden = [x.strip() for x in forbidden.split(",") if x.strip()]
+        if not forbidden:
+            continue
+        context_terms = spec.get("context_terms") or []
+        if isinstance(context_terms, str):
+            context_terms = [x.strip() for x in context_terms.split(",") if x.strip()]
+
+        for line_no, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            low = line.lower()
+            if context_terms and not any(
+                re.search(rf"\b{re.escape(str(ct).lower())}\b", low) for ct in context_terms
+            ):
+                continue
+            for term in forbidden:
+                t_str = str(term).strip()
+                if not t_str:
+                    continue
+                if re.search(rf"\b{re.escape(t_str.lower())}\b", low):
+                    findings.append({
+                        "prop": prop_key,
+                        "canonical": canonical,
+                        "forbidden_term": t_str,
+                        "line": line_no,
+                        "snippet": line.strip()[:140],
+                    })
+    return findings
+
+
+def audit_chapter_pacing(
+    chapters: List[Dict[str, Any]],
+    target_min_words: int = 1500,
+    target_max_words: int = 6000,
+    max_climax_chapters: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Audit word-count bounds, abstract summary endings, and optional climax frequency."""
+    out_of_bounds: List[Dict[str, Any]] = []
+    abstract_endings: List[Dict[str, Any]] = []
+    climax_chapters: List[str] = []
+
+    for idx, ch in enumerate(chapters, start=1):
+        label = str(ch.get("slug") or ch.get("chapter_number") or f"ch{idx}")
+        text = _extract_chapter_text(ch).strip()
+        wc = len(text.split())
+        if target_min_words and wc < target_min_words:
+            out_of_bounds.append({"chapter": label, "word_count": wc, "issue": "too_short", "bound": target_min_words})
+        elif target_max_words and wc > target_max_words:
+            out_of_bounds.append({"chapter": label, "word_count": wc, "issue": "too_long", "bound": target_max_words})
+
+        # Check final ~400 chars for Hallmark/abstract summary wrap-ups
+        tail = text[-400:] if text else ""
+        tail_low = tail.lower()
+        hits = [c for c in _CLICHE_ENDINGS if c in tail_low]
+        for pat in _ABSTRACT_ENDING_PATTERNS:
+            m = pat.search(tail)
+            if m:
+                hits.append(m.group(0))
+        if hits:
+            abstract_endings.append({"chapter": label, "hits": sorted(set(hits))})
+
+        if ch.get("is_climax") or ch.get("has_climax"):
+            climax_chapters.append(label)
+
+    climax_exceeded = (
+        max_climax_chapters is not None and len(climax_chapters) > max_climax_chapters
+    )
+    return {
+        "out_of_bounds": out_of_bounds,
+        "abstract_endings": abstract_endings,
+        "climax_chapters": climax_chapters,
+        "climax_exceeded": climax_exceeded,
+        "clean": (not out_of_bounds and not abstract_endings and not climax_exceeded),
+    }
+
+
+def audit_manuscript_continuity(
+    chapters: List[Dict[str, Any]],
+    story_bible: Optional[Dict[str, Any]] = None,
+    protagonist_name: str = "",
+    target_min_words: int = 1500,
+    target_max_words: int = 6000,
+) -> Dict[str, Any]:
+    """Run unified post-draft QA across all chapters against a locked Story Bible."""
+    bible = story_bible or {}
+    pacing_cfg = bible.get("pacing_and_heat_bounds") or {}
+    min_w = int(pacing_cfg.get("target_min_words", target_min_words))
+    max_w = int(pacing_cfg.get("target_max_words", target_max_words))
+    max_climaxes = pacing_cfg.get("max_climax_chapters")
+    locked_props = bible.get("props_and_wardrobe") or {}
+    forbidden_names = bible.get("forbidden_character_names") or []
+    if isinstance(forbidden_names, str):
+        forbidden_names = [x.strip() for x in forbidden_names.split(",") if x.strip()]
+
+    chapter_reports: List[Dict[str, Any]] = []
+    prop_drift_all: List[Dict[str, Any]] = []
+    forbidden_name_hits: List[Dict[str, Any]] = []
+
+    for idx, ch in enumerate(chapters, start=1):
+        label = str(ch.get("slug") or ch.get("chapter_number") or f"ch{idx}")
+        text = _extract_chapter_text(ch)
+        qa = audit_prose_issues(text, protagonist_name=protagonist_name)
+        qa["chapter"] = label
+        chapter_reports.append(qa)
+
+        for drift in audit_prop_wardrobe_drift(text, locked_props):
+            drift["chapter"] = label
+            prop_drift_all.append(drift)
+
+        for fname in forbidden_names:
+            fn = str(fname).strip()
+            if not fn:
+                continue
+            matches = len(re.findall(rf"\b{re.escape(fn)}\b", text))
+            if matches:
+                forbidden_name_hits.append({"chapter": label, "name": fn, "count": matches})
+
+    echoes = audit_cross_chapter_echoes(chapters)
+    pacing = audit_chapter_pacing(
+        chapters,
+        target_min_words=min_w,
+        target_max_words=max_w,
+        max_climax_chapters=max_climaxes,
+    )
+
+    chapters_clean = all(r["clean"] for r in chapter_reports)
+    return {
+        "chapter_reports": chapter_reports,
+        "cross_chapter_echoes": echoes,
+        "prop_wardrobe_drift": prop_drift_all,
+        "forbidden_name_hits": forbidden_name_hits,
+        "pacing": pacing,
+        "clean": (
+            chapters_clean
+            and len(echoes) == 0
+            and len(prop_drift_all) == 0
+            and len(forbidden_name_hits) == 0
+            and pacing["clean"]
+        ),
+    }

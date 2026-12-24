@@ -1,0 +1,24 @@
+[
+  {
+    "id": "nightly-editorial",
+    "name": "Nightly Editorial Polish",
+    "action": "editorial_book",
+    "series_id": "ALL",
+    "book_id": "",
+    "time_utc": "02:00",
+    "enabled": false,
+    "window_start_utc": "02:00",
+    "window_end_utc": "07:00"
+  },
+  {
+    "id": "nightly-reader-review",
+    "name": "Nightly Reader Review",
+    "action": "reader_review_book",
+    "series_id": "ALL",
+    "book_id": "",
+    "time_utc": "03:00",
+    "enabled": false,
+    "window_start_utc": "03:00",
+    "window_end_utc": "08:00"
+  }
+]

@@ -70,6 +70,70 @@ def _find_chapter_image(book_dir: Path, ch_stem: str) -> Optional[Path]:
     return None
 
 
+def _build_front_matter_disclaimer_html(
+    title: str,
+    author: str,
+    adult_content: bool = False,
+    imprint: str = "InkForge Press",
+    copyright_year: Optional[int] = None,
+) -> str:
+    """Build standardized copyright, imprint, and optional 18+ consensual-fiction front matter."""
+    year = copyright_year or datetime.now(timezone.utc).year
+    parts = [
+        f"<h1>{html_lib.escape(title)}</h1>",
+        f"<p><strong>{html_lib.escape(author)}</strong></p>",
+        f"<p>Copyright &copy; {year} {html_lib.escape(author)}. Published by {html_lib.escape(imprint)}. All rights reserved.</p>",
+        "<p>This is a work of fiction. Names, characters, places, and incidents are products of the author's imagination or used fictitiously.</p>",
+    ]
+    if adult_content:
+        parts.append(
+            "<p><strong>18+ Content &amp; Consensual Fiction Notice:</strong> "
+            "This book is intended strictly for mature adult readers (18+). "
+            "All intimate scenes depict consenting adults.</p>"
+        )
+    return "".join(parts)
+
+
+def _build_back_matter_html(
+    author: str,
+    series_title: str,
+    author_bio: str = "",
+    next_book_title: str = "",
+    next_book_url: str = "",
+    reader_magnet_url: str = "",
+    newsletter_url: str = "",
+    author_central_url: str = "",
+) -> str:
+    """Build standardized commercial back matter (About, Next Book, Reader Magnet, Alerts, Author Central)."""
+    parts: List[str] = []
+    if author_bio:
+        parts.append(f"<h1>About {html_lib.escape(author)}</h1><p>{html_lib.escape(author_bio)}</p>")
+    if next_book_title:
+        parts.append(f"<h2>Continue {html_lib.escape(series_title)}</h2>")
+        if next_book_url:
+            parts.append(
+                f'<p>Next in series: <a href="{html_lib.escape(next_book_url)}">{html_lib.escape(next_book_title)}</a></p>'
+            )
+        else:
+            parts.append(f"<p>Next in series: <em>{html_lib.escape(next_book_title)}</em></p>")
+    cta_items: List[str] = []
+    if reader_magnet_url:
+        cta_items.append(
+            f'<li><a href="{html_lib.escape(reader_magnet_url)}">Claim your free starter story</a></li>'
+        )
+    if newsletter_url:
+        cta_items.append(
+            f'<li><a href="{html_lib.escape(newsletter_url)}">Get $0.99 release-day discount alerts</a></li>'
+        )
+    if author_central_url:
+        cta_items.append(
+            f'<li><a href="{html_lib.escape(author_central_url)}">Follow {html_lib.escape(author)} on Author Central</a></li>'
+        )
+    if cta_items:
+        parts.append("<h2>Stay Connected</h2><ul>" + "".join(cta_items) + "</ul>")
+    return "".join(parts)
+
+
 def rebuild_published_snapshot() -> Dict[str, Any]:
     """
     Scans /workspace/books for books & chapters marked `published: true`
@@ -192,6 +256,21 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                     spine = ["nav"]
                     toc = []
 
+                    # Front-matter Copyright, Imprint & 18+ Disclaimer page
+                    fm_meta = b_meta.get("front_back_matter") or {}
+                    disclaimer_html = _build_front_matter_disclaimer_html(
+                        title=str(b_meta.get("title", book_id)),
+                        author=author,
+                        adult_content=bool(b_meta.get("adult_content", False)),
+                        imprint=str(fm_meta.get("imprint") or "InkForge Press"),
+                        copyright_year=fm_meta.get("copyright_year"),
+                    )
+                    disclaimer_page = epub.EpubHtml(title="Copyright & Notice", file_name="copyright.xhtml", lang="en")
+                    disclaimer_page.content = disclaimer_html
+                    book_epub.add_item(disclaimer_page)
+                    spine.append(disclaimer_page)
+                    toc.append(disclaimer_page)
+
                     # Front-matter Synopsis & Jacket Tease page
                     if jacket_tease or blurb:
                         syn_html = f"<h1>{html_lib.escape(str(b_meta.get('title', book_id)))}</h1>"
@@ -229,8 +308,9 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                         spine.append(c)
                         toc.append(c)
 
-                    # Back-matter About the Author page
+                    # Back-matter About the Author, Next Book & Newsletter Funnel page
                     author_bio_ep = ""
+                    author_meta_ep: Dict[str, Any] = {}
                     authors_base = Path(os.getenv("AUTHORS_DIR", str(Path(os.getenv("WORKSPACE_DIR", "/workspace")) / "authors")))
                     if authors_base.exists():
                         for _pf in sorted(authors_base.glob("*/persona.md")):
@@ -238,13 +318,21 @@ def rebuild_published_snapshot() -> Dict[str, Any]:
                             _pen = str(_am.get("pen_name") or "").strip()
                             if _pen.lower() == author.lower() or series_id in (_am.get("linked_series") or []):
                                 author_bio_ep = _extract_author_bio(_ab)
+                                author_meta_ep = _am
                                 break
-                    if author_bio_ep:
+                    back_html = _build_back_matter_html(
+                        author=author,
+                        series_title=str(s_meta.get("title", series_id)),
+                        author_bio=author_bio_ep,
+                        next_book_title=str(fm_meta.get("next_book_title") or b_meta.get("next_book_title") or ""),
+                        next_book_url=str(fm_meta.get("next_book_url") or b_meta.get("next_book_url") or ""),
+                        reader_magnet_url=str(fm_meta.get("reader_magnet_url") or author_meta_ep.get("reader_magnet_url") or ""),
+                        newsletter_url=str(fm_meta.get("newsletter_url") or author_meta_ep.get("substack_url") or ""),
+                        author_central_url=str(fm_meta.get("author_central_url") or author_meta_ep.get("author_central_url") or ""),
+                    )
+                    if back_html:
                         about_ep = epub.EpubHtml(title="About the Author", file_name="about-author.xhtml", lang="en")
-                        about_ep.content = (
-                            f"<h1>About {html_lib.escape(author)}</h1>"
-                            f"<p>{html_lib.escape(author_bio_ep)}</p>"
-                        )
+                        about_ep.content = back_html
                         book_epub.add_item(about_ep)
                         spine.append(about_ep)
                         toc.append(about_ep)
