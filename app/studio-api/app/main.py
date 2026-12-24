@@ -10519,27 +10519,55 @@ class KaggleAudiobookReq(BaseModel):
 
 def _build_kaggle_audiobook_script(manifest: Dict[str, Any]) -> str:
     manifest_json = json.dumps(manifest, ensure_ascii=False)
-    return f'''import json, os, subprocess, zipfile
+    return f'''import json, os, re, subprocess, urllib.request, zipfile
 from pathlib import Path
 
-os.system("apt-get update -qq && apt-get install -y -qq espeak-ng ffmpeg >/dev/null 2>&1")
-os.system("pip install -q kokoro>=0.9.4 soundfile numpy")
+subprocess.run(["bash", "-lc", "apt-get update -qq && apt-get install -y -qq espeak-ng ffmpeg >/dev/null 2>&1"], check=False)
+subprocess.run(["pip", "install", "-q", "kokoro-onnx", "onnxruntime-gpu", "soundfile", "numpy"], check=True)
 
 import numpy as np
 import soundfile as sf
-from kokoro import KPipeline
+from kokoro_onnx import Kokoro
+
+model_dir = Path("/kaggle/working/kokoro_model")
+model_dir.mkdir(parents=True, exist_ok=True)
+model_onnx = model_dir / "kokoro-v1.0.onnx"
+voices_bin = model_dir / "voices-v1.0.bin"
+base_rel = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+if not model_onnx.exists():
+    print("Downloading kokoro-v1.0.onnx...")
+    urllib.request.urlretrieve(f"{{base_rel}}/kokoro-v1.0.onnx", str(model_onnx))
+if not voices_bin.exists():
+    print("Downloading voices-v1.0.bin...")
+    urllib.request.urlretrieve(f"{{base_rel}}/voices-v1.0.bin", str(voices_bin))
+
+os.environ.setdefault("ONNX_PROVIDER", "CUDAExecutionProvider")
+kokoro = Kokoro(str(model_onnx), str(voices_bin))
 
 manifest = json.loads({manifest_json!r})
 chapters = manifest.get("chapters", [])
 speed = max(0.75, min(float(manifest.get("speed", 1.0)), 1.35))
-print(f"InkForge Kaggle GPU Audiobook: {{len(chapters)}} chapters for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
+print(f"InkForge Kaggle GPU Audiobook (kokoro-onnx): {{len(chapters)}} chapters for {{manifest.get('series_id')}}/{{manifest.get('book_id')}}")
 
-pipelines = {{}}
-def get_pipe(voice_id: str):
-    lang = "b" if voice_id.startswith(("bf_", "bm_")) else "a"
-    if lang not in pipelines:
-        pipelines[lang] = KPipeline(lang_code=lang)
-    return pipelines[lang]
+def split_chunks(txt: str, max_chars: int = 420):
+    chunks = []
+    for para in re.split(r"\\n+", txt.strip()):
+        para = para.strip()
+        if not para:
+            continue
+        if len(para) <= max_chars:
+            chunks.append(para)
+            continue
+        cur = ""
+        for sent in re.split(r"(?<=[.!?])\\s+", para):
+            if cur and len(cur) + len(sent) + 1 > max_chars:
+                chunks.append(cur.strip())
+                cur = sent
+            else:
+                cur = (cur + " " + sent).strip() if cur else sent
+        if cur:
+            chunks.append(cur.strip())
+    return chunks
 
 out_dir = Path("/kaggle/working/batch_out/audio")
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -10549,20 +10577,23 @@ tmp_dir.mkdir(parents=True, exist_ok=True)
 for idx, ch in enumerate(chapters, start=1):
     slug = ch["slug"]
     voice = ch.get("voice") or "bf_emma"
-    text = ch["text"]
-    print(f"[{{idx}}/{{len(chapters)}}] Narrating {{slug}} ({{len(text)}} chars, voice={{voice}})...")
-    pipe = get_pipe(voice)
-    chunks = []
-    for _, _, audio in pipe(text, voice=voice, speed=speed, split_pattern=r"\\n+"):
-        if audio is not None and len(audio) > 0:
-            chunks.append(np.asarray(audio, dtype=np.float32))
-    if not chunks:
+    lang = "en-gb" if voice.startswith(("bf_", "bm_")) else "en-us"
+    parts = split_chunks(ch["text"])
+    print(f"[{{idx}}/{{len(chapters)}}] Narrating {{slug}} ({{len(parts)}} chunks, voice={{voice}}, lang={{lang}})...")
+    wavs = []
+    sr = 24000
+    for p in parts:
+        samples, sr = kokoro.create(p, voice=voice, speed=speed, lang=lang)
+        if samples is not None and len(samples) > 0:
+            wavs.append(np.asarray(samples, dtype=np.float32))
+            wavs.append(np.zeros(int(sr * 0.18), dtype=np.float32))
+    if not wavs:
         print(f"  WARN: empty audio for {{slug}}")
         continue
-    full_wav = np.concatenate(chunks)
+    full_wav = np.concatenate(wavs)
     wav_path = tmp_dir / f"{{slug}}.wav"
     mp3_path = out_dir / f"{{slug}}.mp3"
-    sf.write(str(wav_path), full_wav, 24000)
+    sf.write(str(wav_path), full_wav, sr)
     subprocess.run(
         ["ffmpeg", "-y", "-i", str(wav_path), "-c:a", "libmp3lame", "-b:a", "128k", str(mp3_path)],
         check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
