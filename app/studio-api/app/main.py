@@ -10654,13 +10654,13 @@ async def run_kaggle_audiobook(req: KaggleAudiobookReq):
         "speed": req.speed,
         "chapters": chapters_payload,
     }
-    short_book = slugify(req.book_id)[:30].rstrip("-")
-    kernel_slug = f"inkforge-{short_book}-audio"
+    short_book = slugify(req.book_id)[:34].rstrip("-")
+    kernel_slug = f"inkforge-audio-{short_book}"
     full_slug = f"{user}/{kernel_slug}"
     script_src = _build_kaggle_audiobook_script(manifest)
     push_payload = {
         "slug": full_slug,
-        "newTitle": f"InkForge Audio {req.book_id}",
+        "newTitle": f"InkForge Audio {short_book}",
         "text": script_src,
         "language": "python",
         "kernelType": "script",
