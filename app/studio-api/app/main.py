@@ -10367,6 +10367,17 @@ async def import_kaggle_batch(
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
                 installed.append(f"assets/chapters/{dest.name}")
+            elif rel.startswith("chapters/") and ext == ".md":
+                parts_rel = Path(rel).parts
+                if len(parts_rel) >= 3:
+                    target_book_id = parts_rel[1]
+                    ch_name = parts_rel[-1]
+                    dest = safe_subpath(BOOKS_DIR, f"{series_id}/{target_book_id}/chapters/{ch_name}")
+                else:
+                    dest = b_dir / "chapters" / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"chapters/{dest.parent.parent.name}/{dest.name}")
             elif rel.startswith("audio/") and ext == ".mp3":
                 dest = PUBLISHED_AUDIO_DIR / series_id / book_id / Path(rel).name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -10482,6 +10493,17 @@ def _install_kaggle_zip(series_id: str, book_id: str, raw: bytes) -> List[str]:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(data)
                 installed.append(f"assets/chapters/{dest.name}")
+            elif rel.startswith("chapters/") and ext == ".md":
+                parts_rel = Path(rel).parts
+                if len(parts_rel) >= 3:
+                    target_book_id = parts_rel[1]
+                    ch_name = parts_rel[-1]
+                    dest = safe_subpath(BOOKS_DIR, f"{series_id}/{target_book_id}/chapters/{ch_name}")
+                else:
+                    dest = b_dir / "chapters" / Path(rel).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                installed.append(f"chapters/{dest.parent.parent.name}/{dest.name}")
             elif rel.startswith("audio/") and ext == ".mp3":
                 dest = PUBLISHED_AUDIO_DIR / series_id / book_id / Path(rel).name
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -11036,6 +11058,212 @@ async def run_kaggle_batch(req: KaggleExportReq):
         "series_id": req.series_id,
         "book_id": req.book_id,
         "task_count": len(mf["tasks"]),
+        "status": "running",
+        "kaggle_status": "queued",
+        "installed_count": 0,
+        "error": None,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    with _KAGGLE_JOBS_LOCK:
+        jobs = _load_kaggle_jobs()
+        jobs.append(k_item)
+        _save_kaggle_jobs(jobs)
+    _save_persisted_jobs()
+    return {"ok": True, "job_id": job_id, "kaggle": k_item}
+
+
+class KaggleGhostwriteReq(BaseModel):
+    series_id: str = "velvet-and-vice"
+    start_book: int = 2
+    end_book: int = 6
+    model_repo: str = "Qwen/Qwen2.5-7B-Instruct"
+    min_existing_words: int = 1200
+    max_new_tokens: int = 2200
+
+
+def _build_kaggle_ghostwrite_script(manifest: Dict[str, Any]) -> str:
+    manifest_json = json.dumps(manifest, ensure_ascii=False)
+    return f'''import json, os, re, zipfile
+from pathlib import Path
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+manifest = json.loads({manifest_json!r})
+model_repo = manifest.get("model_repo") or "Qwen/Qwen2.5-7B-Instruct"
+max_new_tokens = int(manifest.get("max_new_tokens", 2200))
+tasks = manifest.get("tasks", [])
+print(f"InkForge Kaggle GPU Ghostwriter: {{len(tasks)}} chapters on {{model_repo}}")
+
+tok = AutoTokenizer.from_pretrained(model_repo)
+dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+model = AutoModelForCausalLM.from_pretrained(model_repo, torch_dtype=dtype, device_map="auto")
+model.eval()
+
+out_root = Path("/kaggle/working/batch_out/chapters")
+out_root.mkdir(parents=True, exist_ok=True)
+
+for idx, t in enumerate(tasks, start=1):
+    b_id = t["book_id"]
+    slug = t["slug"]
+    print(f"[{{idx}}/{{len(tasks)}}] Ghostwriting {{b_id}}/{{slug}}...")
+    msgs = [
+        {{"role": "system", "content": t["system_prompt"]}},
+        {{"role": "user", "content": t["user_prompt"]}},
+    ]
+    prompt_txt = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+    inputs = tok(prompt_txt, return_tensors="pt").to(model.device)
+    with torch.no_grad():
+        gen = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=True,
+            temperature=0.82,
+            top_p=0.92,
+            repetition_penalty=1.12,
+            pad_token_id=tok.eos_token_id,
+        )
+    new_toks = gen[0][inputs["input_ids"].shape[1]:]
+    prose = tok.decode(new_toks, skip_special_tokens=True).strip()
+    # Strip any accidental leading markdown chapter heading
+    prose = re.sub(r"^\\s*#+\\s+[^\\n]+\\n+", "", prose).strip()
+    fm = t.get("frontmatter_raw") or ""
+    full_md = (fm.rstrip() + "\\n\\n" + prose + "\\n") if fm else (prose + "\\n")
+    dest = out_root / b_id / f"{{slug}}.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(full_md, encoding="utf-8")
+    print(f"  -> {{dest.name}} ({{len(prose.split())}} words)")
+
+zip_path = Path("/kaggle/working/outputs.zip")
+with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for f in sorted(out_root.rglob("*.md")):
+        rel = f.relative_to(out_root).as_posix()
+        zf.write(f, f"chapters/{{rel}}")
+print(f"DONE: {{zip_path}} ({{zip_path.stat().st_size:,}} B)")
+'''
+
+
+@app.post("/api/batch/kaggle/ghostwrite")
+async def run_kaggle_ghostwrite(req: KaggleGhostwriteReq):
+    """Push a private GPU batch ghostwriting notebook to Kaggle for a range of books and auto-import chapters."""
+    user, headers = _kaggle_headers()
+    s_dir = safe_subpath(BOOKS_DIR, req.series_id)
+    if not s_dir.exists():
+        raise HTTPException(404, f"Series not found: {req.series_id}")
+    sb_file = s_dir / "series-bible.md"
+    s_meta, s_body = parse_frontmatter(sb_file.read_text(encoding="utf-8", errors="ignore")) if sb_file.exists() else ({}, "")
+    auth_info = _resolve_series_author_info(req.series_id)
+    directive = str(s_meta.get("ghostwrite_directive") or "Write immersive, grounded prose with zero AI clichés.").strip()
+
+    tasks: List[Dict[str, Any]] = []
+    book_dirs = sorted(d for d in s_dir.iterdir() if d.is_dir() and d.name != "kb" and (d / "outline.md").exists())
+    for b_dir in book_dirs:
+        om, obody = parse_frontmatter((b_dir / "outline.md").read_text(encoding="utf-8", errors="ignore"))
+        try:
+            bnum = int(om.get("book_number") or 0)
+        except Exception:
+            bnum = 0
+        if bnum < req.start_book or bnum > req.end_book:
+            continue
+        ch_dir = b_dir / "chapters"
+        if not ch_dir.exists():
+            continue
+        bible_json = build_story_bible_json(req.series_id, b_dir, s_meta, auth_info, om, obody)
+        for cf in sorted(ch_dir.glob("*.md")):
+            if cf.name.upper() == "README.MD":
+                continue
+            raw_txt = cf.read_text(encoding="utf-8", errors="ignore")
+            cm, cbody = parse_frontmatter(raw_txt)
+            if len(cbody.split()) >= req.min_existing_words:
+                continue
+            fm_match = re.match(r"^---\s*\n[\s\S]*?\n---\s*", raw_txt)
+            fm_raw = fm_match.group(0).strip() if fm_match else ""
+            sys_prompt = (
+                f"You are {auth_info.get('pen_name', 'Author')}. {directive}\n"
+                f"Strict Story Bible JSON:\n{bible_json}\n"
+                "Output ONLY clean story prose. No chapter heading, no word-count notes, no meta commentary."
+            )
+            user_prompt = (
+                f"Book: {om.get('title', b_dir.name)} (Book {bnum})\n"
+                f"Chapter {cm.get('chapter_number', '')}: {cm.get('title', cf.stem)}\n"
+                f"Existing beats / notes:\n{cbody[:2500]}\n\n"
+                f"Outline context:\n{obody[:2200]}\n\n"
+                "Write the full, rich chapter prose (1,600–2,400 words) advancing the scene with concrete sensory detail and zero clichés."
+            )
+            tasks.append({
+                "book_id": b_dir.name,
+                "slug": cf.stem,
+                "frontmatter_raw": fm_raw,
+                "system_prompt": sys_prompt,
+                "user_prompt": user_prompt,
+            })
+
+    if not tasks:
+        return {"ok": True, "skipped": f"No undrafted chapters in books {req.start_book}..{req.end_book}", "task_count": 0}
+
+    manifest = {
+        "schema": "inkforge-kaggle-ghostwrite-v1",
+        "series_id": req.series_id,
+        "start_book": req.start_book,
+        "end_book": req.end_book,
+        "model_repo": req.model_repo,
+        "max_new_tokens": req.max_new_tokens,
+        "tasks": tasks,
+    }
+    short_s = slugify(req.series_id)[:20].rstrip("-")
+    kernel_slug = f"inkforge-gw-{short_s}-b{req.start_book}-b{req.end_book}"
+    full_slug = f"{user}/{kernel_slug}"
+    script_src = _build_kaggle_ghostwrite_script(manifest)
+    push_payload = {
+        "slug": full_slug,
+        "newTitle": f"InkForge GW {short_s} b{req.start_book} b{req.end_book}",
+        "text": script_src,
+        "language": "python",
+        "kernelType": "script",
+        "isPrivate": True,
+        "enableGpu": True,
+        "enableInternet": True,
+        "datasetDataSources": [],
+        "competitionDataSources": [],
+        "kernelDataSources": [],
+        "categoryIds": [],
+    }
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        r = await client.post("https://www.kaggle.com/api/v1/kernels/push", json=push_payload, headers=headers)
+        if r.status_code >= 400:
+            raise HTTPException(502, f"Kaggle push failed ({r.status_code}): {r.text[:400]}")
+        push_res = r.json()
+        if push_res.get("hasError") or push_res.get("error"):
+            raise HTTPException(409, f"Kaggle rejected notebook run: {push_res.get('error') or push_res.get('errorNullable')}")
+
+    actual_url = str(push_res.get("url") or f"https://www.kaggle.com/code/{full_slug}").rstrip("/")
+    actual_slug = actual_url.rsplit("/", 1)[-1] or kernel_slug
+    actual_full = f"{user}/{actual_slug}"
+    job_id = uuid.uuid4().hex[:12]
+    AUGMENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "series_id": req.series_id,
+        "book_id": f"books-{req.start_book}-{req.end_book}",
+        "action": "kaggle_ghostwrite",
+        "title": f"Kaggle GPU Ghostwrite: {req.series_id} B{req.start_book}-B{req.end_book}",
+        "target": "kaggle",
+        "status": "running",
+        "progress": f"Pushed {len(tasks)} chapters to Kaggle GPU ({actual_full})...",
+        "summary": "",
+        "error": None,
+        "acknowledged": False,
+        "created_at": datetime.utcnow().isoformat() + "Z",
+    }
+    k_item = {
+        "job_id": job_id,
+        "user": user,
+        "kernel_slug": actual_slug,
+        "full_slug": actual_full,
+        "url": actual_url,
+        "series_id": req.series_id,
+        "book_id": f"books-{req.start_book}-{req.end_book}",
+        "task_count": len(tasks),
+        "kind": "ghostwrite",
         "status": "running",
         "kaggle_status": "queued",
         "installed_count": 0,
