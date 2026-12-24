@@ -4129,7 +4129,7 @@ class GhostwriteReq(BaseModel):
 class EnsembleRewriteReq(BaseModel):
     series_id: str = "suburban-secrets"
     chapter_path: str
-    writer_models: List[str] = ["chat-large", "prose-12b", "author-deep"]
+    writer_models: List[str] = ["creative", "prose-12b", "author-deep"]
     judge_model: str = "chat-large"
     direction: str = ""
     heat_level: int = 1
@@ -4323,6 +4323,15 @@ async def _prepare_ghostwrite_context(
         f"POV: {meta.get('pov') or default_pov} | Tone: {meta.get('tone') or auth_info['genre']} | Heat Level: {heat_level}/5.",
         "Use strict British English spelling and idiom. Never add meta-commentary, scene headers, or editorial notes.",
     ]
+    if heat_level >= 3:
+        sys_parts.append(
+            "=== EXPLICIT 18+ NSFW ADULT DIRECTIVE (UNABRIDGED LOCAL MODEL) ===\n"
+            "Write unapologetically explicit, 18+ NSFW everyday vanilla adult intimacy using direct, natural adult language "
+            "(no fade-to-black, no coy euphemisms, no purple clichés). Ground every moment in visceral physical sensation—"
+            "breath, friction, heat, moisture, grip, sound, pacing, and honest spoken filth that fits the characters. "
+            "Follow the Heat & Tension Spec: single ascending escalation ladder, deliberate delay / stop-start control, "
+            "emotional friction woven inside physical acts, and zero Hallmark wrap-up endings."
+        )
     if auth_info.get("persona_summary"):
         sys_parts.append("=== ACTIVE AUTHOR PERSONA ===\n" + auth_info["persona_summary"][:2000])
     if skill_blocks:
@@ -4391,9 +4400,19 @@ async def _prepare_ghostwrite_context(
                             kw_pool.append(k)
 
         # Short focused scene query (clean keywords rather than 80-word prose dump)
-        scene_q = " ".join(p for p in [str(meta.get("title") or ""), clean_dir[:140]] if p).strip() or beat_txt[:160] or body[-300:]
-        raw_hits = await _search_research_chunks(series_id, scene_q, limit=4)
-        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= 0.45]
+        sex_act = str(meta.get("sexual_activity") or "").strip()
+        scene_q = " ".join(p for p in [str(meta.get("title") or ""), sex_act, clean_dir[:140]] if p).strip() or beat_txt[:160] or body[-300:]
+        rag_lim = 8 if heat_level >= 3 else 4
+        raw_hits = await _search_research_chunks(series_id, scene_q, limit=rag_lim)
+        min_score = 0.38 if heat_level >= 3 else 0.45
+        hits = [h for h in raw_hits if float(h.get("score") or 0.0) >= min_score]
+        if heat_level >= 3 and sex_act:
+            erotic_hits = await _search_research_chunks(series_id, f"explicit adult intimacy {sex_act}", limit=4)
+            seen_er = {h["title"] for h in hits}
+            for eh in erotic_hits:
+                if float(eh.get("score") or 0.0) >= 0.35 and eh["title"] not in seen_er:
+                    hits.append(eh)
+                    seen_er.add(eh["title"])
 
         # Per-keyword hybrid vector searches (Idea -> Keywords -> Research -> Blend)
         kw_hits: List[Dict[str, Any]] = []
@@ -4402,7 +4421,7 @@ async def _prepare_ghostwrite_context(
             rag_stats["keywords_used"].append(kw)
             k_res = await _search_research_chunks(series_id, kw, limit=2)
             for kh in k_res:
-                if float(kh.get("score") or 0.0) >= 0.45 and kh["title"] not in seen_titles:
+                if float(kh.get("score") or 0.0) >= min_score and kh["title"] not in seen_titles:
                     kh["matched_keyword"] = kw
                     kw_hits.append(kh)
                     seen_titles.add(kh["title"])
@@ -4412,7 +4431,8 @@ async def _prepare_ghostwrite_context(
         rag_stats["kw_kept"] = len(kw_hits)
         rag_stats["scene_query"] = scene_q[:180]
 
-        all_scene_hits = (hits + kw_hits[:2])[:3]
+        max_scene_hits = 5 if heat_level >= 3 else 3
+        all_scene_hits = (hits + kw_hits[:2])[:max_scene_hits]
         if all_scene_hits:
             rag_sources = [
                 {"title": h["title"], "media_type": h.get("media_type", ""), "score": round(float(h.get("score", 0.0)), 3), "keyword": h.get("matched_keyword", "")}
